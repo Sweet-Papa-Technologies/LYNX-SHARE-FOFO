@@ -8009,24 +8009,28 @@ void MainComponent::openProjectAsCopy (const juce::File& file, const juce::Strin
 {
     // A version or a backup opened to look at or to carry on from: it becomes an unsaved project under `name`, so
     // neither that file nor the project that was open is written over (Save asks where to put it).
-    juce::String error;
-    auto song = ProjectFile::load (file, error);
-    if (! song)
-    {
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Could not open"), error);
+    // Behind the progress panel, as File › Open: a backup of a project with long recordings froze the window as long.
+    if (projectLoadRunning())
         return;
-    }
-    engine.getPluginHost().applySubstitutes (*song);
-    engine.stop();
-    engine.rewind();
-    engine.setSong (std::move (*song));
-    currentFile = juce::File();
-    importedFlpFile = juce::File();
-    projectName = name;
-    importedSuffix = {};
-    updateTitle();
-    playlist.showSongAfterOpen();
-    ui::postHint ({ tr ("Opened as a copy: {0}", { file.getFileName() }), tr ("Save asks where to keep it; the original file is untouched") }, 7000);
+    openLynxWithProgress (*this, engine, file, false,
+                          [safe = juce::Component::SafePointer<MainComponent> (this), file, name] (bool ok, const juce::String& error,
+                                                                                                   const juce::String&, const ProjectFile::WindowLayout&) {
+                              if (safe == nullptr)
+                                  return;
+                              if (! ok)
+                              {
+                                  juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Could not open"), error);
+                                  return;
+                              }
+                              safe->currentFile = juce::File();
+                              safe->importedFlpFile = juce::File();
+                              safe->projectName = name;
+                              safe->importedSuffix = {};
+                              safe->updateTitle();
+                              safe->playlist.showSongAfterOpen();
+                              ui::postHint ({ tr ("Opened as a copy: {0}", { file.getFileName() }), tr ("Save asks where to keep it; the original file is untouched") },
+                                            7000);
+                          });
 }
 
 void MainComponent::revertToLastBackup()
@@ -8049,24 +8053,31 @@ void MainComponent::revertToLastBackup()
     w->addButton (tr ("Revert"), 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton (tr ("Cancel"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
     w->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), backup] (int result) {
-                            if (safe == nullptr || result != 1)
-                                return;
-                            juce::String error;
-                            auto song = ProjectFile::load (backup, error);
-                            if (! song)
-                            {
-                                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Could not open"), error);
-                                return;
-                            }
-                            safe->engine.getPluginHost().applySubstitutes (*song);
-                            safe->engine.stop();
-                            safe->engine.rewind();
-                            safe->engine.setSong (std::move (*song));
-                            safe->engine.markModified(); // Save writes it back to the project's own file
-                            safe->updateTitle();
-                            safe->playlist.showSongAfterOpen();
+                            if (safe != nullptr && result == 1)
+                                safe->revertTo (backup);
                         }),
                         true);
+}
+
+void MainComponent::revertTo (const juce::File& backup)
+{
+    // behind the progress panel, as File › Open (a backup decodes the same recordings and samples as its project)
+    if (projectLoadRunning())
+        return;
+    openLynxWithProgress (*this, engine, backup, false,
+                          [safe = juce::Component::SafePointer<MainComponent> (this)] (bool ok, const juce::String& error, const juce::String&,
+                                                                                       const ProjectFile::WindowLayout&) {
+                              if (safe == nullptr)
+                                  return;
+                              if (! ok)
+                              {
+                                  juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Could not open"), error);
+                                  return;
+                              }
+                              safe->engine.markModified(); // Save writes it back to the project's own file
+                              safe->updateTitle();
+                              safe->playlist.showSongAfterOpen();
+                          });
 }
 
 sessionui::Context MainComponent::sessionContext()
@@ -8357,6 +8368,56 @@ void MainComponent::startSession()
         if (safe != nullptr)
             safe->checkInterruptedTakes();
     });
+    // and Edison takes that were recording then (after that offer: each waits while a dialog is open)
+    juce::Timer::callAfterDelay (4500, [safe = juce::Component::SafePointer<MainComponent> (this)] {
+        if (safe != nullptr)
+            safe->checkLeftoverEdisonTakes();
+    });
+}
+
+void MainComponent::checkLeftoverEdisonTakes()
+{
+    if (juce::Component::getCurrentlyModalComponent() != nullptr) // a dialog is open (the backup offer): ask later
+    {
+        juce::Timer::callAfterDelay (2000, [safe = juce::Component::SafePointer<MainComponent> (this)] {
+            if (safe != nullptr)
+                safe->checkLeftoverEdisonTakes();
+        });
+        return;
+    }
+    // An Edison take lives in memory until it stops; while it records it is also written to a safety file, which goes
+    // once the take is in its own file. One still there was recording when LYNX stopped: it is the take.
+    const auto files = engine.leftoverEdisonTakes ({ engine.getRecordingFolder() });
+    if (files.empty())
+        return;
+    juce::StringArray names;
+    for (const auto& f : files)
+        names.add (f.getFileName());
+    platform::testModeLog ("leftover Edison takes: " + names.joinIntoString (", "));
+    auto* w = new juce::AlertWindow (tr ("Edison recording recovered"),
+                                     tr ("LYNX SHARE stopped while Edison was recording. The take was kept and repaired:\n{0}\n\nOpen it in Edison?",
+                                         { names.joinIntoString ("\n") }),
+                                     juce::MessageBoxIconType::InfoIcon);
+    w->addButton (tr ("Open in Edison"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton (tr ("Show the folder"), 2);
+    w->addButton (tr ("Keep the files only"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), files] (int result) {
+                            if (safe == nullptr)
+                                return;
+                            // whichever the answer, each becomes an ordinary recording: not offered again
+                            std::vector<juce::File> kept;
+                            for (const auto& f : files)
+                                kept.push_back (safe->engine.keepLeftoverEdisonTake (f));
+                            if (result == 1)
+                                for (const auto& f : kept)
+                                    openAudioEditor (safe->engine, f);
+                            else if (result == 2)
+                                kept.front().revealToUser();
+                            if (result != 1)
+                                ui::postHint ({ tr ("Kept as {0}", { kept.front().getFileName() }), kept.front().getParentDirectory().getFullPathName(), false, false },
+                                              8000);
+                        }),
+                        true);
 }
 
 void MainComponent::checkInterruptedTakes()

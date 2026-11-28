@@ -12067,3 +12067,8 @@ countries: br
 # Edison: a take on the Playlist plays from its clip (AudioEditor sendToPlaylist / edisonTakeDropped)
 "Sent to the Playlist (track {0}) where it was recorded" = "Enviado para a Playlist (trilha {0}) onde foi gravado"
 "Slave playback is off: the clip plays the take now" = "A sincronização da reprodução com o host foi desligada: agora o clipe toca o take"
+# Edison takes left by a crash while recording (MainComponent::checkLeftoverEdisonTakes)
+"Edison recording recovered" = "Gravação do Edison recuperada"
+"LYNX SHARE stopped while Edison was recording. The take was kept and repaired:\n{0}\n\nOpen it in Edison?" = "O LYNX SHARE parou enquanto o Edison estava gravando. O take foi guardado e reparado:\n{0}\n\nAbri-lo no Edison?"
+"Open in Edison" = "Abrir no Edison"
+"Kept as {0}" = "Guardado como {0}"

@@ -14,3 +14,7 @@
 "Always run them in a separate process"
 "Sent to the Playlist (track {0}) where it was recorded"
 "Slave playback is off: the clip plays the take now"
+"Edison recording recovered"
+"LYNX SHARE stopped while Edison was recording. The take was kept and repaired:\n{0}\n\nOpen it in Edison?"
+"Open in Edison"
+"Kept as {0}"
