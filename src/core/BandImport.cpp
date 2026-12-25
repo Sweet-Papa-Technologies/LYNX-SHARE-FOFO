@@ -1,4 +1,5 @@
 #include "core/BandImport.h"
+#include "core/SectionOps.h"
 
 #include <algorithm>
 #include <cctype>
@@ -338,7 +339,9 @@ Song importBand (const band::Project& project, const BandImportOptions& options)
                 clip.track = made.track;
                 clip.start = region.start;
                 const auto offset = (double) region.trimSamples / sampleRate * secondsToTicks;
-                clip.offset = (std::int64_t) std::floor (offset);
+                // (round 190re: rounded, so the sub-tick rest is in -0.5..0.5 as a .lynx keeps it; floor left up to 0.99,
+                // which a saved and reopened project clamped to 0.5: the clip played up to half a tick earlier)
+                clip.offset = (std::int64_t) std::llround (offset);
                 clip.offsetFraction = (float) (offset - (double) clip.offset);
                 clip.length = std::max<std::int64_t> (1, std::llround ((double) region.lengthSamples / sampleRate * secondsToTicks));
                 song.playlist.push_back (clip);
@@ -408,6 +411,11 @@ Song importBand (const band::Project& project, const BandImportOptions& options)
     std::stable_sort (song.playlist.begin(), song.playlist.end(), [] (const Clip& a, const Clip& b) { return a.start < b.start; });
     if (song.patterns.empty())
         song.patterns.push_back (Pattern {}); // (a song keeps at least one pattern)
+    // round 190ol: GarageBand's song sections / arrangement markers also fill the Sections lane (each to the next one; the
+    // markers stay, as before)
+    if (sections > 0 || ! project.markers.empty())
+        if (const auto made = sections::fromMarkers (song); made > 0)
+            note (report, &FlpImportReport::converted, "GarageBand: song sections (also in the Sections lane)", made);
     return song;
 }
 

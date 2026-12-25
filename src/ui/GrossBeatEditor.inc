@@ -29,6 +29,46 @@
     int gbDragPoint = -1, gbDragTension = -1, gbHoverPoint = -1, gbHoverHandle = -1;
     int gbHoverCell = -1; // the slot under the mouse in a grid (kind × 36 + slot)
     bool gbDragging = false;
+    // round 190oa (DP-8; FL manual "click on the clock-dial and move your mouse up/down", REA 190oa R5: TScratchWheel,
+    // parameter 8, released = back to no offset): the scratch dial's drag
+    bool gbScratching = false;
+    float gbScratchFromY = 0.0f, gbScratchFrom = 0.0f;
+    // capture 190oa C4: 22 px down = "-000:00:033", 42 px = "-000:00:063" (≈ 1.5 ticks of 96 a beat per px): the whole
+    // offset (two bars = 768 ticks) in ≈ 512 px
+    static constexpr float gbScratchPixels = 512.0f;
+    // FL's hint value while held: the offset back in bars:beats:ticks (96 a beat), "-000:00:033"
+    juce::String gbScratchText() const
+    {
+        const auto ticks = juce::roundToInt (gbScratchValue() * 768.0f);
+        return "-" + juce::String (ticks / 384).paddedLeft ('0', 3) + ":" + juce::String ((ticks % 384) / 96).paddedLeft ('0', 2) + ":"
+               + juce::String (ticks % 96).paddedLeft ('0', 3);
+    }
+    float gbScratchValue() const { return current() != nullptr ? current()->params[(std::size_t) grossbeat::scratchParam] : 0.0f; }
+    void gbScratchDrag (const juce::MouseEvent& e)
+    {
+        // down = further back in time (FL's raw falls from 65536, LYNX's value rises from 0)
+        setValue (grossbeat::scratchParam, juce::jlimit (0.0f, 1.0f, gbScratchFrom + (e.position.y - gbScratchFromY) / (gbScratchPixels * scale())));
+        repaintGbDial();
+    }
+    void gbScratchUp()
+    {
+        gbScratching = false;
+        if (gbScratchValue() != 0.0f) // FL's mouse-up: the dial springs back (the audio glides back through the smoothers)
+            setValue (grossbeat::scratchParam, 0.0f);
+        repaintGbDial();
+    }
+    void gbScratchWheel (const juce::MouseWheelDetails& wheel) // FL: ±0x800 of 0x10000 a notch
+    {
+        const auto up = (wheel.deltaY > 0.0f) != wheel.isReversed;
+        setValue (grossbeat::scratchParam, juce::jlimit (0.0f, 1.0f, gbScratchValue() + (up ? -1.0f : 1.0f) / 32.0f));
+        repaintGbDial();
+    }
+    void repaintGbDial()
+    {
+        for (const auto& item : activeLayout().items)
+            if (isGbItem (item, "gbjog"))
+                repaint (rectOf (item).getSmallestIntegerContainer().expanded (2));
+    }
     std::vector<grossbeat::EditPoint> gbDragPoints;
     float gbTensionStart = 0.0f, gbTensionSign = 1.0f;
     float gbLastTension = 0.0f; // FL gives a new point the tension used last (editor field 0x15dc)
@@ -290,7 +330,7 @@
     {
         static const std::vector<std::uint8_t> none;
         const auto* fx = current();
-        const auto& bytes = fx != nullptr ? fx->state : none;
+        const auto& bytes = fx != nullptr ? fx->state.vec() : none;
         if (! gbCacheValid || bytes != gbCacheBytes)
         {
             gbCacheBytes = bytes;
@@ -547,7 +587,7 @@
         auto points = gbDragPoints;
         if (gbDragTension >= 0 && gbDragTension < (int) points.size())
         {
-            const auto dy = -(float) e.getDistanceFromDragStartY() / ((e.mods.isCtrlDown() ? 600.0f : 150.0f) * scale());
+            const auto dy = -(float) e.getDistanceFromDragStartY() / ((flmods::ctrl (e.mods) ? 600.0f : 150.0f) * scale());
             auto& t = points[(std::size_t) gbDragTension].tension;
             t = juce::jlimit (-1.0f, 1.0f, gbTensionStart + gbTensionSign * dy);
             gbLastTension = t;
@@ -753,8 +793,9 @@
                                    return;
                                const auto file = c.getResult().withFileExtension ("fnv");
                                const auto bytes = grossbeat::writeEnvelopeFile (safe->gbState().slots[(std::size_t) safe->gbSlotIndex()]);
-                               if (! file.replaceWithData (bytes.data(), bytes.size()))
-                                   ui::postHint ({ tr ("Could not write {0}", { file.getFullPathName() }), {} }, 3000);
+                               // (rollup 0.1.32 step 6: round 190rm's checked writer; JUCE's replaceWithData left a cut file)
+                               if (juce::String why; ! safewrite::writeData (file, bytes.data(), bytes.size(), why))
+                                   ui::postHint ({ tr ("Not written: {0}. {1} was not changed.", { tr (why), file.getFileName() }), {} }, 6000);
                            });
     }
 
@@ -1399,6 +1440,17 @@
     {
         if (gbFocusOnClick && getWantsKeyboardFocus()) // round 190mk: Options › Focus on click (any click takes the keys)
             grabKeyboardFocus();
+        if (isGbItem (item, "gbjog")) // round 190oa (DP-8): the scratch dial
+        {
+            if (gbState().options[7] == 0 || ! e.mods.isLeftButtonDown())
+                return false;
+            gbScratching = true;
+            gbScratchFromY = e.position.y;
+            gbScratchFrom = gbScratchValue();
+            dragItem = index;
+            repaintGbDial();
+            return true;
+        }
         if (item.type == Item::radio && item.param != nullptr) // FL: a click in a slot grid shows that slot's envelope
         {
             gbSelected.clear(); // (round 190mf: another slot's points)
@@ -1535,6 +1587,8 @@
 
     juce::String gbHint (const LayoutItem& item, juce::Point<float> p) const
     {
+        if (isGbItem (item, "gbjog")) // round 190oa (DP-8): FL's hint, with LYNX's gestures
+            return tr ("Time offset (scratching)") + "  " + tr ("[LMB] drag up / down to scratch (released, it springs back)  [Wheel] step");
         if (isGbItem (item, "gbopts"))
             return tr ("Options: trigger slots from MIDI notes (time slots: keys C5 to B7, volume slots: C2 to B4), click reduction, attack compensation, DC offset, HQ resampling, scratching clock; MIDI input port");
         if (isGbItem (item, "gbtools"))
@@ -1622,6 +1676,17 @@
                 g.setColour (i == 0 ? (fx.enabled ? accent : colour::textSecondary) : colour::textDisabled);
                 g.fillEllipse (juce::Rectangle<float> (4.0f * s, 4.0f * s).withCentre ({ c.x + std::sin (a) * radius * 0.85f, c.y - std::cos (a) * radius * 0.85f }));
             }
+            // round 190oa (DP-8; REA 190oa R5, FL's TScratchWheel paint): turned back from no offset, an arc from the top
+            // over raw / 65536 of the turn (white while the dial is held), the indicator at its end
+            if (const auto turned = gbScratchValue(); turned > 0.0f)
+            {
+                const auto turn = 1.0f - turned, end = -juce::MathConstants<float>::twoPi * turn;
+                juce::Path arc;
+                arc.addCentredArc (c.x, c.y, radius * 0.62f, radius * 0.62f, 0.0f, 0.0f, end, true);
+                g.setColour (gbScratching ? juce::Colours::white : (fx.enabled ? accent : colour::textSecondary));
+                g.strokePath (arc, juce::PathStrokeType (juce::jmax (1.5f, 2.0f * s)));
+                g.fillEllipse (juce::Rectangle<float> (5.0f * s, 5.0f * s).withCentre ({ c.x + std::sin (end) * radius * 0.62f, c.y - std::cos (end) * radius * 0.62f }));
+            }
             // round 190lx (DP-9): FL's read-position ring (1 px, ~11 px across) while playing, counter-clockwise with the delay
             if (const auto deg = gbDialAngle (gbLive); deg >= 0.0f)
             {
@@ -1641,7 +1706,7 @@
                 g.fillRoundedRectangle (c, radius::sm * s);
                 g.setColour (lit ? colour::textPrimary : colour::textSecondary);
                 g.setFont (font (juce::jmax (7.5f, 9.0f * s), lit));
-                g.drawFittedText (text, c.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                g.drawFittedText (text, c.toNearestInt(), juce::Justification::centred, 1, 1.0f);
             };
             cell (0, false, juce::String::fromUTF8 ("\xe2\x89\xa1")); // ≡
             static const char* const snapShort[7] { "off", "16", "12", "8", "6", "4", "3" };
@@ -1736,7 +1801,7 @@
                 }
                 g.setColour (isSel ? colour::textPrimary : named ? colour::textPrimary.withAlpha (0.85f) : colour::textDisabled);
                 g.drawFittedText (named ? juce::String::fromUTF8 (slot.name.c_str()) : juce::String (i + 1), cell.reduced (3.0f * s, 0.0f).toNearestInt(),
-                                  juce::Justification::centred, 1, 0.65f);
+                                  juce::Justification::centred, 1, 1.0f);
                 if (isSel || (gbLive.playing && i == gbLive.queued[(std::size_t) k])) // (FL: "rectangle = queued for playback")
                 {
                     g.setColour (colour);
@@ -1773,7 +1838,7 @@
             const auto shownSlot = gbSlotOf (gbEditKind);
             const auto& shownName = gbState().slots[(std::size_t) (gbEditKind * grossbeat::slotsPerKind + shownSlot)].name;
             g.drawFittedText (shownName.empty() ? gbSlotTitle (gbEditKind, shownSlot) : juce::String (shownSlot + 1) + "  " + gbSlotTitle (gbEditKind, shownSlot), title.toNearestInt(),
-                              juce::Justification::centredLeft, 1, 0.7f);
+                              juce::Justification::centredLeft, 1, 1.0f);
             g.setColour (colour::bg3);
             g.fillRoundedRectangle (browser, radius::sm * s);
             g.setColour (colour::textPrimary);
@@ -1791,7 +1856,7 @@
             const auto name = shown.name.empty() ? tr ("Slot {0}", { juce::String (gbSlotOf (gbEditKind) + 1) }) : juce::String::fromUTF8 (shown.name.c_str());
             g.setColour (kindColour);
             g.drawFittedText ((gbEditKind == 0 ? tr ("Time") : tr ("Volume")) + ": " + name, gbBarCell (item, 0).reduced (5.0f * s, 0.0f).toNearestInt(),
-                              juce::Justification::centredLeft, 1, 0.7f);
+                              juce::Justification::centredLeft, 1, 1.0f);
             const auto toggle = [&] (int part, bool on, const char* letter) {
                 const auto c = gbBarCell (item, part).reduced (1.5f * s, 3.0f * s);
                 g.setColour (on ? kindColour.withAlpha (0.45f) : colour::bg3);
@@ -1807,7 +1872,7 @@
                 g.setColour (colour::bg2);
                 g.fillRoundedRectangle (c, radius::sm * s);
                 g.setColour (colour::textSecondary);
-                g.drawFittedText (caption + " " + value, c.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.6f);
+                g.drawFittedText (caption + " " + value, c.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
             };
             combo (4, tr ("HOLD:"), gbHoldText (shown.hold));
             combo (5, tr ("TRIG SYNC:"), gbSyncText (shown.triggerSync));

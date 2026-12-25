@@ -1,9 +1,9 @@
 ---
-source: 4ac6a04fd7
+source: 686cbe39d7
 ---
 ![Der Clip-Start-Arbeitsablauf: links ein Raster aus Clips und Szenen, rechts die Auswahl und die Playlist](/assets/img/cliplaunch.webp)
 
-`Ansicht › Layout-Stil` hat drei Einträge: `Pattern-Arbeitsablauf (Standard)`, `Clip-Start-Arbeitsablauf` und `Einfacher Arbeitsablauf`. Dieselbe Wahl gibt es unter `Optionen › Allgemeine Einstellungen`, im Bereich Arbeitsablauf. Die Wahl bleibt erhalten, wenn du das Programm schließt.
+`Ansicht › Layout-Stil` hat drei Einträge: `Pattern-Arbeitsablauf (Standard)`, `Clip-Start-Arbeitsablauf` und `Einfacher Arbeitsablauf`. Dieselbe Wahl gibt es unter `Optionen › Allgemeine Einstellungen`, im Bereich Arbeitsablauf. Die Wahl bleibt erhalten, wenn du das Programm schließt. Beim ersten Start von LYNX SHARE fragt eine Willkommenskarte, woher du kommst, und wählt das passende Layout.
 
 Der Pattern-Arbeitsablauf, der Standard, arbeitet so wie FL Studio: Channel Rack, Patterns, Piano Roll, Playlist und Mixer. Der Clip-Start-Arbeitsablauf im Stil von Ableton Live ergänzt neben der Playlist ein Clip-Raster mit Szenen, einen Session-Mixer sowie die Clip- und Geräteansicht; Patterns und das Channel Rack bleiben verfügbar. Der Einfache Arbeitsablauf verbindet den zugänglichen Ein-Fenster-Stil von BandLab mit der Arbeitsweise von FL Studio Mobile: Spuren und Zeitleiste, Loops, Pads und schnelle Aufnahme. Ein Wechsel verschiebt nur die Fenster: Das Projekt bleibt dasselbe.
 
@@ -40,11 +40,12 @@ Klicke mit rechts auf einen Clip für seine Einstellungen.
 | `Legato (Position beibehalten)` | Der Clip übernimmt die Abspielposition des Clips, der vorher auf dieser Spur lief |
 | `Loop` | An: Der Clip wiederholt sich. Aus: Er spielt einmal, dann hält die Spur an |
 | `Folgeaktion` | Was nach dem Clip geschieht: zwei Aktionen mit je einer Wahrscheinlichkeit und die Zeit, nach der sie greifen |
+| `Folgeaktionskette erstellen` | Bei mehreren gewählten Clips: Jeder spielt einmal und geht zum nächsten über, und der letzte springt zurück zum ersten, wie in Ableton Live |
 | `Delete` | Leert den Slot |
 
 Klicke mit rechts auf einen leeren Slot für `Stopp-Taste (eine Szene stoppt diese Spur hier)`. Ein Klick auf das Quadrat links von einem leeren Slot hält diese Spur an. Klicke mit rechts auf eine Szene für `Szene einfügen`, `Szene darunter hinzufügen`, `Szene löschen`, `Szene umbenennen...` und das Tempo der Szene.
 
-Clips lassen sich über ihr Menü ausschneiden, kopieren, einfügen und duplizieren (`Ctrl+D`) und zwischen Slots sowie zur oder von der Playlist ziehen. Ein Pattern oder ein Sample, das du aus dem Browser ziehst, oder Audiodateien, die du von außen ablegst, füllen den Slot, auf dem sie landen. Das Menü einer Szene hat außerdem `Duplizieren` und `Szene aufnehmen und einfügen`, das die gerade spielenden Clips in eine neue Szene legt. `Ansicht › Tempo und Taktart der Szenen` zeigt für jede Szene ein Tempo und eine Taktart.
+Clips lassen sich über ihr Menü ausschneiden, kopieren, einfügen und duplizieren (`Ctrl+D`) und zwischen Slots sowie zur oder von der Playlist ziehen. Ein Pattern oder ein Sample, das du aus dem Browser ziehst, oder Audiodateien, die du von außen ablegst, füllen den Slot, auf dem sie landen, und abgelegtes Audio wird auf das Projekttempo gewarpt. Das Menü einer Szene hat außerdem `Duplizieren` und `Szene aufnehmen und einfügen`, das die gerade spielenden Clips in eine neue Szene legt. `Ansicht › Tempo und Taktart der Szenen` zeigt für jede Szene ein Tempo und eine Taktart.
 
 Das Slot-Menü hat außerdem zwei Optionen für das ganze Raster: `Spuren beim Stoppen des Transports an die Playlist zurückgeben` und `Folgeaktionen im gesamten Raster`.
 
@@ -53,6 +54,7 @@ Das Slot-Menü hat außerdem zwei Optionen für das ganze Raster: `Spuren beim S
 | Bewegen | Pfeiltasten | Wählt einen anderen Slot |
 | Clip starten | `Enter` | Startet den gewählten Clip |
 | Szene starten | `Ctrl+Enter` | Startet die gewählte Szene |
+| Folgeaktionskette erstellen | `Ctrl+Shift+Enter` | Verkettet die gewählten Clips |
 | Clip löschen | `Del` | Leert den gewählten Slot |
 | Zeichenmodus | `B` | Ein Ziehen in einer Automationsspur zeichnet Stufen in Rasterbreite oder freihändig bei ausgeschaltetem Einrasten oder gehaltener `Alt`-Taste, wie in Ableton Live. Auch unter `Optionen` |
 
@@ -64,7 +66,7 @@ Das Slot-Menü hat außerdem zwei Optionen für das ganze Raster: `Spuren beim S
 
 `Ansicht › Layout-Stil › Einfacher Arbeitsablauf` ist ein Fenster mit den Spuren und der Zeitleiste, im Stil von BandLab und FL Studio Mobile, und eignet sich für einen ersten Song. `Ansicht › Spur-Dock` zeigt unter der Zeitleiste ein Dock für die gewählte Spur, mit den Tabs `Effekte`, `Instrument`, `Tastatur` und `Editor`. In diesem Arbeitsablauf hat das Menü `Hilfe` die Einträge `Tour zum ersten Song` und `Willkommensbildschirm...`, die einen ersten Song in sieben Schritten, einen Demo-Song oder ein leeres Projekt anbieten. Siehe [Einfaches Layout](/wiki/simple-layout/).
 
-`Text und Notizen` und `Referenzabgleich...` im Menü `Ansicht` sowie `Klare Stimme` im Menü eines Mixer-Inserts gibt es in jedem Layout. Im Einfachen Arbeitsablauf ist `Klare Stimme` auch im Menü einer Spur zu finden.
+`Text`, `Notizen` und `Referenzabgleich...` im Menü `Ansicht` sowie `Klare Stimme` im Menü eines Mixer-Inserts gibt es in jedem Layout. Im Einfachen Arbeitsablauf ist `Klare Stimme` auch im Menü einer Spur zu finden.
 
 ## Zurückwechseln
 
@@ -78,6 +80,7 @@ Wähle `Ansicht › Layout-Stil › Pattern-Arbeitsablauf (Standard)`. Das Fenst
 - Follow Actions gibt es für Clips, nicht für Szenen.
 - Automationsspuren, die du im Clip-Start-Arbeitsablauf von Hand eingeschaltet hast, bleiben beim Zurückwechseln nicht erhalten.
 - Ist der Pattern-Arbeitsablauf gewählt, wird vom Raster nichts geladen.
+- Im Clip-Start-Arbeitsablauf spielt der Song über seinen letzten Clip hinaus weiter, wie das Arrangement von Ableton Live, damit gestartete Clips weiterlaufen. Ist der Loop-Bereich an, wiederholt er sich. Der Pattern- und der Einfache Arbeitsablauf springen am Songende an den Anfang zurück, wie FL Studio.
 
 ## Siehe auch
 

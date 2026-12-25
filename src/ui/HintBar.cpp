@@ -1,4 +1,6 @@
 #include "ui/FlMods.h"
+#include "ui/KeyText.h" // round 190uv (issue #393)
+#include "ui/ReusedPaths.h" // round 190vf (QUEUE-0.1.34 #16)
 #include "ui/HintBar.h"
 
 #include <cmath>
@@ -76,8 +78,9 @@ std::vector<Item> makeItems (const juce::String& text, const juce::Font& font, c
 
     for (const auto& segment : hintmarkup::parse (text.toStdString()))
     {
-        // macOS: FL-for-Mac key names (Ctrl -> ⌘, Alt -> ⌥), in the key caps and in the words (core/ModifierMap.h)
-        const auto value = flmods::keyNames (juce::String::fromUTF8 (segment.value.c_str()));
+        // macOS: FL-for-Mac key names (Ctrl -> ⌘, Alt -> ⌥) in the key caps and in the words: tr() writes them (issue #393, round
+        // 190uv: knowing the English, so Turkish "Alt" = lower stays; core/KeyText.h)
+        const auto value = juce::String::fromUTF8 (segment.value.c_str());
 
         if (segment.kind != hintmarkup::Segment::Kind::text)
         {
@@ -148,7 +151,8 @@ bool layOut (const std::vector<Item>& items, float width, int maxLines, std::vec
     for (std::size_t i = 0; i < items.size();)
     {
         auto end = i + 1;
-        while (end < items.size() && items[end - 1].kind != Item::Kind::word)
+        // (round 190qw: and a word glued to the key after it stays with it: "[F5]-[F9] windows" broke as "[F5]-" / "[F9]")
+        while (end < items.size() && (items[end - 1].kind != Item::Kind::word || (items[end].kind != Item::Kind::word && items[end].gap == 0.0f)))
             ++end;
 
         float chunkWidth = 0.0f;
@@ -225,9 +229,9 @@ void drawLine (juce::Graphics& g, const std::vector<Item>& line, juce::Rectangle
             {
                 const auto cap = box.withSizeKeepingCentre (box.getWidth(), juce::jmin (box.getHeight(), keyFont.getHeight() + 5.0f));
                 g.setColour (colour::bg4);
-                g.fillRoundedRectangle (cap, radius::sm);
+                ui::paths::fillRoundedRectangle (g, cap, radius::sm);
                 g.setColour (colour::borderStrong);
-                g.drawRoundedRectangle (cap.reduced (0.5f), radius::sm, 1.0f);
+                ui::paths::drawRoundedRectangle (g, cap.reduced (0.5f), radius::sm, 1.0f);
                 g.setColour (colour::textPrimary);
                 g.setFont (keyFont);
                 g.drawText (item.text, cap, juce::Justification::centred, false);
@@ -277,7 +281,7 @@ juce::String plainHint (const juce::String& markup)
 {
     const std::vector<std::string> words { tr ("click").toStdString(), tr ("double-click").toStdString(), tr ("right-click").toStdString(),
                                            tr ("middle-click").toStdString(), tr ("wheel").toStdString() };
-    return flmods::keyNames (juce::String::fromUTF8 (hintmarkup::plain (markup.toStdString(), words).c_str()));
+    return juce::String::fromUTF8 (hintmarkup::plain (markup.toStdString(), words).c_str()); // (the keys' names: tr(), issue #393)
 }
 
 juce::String withMarkup (const juce::String& text)
@@ -295,8 +299,10 @@ juce::String withMarkup (const juce::String& text)
 void HintBar::setHint (const Hint& hint, bool isLive)
 {
     if (hint.text != current.text || hint.value != current.value || hint.automatable != current.automatable || hint.hasMenu != current.hasMenu
-        || isLive != live)
+        || hint.mark != current.mark || isLive != live)
     {
+        if (current.text == lastCut.text && current.value == lastCut.value && (hint.text != current.text || hint.value != current.value)) // (issue #296: the cut hint goes away now)
+            lastCutMs = juce::Time::getMillisecondCounterHiRes();
         current = hint;
         live = isLive;
         repaint();
@@ -335,12 +341,20 @@ void InfoView::paint (juce::Graphics& g)
     const auto bar = r.removeFromTop (17);
     g.setColour (ll::raised);
     g.fillRect (bar);
+    // round 190oo (CS-17, Live's Info View): before anything has been pointed at, its own title and a line saying what it
+    // is for, not an empty box
+    const auto idle = title.isEmpty() && body.isEmpty();
     g.setColour (ll::text);
     g.setFont (theme::font (theme::type::small, true));
-    g.drawText (title, bar.withTrimmedLeft (5).withTrimmedRight (4), juce::Justification::centredLeft, true);
+    textcache::drawText (g, idle ? tr ("Info View") : title, bar.withTrimmedLeft (5).withTrimmedRight (4), juce::Justification::centredLeft, true); // (cached glyphs: paint gate)
     g.setFont (theme::font (theme::type::small));
     // Live: 15 px lines from 6 px in (its text 15..226 in a 231 px view)
     const auto area = r.withTrimmedTop (4).reduced (6, 0).toFloat();
+    if (idle) // (one line from the text cache: a TextLayout draws its glyphs again every frame, +1.8 % of the clip grid's frame)
+    {
+        textcache::drawText (g, tr ("Point at anything to read about it here."), area.withHeight (15.0f), juce::Justification::centredLeft, true);
+        return;
+    }
     if (area.getWidth() != layoutWidth)
     {
         juce::AttributedString text;
@@ -366,16 +380,25 @@ juce::PopupMenu HintBar::copyMenu() const
     return menu;
 }
 
+juce::PopupMenu HintBar::rightClickMenu() const
+{
+    auto menu = onMenu != nullptr ? onMenu() : juce::PopupMenu();
+    if (menu.getNumItems() > 0)
+        menu.addSeparator();
+    // issue #269 (0.1.30 crashed on every right-click of the bar): the copy items are walked from a named menu. JUCE's
+    // iterator keeps a pointer to the menu it walks; 0.1.30 gave it copyMenu's temporary result, destroyed at the end of
+    // the declaration, so each Item copy read freed memory (a segfault in String's copy)
+    const auto copy = copyMenu();
+    for (juce::PopupMenu::MenuItemIterator it (copy); it.next();)
+        menu.addItem (it.getItem());
+    return menu;
+}
+
 void HintBar::mouseDown (const juce::MouseEvent& e)
 {
     if (! e.mods.isPopupMenu())
         return;
-    auto menu = onMenu != nullptr ? onMenu() : juce::PopupMenu();
-    if (menu.getNumItems() > 0)
-        menu.addSeparator();
-    for (juce::PopupMenu::MenuItemIterator it (copyMenu()); it.next();)
-        menu.addItem (it.getItem());
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
+    rightClickMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
 }
 
 // rollup 0.1.30 step 13 (CI paint gate, stream playlist +5 %): the laid-out text kept between paints
@@ -386,13 +409,40 @@ struct HintBar::LaidOut
     juce::Font big { juce::FontOptions() }, bigKey { juce::FontOptions() }, small { juce::FontOptions() }, smallKey { juce::FontOptions() };
     bool larger = false;
     bool oneLine = false, fits = false;
+    bool tiny = false; // round 190nr: the two lines in the next smaller font (a long hint that the small font cut)
     std::vector<std::vector<Item>> lines;
 };
+
+Hint HintBar::hintToKeep (double seconds) const
+{
+    if (lastCut.text.isNotEmpty() && (lastCut.text != current.text || lastCut.value != current.value)
+        && juce::Time::getMillisecondCounterHiRes() - lastCutMs < seconds * 1000.0)
+        return lastCut;
+    return current;
+}
 
 void HintBar::paint (juce::Graphics& g)
 {
     using namespace theme;
     auto r = getLocalBounds().toFloat().reduced (6.0f, 1.0f);
+
+    // round 190oa (DF-45, capture 190oa A3): FL's status icons — a red (239,65,64) circle with a white "!" on a hint
+    // that asks for attention, a piano keyboard on a played note's
+    if (current.mark == Hint::Mark::warning)
+    {
+        const auto box = r.removeFromLeft (16.0f).withSizeKeepingCentre (13.0f, 13.0f);
+        g.setColour (juce::Colour (0xffef4140));
+        g.fillEllipse (box);
+        g.setColour (juce::Colours::white);
+        g.fillRect (juce::Rectangle<float> (1.6f, 5.0f).withCentre ({ box.getCentreX(), box.getY() + 5.2f }));
+        g.fillRect (juce::Rectangle<float> (1.6f, 1.6f).withCentre ({ box.getCentreX(), box.getBottom() - 3.0f }));
+        r.removeFromLeft (6.0f);
+    }
+    else if (current.mark == Hint::Mark::note)
+    {
+        icons::draw (g, Icon::keyboard, r.removeFromLeft (16.0f).withSizeKeepingCentre (14.0f, 14.0f), colour::textSecondary);
+        r.removeFromLeft (6.0f);
+    }
 
     // capability markers (dim when not applicable, so the text does not jump)
     if (current.automatable || current.hasMenu)
@@ -406,6 +456,7 @@ void HintBar::paint (juce::Graphics& g)
     }
 
     // the value, in a pill on the right (accent while it changes under the mouse)
+    auto valueCut = false; // (issue #301: a long name there — a Playlist track's, a picker row's — is shortened; the bubble shows it)
     if (current.value.isNotEmpty())
     {
         const juce::Font valueFont (font (type::small, true));
@@ -420,7 +471,8 @@ void HintBar::paint (juce::Graphics& g)
         }
         g.setColour (colour::textPrimary);
         g.setFont (valueFont);
-        g.drawFittedText (current.value, valueArea.toNearestInt(), juce::Justification::centred, 1, 0.8f);
+        g.drawFittedText (current.value, valueArea.toNearestInt(), juce::Justification::centred, 1, 1.0f);
+        valueCut = textcache::stringWidth (valueFont, current.value) > valueArea.getWidth() - 4.0f; // (cut with "…", never squeezed: #379)
         r.removeFromRight (8.0f);
     }
 
@@ -433,6 +485,8 @@ void HintBar::paint (juce::Graphics& g)
     const auto bigGlyph = larger ? 16.0f : 15.0f;
     const juce::Font smallFont (font (larger ? type::small : type::caption)), smallKey (font (larger ? type::caption - 1.0f : type::caption - 2.0f, true));
     const auto smallGlyph = larger ? 13.0f : 12.0f;
+    const juce::Font tinyFont (font (larger ? type::caption : type::caption - 1.0f)), tinyKey (font (larger ? type::caption - 2.0f : type::caption - 3.0f, true));
+    const auto tinyGlyph = smallGlyph - 1.0f;
     if (laidOut == nullptr)
         laidOut = std::make_shared<LaidOut>();
     auto& laid = *laidOut;
@@ -448,6 +502,29 @@ void HintBar::paint (juce::Graphics& g)
         laid.smallKey = smallKey;
         laid.oneLine = layOut (makeItems (text, big, bigKey, bigGlyph), r.getWidth(), 1, laid.lines);
         laid.fits = laid.oneLine || layOut (makeItems (text, smallFont, smallKey, smallGlyph), r.getWidth(), 2, laid.lines);
+        // round 190nr (0.1.30 release QA, 1920 px on Windows): a long hint that needs a third line in the small font gets
+        // two lines one step smaller before it is cut (the line pitch stays)
+        laid.tiny = false;
+        if (! laid.fits)
+        {
+            std::vector<std::vector<Item>> tinyLines;
+            if (layOut (makeItems (text, tinyFont, tinyKey, tinyGlyph), r.getWidth(), 2, tinyLines))
+            {
+                laid.lines = std::move (tinyLines);
+                laid.fits = laid.tiny = true;
+            }
+        }
+    }
+    // issue #296 (round 190ri): a hint cut at the end of its two lines shows whole in the quick-tip bubble while the mouse rests
+    // on the bar (the bar keeps the hint while the pointer is on it, round 190kn); FL's own hints are short enough for its two
+    // lines. Issue #301: a value cut in its pill (a shortened name) shows whole there too.
+    const auto cut = ! laid.fits || valueCut;
+    setQuickTip (*this, ! cut ? juce::String()
+                              : plainHint (text).replaceCharacters ("\t\n", "  ") + (valueCut ? "  -  " + current.value : juce::String()));
+    if (cut && (lastCut.text != current.text || lastCut.value != current.value))
+    {
+        lastCut = current;
+        lastCutMs = juce::Time::getMillisecondCounterHiRes();
     }
     const auto& lines = laid.lines;
     if (laid.oneLine)
@@ -461,7 +538,8 @@ void HintBar::paint (juce::Graphics& g)
     auto area = r.withSizeKeepingCentre (r.getWidth(), lineHeight * 2.0f);
 
     for (std::size_t i = 0; i < lines.size() && i < 2; ++i)
-        drawLine (g, lines[i], area.removeFromTop (lineHeight), smallFont, smallKey, smallGlyph, plain);
+        drawLine (g, lines[i], area.removeFromTop (lineHeight), laid.tiny ? tinyFont : smallFont, laid.tiny ? tinyKey : smallKey,
+                  laid.tiny ? tinyGlyph : smallGlyph, plain);
 
     if (! fits) // the rest did not fit: a fade at the end of the second line says so
     {
@@ -485,7 +563,8 @@ constexpr int tipHeight = 20;
 
 void setQuickTip (juce::Component& c, const juce::String& name, const juce::String& shortcut)
 {
-    c.getProperties().set (quickTipProperty, shortcut.trim().isEmpty() ? name : name + "\t" + flmods::keyNames (shortcut.trim()));
+    // (issue #393: a key written with Windows names as the platform writes it: "Alt+V" is ⌥V on a Mac)
+    c.getProperties().set (quickTipProperty, shortcut.trim().isEmpty() ? name : name + "\t" + keytext::chordText (shortcut.trim()));
 }
 
 juce::String quickTipOf (const juce::Component& c)
@@ -493,8 +572,32 @@ juce::String quickTipOf (const juce::Component& c)
     return c.getProperties()[quickTipProperty].toString();
 }
 
+// (issue #296, round 190ri) a long tip — a hint the bar had to cut — wraps at this width
+static constexpr float tipWrapWidth = 560.0f;
+
+static juce::TextLayout wrappedTip (const juce::String& text)
+{
+    juce::AttributedString s (text);
+    s.setFont (tipNameFont());
+    s.setColour (theme::colour::textPrimary);
+    s.setWordWrap (juce::AttributedString::byWord);
+    juce::TextLayout layout;
+    layout.createLayout (s, tipWrapWidth - 2.0f * tipPadX);
+    return layout;
+}
+
+static bool tipWraps (const juce::String& tip)
+{
+    return ! tip.containsChar ('\t') && textcache::stringWidth (tipNameFont(), tip) + 2.0f * tipPadX > tipWrapWidth;
+}
+
 juce::Rectangle<int> quickTipSize (const juce::String& tip)
 {
+    if (tipWraps (tip))
+    {
+        const auto layout = wrappedTip (tip);
+        return { 0, 0, (int) std::ceil (tipWrapWidth) + 2, (int) std::ceil (layout.getHeight()) + 10 };
+    }
     const auto name = tip.upToFirstOccurrenceOf ("\t", false, false), key = tip.fromFirstOccurrenceOf ("\t", false, false);
     auto w = textcache::stringWidth (tipNameFont(), name) + 2.0f * tipPadX;
     if (key.isNotEmpty())
@@ -511,6 +614,11 @@ void paintQuickTip (juce::Graphics& g, juce::Rectangle<float> bubble, const juce
     g.setColour (colour::borderStrong.withAlpha (0.9f));
     g.drawRoundedRectangle (bubble.reduced (0.5f), radius::sm, 1.0f);
 
+    if (tipWraps (tip))
+    {
+        wrappedTip (tip).draw (g, bubble.reduced (tipPadX, 5.0f));
+        return;
+    }
     auto text = bubble.reduced (tipPadX, 0.0f);
     g.setColour (colour::textPrimary); // (round 190je, SG-25: the full token, was × 0.92)
     g.setFont (tipNameFont());
@@ -561,6 +669,31 @@ QuickTipWindow::QuickTipWindow() : juce::TooltipWindow (nullptr, 400), look (std
 {
     setOpaque (false);
     setLookAndFeel (look.get());
+}
+
+float QuickTipWindow::scaleFor (const juce::Component* underMouse)
+{
+    const auto global = juce::Desktop::getInstance().getGlobalScaleFactor();
+    return underMouse != nullptr ? juce::Component::getApproximateScaleFactorForComponent (underMouse) * global : global;
+}
+
+float QuickTipWindow::getDesktopScaleFactor() const
+{
+    return scaleForPointerOn (juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse());
+}
+
+float QuickTipWindow::scaleForPointerOn (const juce::Component* underMouse) const
+{
+    // issues #401 / #403 (round 190vl): the pointer on the bubble itself (X11 gives its window the moves), or a scale
+    // question that comes back here through another window: the bubble keeps the scale it has
+    const auto fallback = lastScale > 0.0f ? lastScale : juce::Desktop::getInstance().getGlobalScaleFactor();
+    if (askingScale || (underMouse != nullptr && (underMouse == this || isParentOf (underMouse))))
+        return fallback;
+    const juce::ScopedValueSetter<bool> asking (askingScale, true);
+    const auto scale = scaleFor (underMouse);
+    if (scale > 0.0f && std::isfinite (scale))
+        lastScale = scale;
+    return lastScale > 0.0f ? lastScale : fallback;
 }
 
 QuickTipWindow::~QuickTipWindow()
@@ -639,7 +772,7 @@ void TweakReadout::paint (juce::Graphics& g)
         g.fillRoundedRectangle (valueArea, radius::sm);
         g.setColour (colour::textPrimary);
         g.setFont (valueFont);
-        g.drawFittedText (value, valueArea.toNearestInt(), juce::Justification::centred, 1, 0.75f);
+        g.drawFittedText (value, valueArea.toNearestInt(), juce::Justification::centred, 1, 1.0f);
         r.removeFromRight (6.0f);
     }
 
@@ -649,19 +782,19 @@ void TweakReadout::paint (juce::Graphics& g)
         auto caption = r.removeFromTop (r.getHeight() * 0.42f);
         g.setFont (font (type::caption - 1.0f, true));
         g.setColour (colour::textDisabled);
-        g.drawFittedText (tr ("LAST TWEAKED"), caption.withTrimmedTop (2.0f).toNearestInt(), juce::Justification::bottomLeft, 1, 0.8f);
+        g.drawFittedText (tr ("LAST TWEAKED"), caption.withTrimmedTop (2.0f).toNearestInt(), juce::Justification::bottomLeft, 1, 1.0f);
     }
     g.setFont (font (type::small));
     if (name.isEmpty())
     {
         g.setColour (colour::textDisabled);
         g.drawFittedText (twoLines ? tr ("none yet: move any knob") : tr ("Last tweaked: none"), r.toNearestInt(),
-                          twoLines ? juce::Justification::topLeft : juce::Justification::centredLeft, 1, 0.8f);
+                          twoLines ? juce::Justification::topLeft : juce::Justification::centredLeft, 1, 1.0f);
         return;
     }
     g.setColour (hover ? colour::textPrimary : colour::textSecondary);
     g.drawFittedText (twoLines ? name : tr ("Last tweaked: {0}", { name }), r.toNearestInt(),
-                      twoLines ? juce::Justification::topLeft : juce::Justification::centredLeft, 1, 0.75f);
+                      twoLines ? juce::Justification::topLeft : juce::Justification::centredLeft, 1, 1.0f);
 }
 
 void TweakReadout::mouseDown (const juce::MouseEvent&)

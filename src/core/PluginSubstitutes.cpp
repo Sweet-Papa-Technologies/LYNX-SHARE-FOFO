@@ -1042,7 +1042,10 @@ translate = fresh-air
 # Round 190ln mapped them from the plug-ins' parameter texts and manuals (Slate's unlicensed builds rendered only their
 # input); round 190nb measured the licensed kHs Essentials (Kilohearts' own build) and refitted the maps (REA_rodada190nb).
 # Disperser plays on Facet EQ's hidden all-pass cascade (its structure read statically). Round 190nb: Ring Mod, Reverser,
-# Resonator, Phase Distortion and Shaper play Kilohearts laws hidden in Effector (below).
+# Resonator, Phase Distortion and Shaper play Kilohearts laws hidden in Effector (below). Round 190nh: Comb Filter, Chorus,
+# Trance Gate, Phaser, Distortion, Bitcrush, Frequency Shifter and Ensemble too (their DSP read in HeartCore 2.4,
+# REA_rodada190nh); a slot saved with the earlier stand-in keeps it. Round 190py: Flanger and Dual Delay too (FlangerDsp,
+# DualdelayDsp; REA_rodada190py-khs).
 [kilohearts-disperser]
 product = Disperser
 vendor = Kilohearts
@@ -1092,10 +1095,11 @@ lynx = Facet EQ
 names = kHs 3-Band EQ
 translate = kilohearts
 
+# round 190qz: Effector law 54 (VocalFilterDsp read in HeartCore); a slot saved on Facet EQ keeps it
 [khs-formant-filter]
 product = kHs Formant Filter
 vendor = Kilohearts
-lynx = Facet EQ
+lynx = Effector
 names = kHs Formant Filter
 translate = kilohearts
 
@@ -1109,7 +1113,7 @@ translate = kilohearts
 [khs-nonlinear-filter]
 product = kHs Nonlinear Filter
 vendor = Kilohearts
-lynx = Filter
+lynx = Effector
 names = kHs Nonlinear Filter
 translate = kilohearts
 
@@ -1141,10 +1145,11 @@ lynx = Limiter
 names = kHs Limiter
 translate = kilohearts
 
+# round 190qz: Effector law 56 (ClipperDsp read in HeartCore); a slot saved on Fruity Soft Clipper keeps it
 [khs-clipper]
 product = kHs Clipper
 vendor = Kilohearts
-lynx = Fruity Soft Clipper
+lynx = Effector
 names = kHs Clipper
 translate = kilohearts
 
@@ -1165,7 +1170,7 @@ translate = kilohearts
 [khs-distortion]
 product = kHs Distortion
 vendor = Kilohearts
-lynx = Distortion
+lynx = Effector
 names = kHs Distortion
 translate = kilohearts
 
@@ -1179,14 +1184,14 @@ translate = kilohearts
 [khs-bitcrush]
 product = kHs Bitcrush
 vendor = Kilohearts
-lynx = Lo-fi
+lynx = Effector
 names = kHs Bitcrush
 translate = kilohearts
 
 [khs-frequency-shifter]
 product = kHs Frequency Shifter
 vendor = Kilohearts
-lynx = Frequency shifter
+lynx = Effector
 names = kHs Frequency Shifter
 translate = kilohearts
 
@@ -1200,28 +1205,28 @@ translate = kilohearts
 [khs-chorus]
 product = kHs Chorus
 vendor = Kilohearts
-lynx = Chorus
+lynx = Effector
 names = kHs Chorus
 translate = kilohearts
 
 [khs-ensemble]
 product = kHs Ensemble
 vendor = Kilohearts
-lynx = Chorus
+lynx = Effector
 names = kHs Ensemble
 translate = kilohearts
 
 [khs-phaser]
 product = kHs Phaser
 vendor = Kilohearts
-lynx = Fruity Phaser
+lynx = Effector
 names = kHs Phaser
 translate = kilohearts
 
 [khs-flanger]
 product = kHs Flanger
 vendor = Kilohearts
-lynx = Fruity Flanger
+lynx = Effector
 names = kHs Flanger
 translate = kilohearts
 
@@ -1232,17 +1237,18 @@ lynx = Reeverb 2
 names = kHs Reverb
 translate = kilohearts
 
+# round 190qz: Effector law 55 (DelayDsp read in HeartCore); a slot saved on Echoform keeps it
 [khs-delay]
 product = kHs Delay
 vendor = Kilohearts
-lynx = Echoform
+lynx = Effector
 names = kHs Delay
 translate = kilohearts
 
 [khs-dual-delay]
 product = kHs Dual Delay
 vendor = Kilohearts
-lynx = Echoform
+lynx = Effector
 names = kHs Dual Delay
 translate = kilohearts
 
@@ -1256,14 +1262,14 @@ translate = kilohearts
 [khs-comb-filter]
 product = kHs Comb Filter
 vendor = Kilohearts
-lynx = Pocket Comb Filter
+lynx = Effector
 names = kHs Comb Filter
 translate = kilohearts
 
 [khs-trance-gate]
 product = kHs Trance Gate
 vendor = Kilohearts
-lynx = Volume gate
+lynx = Effector
 names = kHs Trance Gate
 translate = kilohearts
 

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <set>
+#include <string_view>
 
 #include "core/MissingFiles.h"
 #include "core/Preferences.h"
@@ -114,10 +116,72 @@ std::string crashRecoveryCandidate (const std::vector<BackupFile>& files, std::i
 {
     const BackupFile* best = nullptr;
     for (const auto& f : files)
-        if (f.time >= sessionStart && backupKind (f.name) != BackupKind::overwritten
+        if (f.time >= sessionStart && backupKind (f.name) != BackupKind::overwritten && ! isTemporarySaveName (f.name)
             && (best == nullptr || f.time > best->time || (f.time == best->time && f.name > best->name)))
             best = &f;
     return best != nullptr ? best->name : std::string();
+}
+
+std::string sessionMarkerText (std::int64_t startMs, std::uint32_t pid, std::uint64_t processStart)
+{
+    return "start=" + std::to_string (startMs) + "\npid=" + std::to_string (pid) + "\nprocessStart=" + std::to_string (processStart) + "\n";
+}
+
+bool parseSessionMarker (const std::string& text, SessionMarker& out)
+{
+    out = {};
+    auto value = [&text] (const char* key) -> std::string {
+        const auto at = text.find (key);
+        if (at == std::string::npos)
+            return {};
+        const auto from = at + std::strlen (key);
+        return text.substr (from, text.find ('\n', from) - from);
+    };
+    try
+    {
+        if (text.find ("start=") == std::string::npos)
+        {
+            // an older LYNX's marker: the start time alone
+            const auto first = text.find_first_of ("0123456789");
+            if (first == std::string::npos)
+                return false;
+            out.startMs = std::stoll (text.substr (first));
+            out.legacy = true;
+            return true;
+        }
+        out.startMs = std::stoll (value ("start="));
+        out.pid = (std::uint32_t) std::stoul (value ("pid="));
+        const auto ps = value ("processStart=");
+        out.processStart = ps.empty() ? 0 : std::stoull (ps);
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+std::int64_t newestEndedSession (const std::vector<SessionMarker>& markers, const std::function<bool (std::uint32_t, std::uint64_t)>& running)
+{
+    std::int64_t newest = -1;
+    for (const auto& m : markers)
+        if (m.legacy || ! running || ! running (m.pid, m.processStart))
+            newest = std::max (newest, m.startMs);
+    return newest;
+}
+
+bool isTemporarySaveName (const std::string& name)
+{
+    const auto at = name.rfind ("_temp");
+    if (at == std::string::npos)
+        return false;
+    const auto digits = name.size() - (at + 5);
+    if (digits < 1 || digits > 8)
+        return false;
+    for (auto i = at + 5; i < name.size(); ++i)
+        if (! std::isxdigit ((unsigned char) name[i]))
+            return false;
+    return true;
 }
 
 std::string uniqueName (const std::string& stem, const std::function<bool (const std::string&)>& taken)
@@ -486,7 +550,35 @@ std::string withProjectExtension (const std::string& name, const std::string& ex
 
 bool isFileArgument (const std::string& argument)
 {
-    return ! argument.empty() && argument.front() != '-';
+    return ! argument.empty() && argument.front() != '-' && ! isDesktopFieldCode (argument);
+}
+
+bool isDesktopFieldCode (const std::string& argument)
+{
+    // (the desktop entry spec's field codes, current and deprecated; "%%" alone is a literal "%", not a code)
+    return argument.size() == 2 && argument[0] == '%' && std::string_view ("fFuUickdDnNvm").find (argument[1]) != std::string_view::npos;
+}
+
+std::string fileArgumentPath (const std::string& argument, const std::function<bool (const std::string&)>& exists)
+{
+    if (argument.find ("%%") == std::string::npos || (exists && exists (argument)))
+        return argument;
+    std::string unescaped;
+    for (std::size_t i = 0; i < argument.size(); ++i)
+    {
+        unescaped += argument[i];
+        if (argument[i] == '%' && i + 1 < argument.size() && argument[i + 1] == '%')
+            ++i;
+    }
+    return exists && exists (unescaped) ? unescaped : argument;
+}
+
+int startupFileArgument (const std::vector<std::string>& arguments)
+{
+    std::size_t i = 0;
+    while (i < arguments.size() && isDesktopFieldCode (arguments[i]))
+        ++i;
+    return i < arguments.size() && isFileArgument (arguments[i]) ? (int) i : -1;
 }
 
 std::vector<std::string> filesInCommandLine (const std::string& commandLine)

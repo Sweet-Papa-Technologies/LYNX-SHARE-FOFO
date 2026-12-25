@@ -1,4 +1,5 @@
 #include "ui/MidiToolsPanel.h"
+#include "ui/FileChoosers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -539,7 +540,7 @@ public:
             g.setColour (lit ? colour::accent : colour::bg4);
             g.fillRect (cell);
             g.setColour (lit ? colour::onAccent : colour::textPrimary);
-            g.drawFittedText (name (i), cell.toNearestInt().reduced (1, 0), juce::Justification::centred, 1, 0.6f);
+            g.drawFittedText (name (i), cell.toNearestInt().reduced (1, 0), juce::Justification::centred, 1, 1.0f);
         }
     }
     void mouseDown (const juce::MouseEvent& e) override
@@ -630,7 +631,7 @@ public:
     {
         g.setColour (colour::textSecondary);
         g.setFont (font (type::caption));
-        g.drawFittedText (text(), getLocalBounds(), juce::Justification::centred, 1, 0.7f);
+        g.drawFittedText (text(), getLocalBounds(), juce::Justification::centred, 1, 1.0f);
     }
 
 private:
@@ -947,7 +948,7 @@ struct MidiToolsPanel::Body final : public juce::Component
             const auto& song = panel.engine.getSong();
             if (t.pattern < 0 || t.pattern >= (int) song.patterns.size())
                 return 1;
-            const auto& pattern = panel.session.valid && panel.session.pattern == t.pattern ? panel.session.base : song.patterns[(std::size_t) t.pattern].notes;
+            const auto& pattern = panel.session.valid && panel.session.pattern == t.pattern ? panel.session.base : song.patterns[(std::size_t) t.pattern].notes.vec();
             miditools::Notes chosen;
             for (auto i : panel.session.valid ? panel.session.indices : t.indices)
                 if (i >= 0 && i < (int) pattern.size())
@@ -1526,8 +1527,8 @@ void MidiToolsPanel::chooseChordBank()
         }
         else if (chosen == 2)
         {
-            safe->bankChooser = std::make_unique<juce::FileChooser> (tr ("Open a .stacks chord bank"), juce::File(), "*.stacks");
-            safe->bankChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc) {
+            safe->bankChooser = lynx::ui::makeFileChooser (tr ("Open a .stacks chord bank"), juce::File(), "*.stacks"); // (round 190rx: the shared chooser)
+            lynx::ui::launchChooser (safe->bankChooser, juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc) {
                 if (safe == nullptr || fc.getResult() == juce::File())
                     return;
                 std::string error;

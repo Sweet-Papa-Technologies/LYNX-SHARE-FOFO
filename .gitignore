@@ -18,3 +18,7 @@ build-ctl/
 build-plug/
 .DS_Store
 .env
+
+# tutorial videos: kept on the media branch, put in place by scripts/site-media.sh (round 190nt)
+website/assets/media/learn/*.mp4
+test-output.log

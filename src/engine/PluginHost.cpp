@@ -1,4 +1,9 @@
 #include "engine/PluginHost.h"
+#include "engine/SafeWrite.h"
+#include "core/PluginPicks.h"
+#include "core/StartupGuard.h" // round 190vu (issue #433): the safe start
+#include "core/FlSettings.h"
+#include "platform/PrefaultMemory.h"
 #include "platform/Paths.h"
 
 #include <algorithm>
@@ -20,6 +25,7 @@
 
 #include "engine/ClapFormat.h"
 #include "engine/Vst2Format.h"
+#include "engine/JsfxFormat.h"
 #include "engine/Vst3NoteTuning.h"
 #include "engine/PluginSandbox.h"
 #include "engine/TimedParameters.h"
@@ -156,7 +162,10 @@ public:
         // (the block's own start: a generator's chunk is split at its notes, round 169c)
         // (round 190ll: a fixed block that began before the song's start says so: a position just below 0, as a
         // count-in's, so its blocks still follow each other)
-        const auto quarters = t.tickAt (hostBlockOffset()) / (double) ppq;
+        // (issue #356, round 190te: an effect slot whose audio the delay compensation holds back is told where that
+        // audio is in the song: hostPlayHeadTick goes back by hostLatencyShift, set by the renderer while the LYNX extra
+        // is on. VST3 / VST2 / CLAP / LV2 / AU / JSFX and the separate plugin processes all read this play head.)
+        const auto quarters = hostPlayHeadTick() / (double) ppq;
         const auto beatsPerBar = juce::jmax (1, t.beatsPerBar.load (std::memory_order_relaxed));
         const auto beatUnit = meterUnit (t.beatUnit.load (std::memory_order_relaxed));
         const auto barQuarters = (double) Meter (beatsPerBar, beatUnit).bar() / ppq; // (round 190fg: 6/8 = 3 quarters)
@@ -488,7 +497,7 @@ std::uint32_t flushParameters (juce::AudioPluginInstance& plugin, HostedParamete
 void audioParameter (juce::AudioPluginInstance& plugin, HostedParameterChanges& changes,
                      std::atomic<bool>& crashed, const std::string& name, int index, float value) noexcept
 {
-    if (! changes.contains (index)) return;
+    if (! changes.contains (index) || changes.held()) return; // (round 190ox: a capture at the base values runs)
     const juce::CriticalSection::ScopedTryLockType lock (plugin.getCallbackLock());
     if (! lock.isLocked())
     {
@@ -499,6 +508,30 @@ void audioParameter (juce::AudioPluginInstance& plugin, HostedParameterChanges& 
     changes.clear (index); // a later successful automation value supersedes the queued one
     if (const auto code = crashguard::run ([&] { applyParameter (plugin, changes, index, value); }); code != 0)
         recordCrashOnce (crashed, name, code);
+}
+
+std::optional<std::string> guardedState (juce::AudioPluginInstance& plugin, std::atomic<bool>& crashed, const std::string& name);
+
+// round 190ox: the state with these parameters at the given values (a modulated parameter's base)
+std::optional<std::string> stateAtBases (juce::AudioPluginInstance& plugin, HostedParameterChanges& changes, std::atomic<bool>& crashed,
+                                         const std::string& name, const std::vector<std::pair<int, float>>& bases)
+{
+    if (bases.empty() || crashed.load())
+        return guardedState (plugin, crashed, name);
+    changes.hold (true);
+    if (const auto code = crashguard::run ([&] {
+            for (const auto& [index, value] : bases)
+                if (changes.contains (index))
+                    setPluginParameter (plugin, index, value);
+        }); code != 0)
+    {
+        changes.hold (false);
+        recordCrashOnce (crashed, name, code);
+        return std::nullopt;
+    }
+    auto state = guardedState (plugin, crashed, name);
+    changes.hold (false);
+    return state;
 }
 
 std::optional<std::string> guardedState (juce::AudioPluginInstance& plugin, std::atomic<bool>& crashed, const std::string& name)
@@ -586,13 +619,8 @@ PluginInstrument::PluginInstrument (std::unique_ptr<juce::AudioPluginInstance> i
         routeOffset[k].store (0);
         routeActive[k].store (k >= outs.size() || outs[k].activeByDefault);
     }
-    if (! outs.empty())
-    {
-        aux.resize (outs.size());
-        for (auto& a : aux)
-            for (auto& side : a)
-                side.assign ((std::size_t) auxCapacity, 0.0f);
-    }
+    // (the outputs' own buffers, 128 KiB per output, are made by configure() once an output plays on another insert:
+    // round 190of — a 16-output plugin held 2 MiB for them whether or not anything was routed)
     if (fixedBlock > 0)
     {
         // (every output channel goes through the fixed blocks: the other outputs keep their place too)
@@ -791,6 +819,11 @@ void PluginInstrument::failed (std::uint32_t code) noexcept
 std::optional<std::string> PluginInstrument::captureState()
 {
     return guardedState (*plugin, crashed, name);
+}
+
+std::optional<std::string> PluginInstrument::captureState (const std::vector<std::pair<int, float>>& bases)
+{
+    return stateAtBases (*plugin, parameterChanges, crashed, name, bases);
 }
 
 bool PluginInstrument::restoreState (const std::string& state)
@@ -1221,13 +1254,17 @@ void PluginInstrument::render (float* left, float* right, int n, float gl, float
             if (! crashed.load (std::memory_order_relaxed))
             {
                 rememberMidi (pending);
+                const auto hadEvents = ! pending.isEmpty(); // (round 190ok: generator smart disable)
                 if (const auto code = runBlock (BlockCall { plugin.get(), &view, &pending }, crashed, name); code != 0)
                 {
                     failed (code);
                     view.clear(); // silent from here on
                 }
                 else
+                {
+                    noteSmartBlock (count, hadEvents, view.getArrayOfReadPointers(), view.getNumChannels());
                     collectMidiOutput (pending);
+                }
             }
             pending.clear();
             const auto channels = (int) (scratch.size() / (std::size_t) blockSize);
@@ -1265,6 +1302,7 @@ void PluginInstrument::render (float* left, float* right, int n, float gl, float
         hardwareBlockAt = chunkOffset + done; // (round 190jl)
         hardwarePositions = true;
         rememberMidi (midi);
+        const auto hadEvents = ! midi.isEmpty(); // (round 190ok: generator smart disable)
         const TimedParameterQueue::Scope timedChanges (timed, chunkOffset + done, count); // (round 190jg)
         if (const auto code = runBlock (BlockCall { plugin.get(), &view, &midi }, crashed, name); code != 0)
         {
@@ -1272,6 +1310,7 @@ void PluginInstrument::render (float* left, float* right, int n, float gl, float
             failed (code);
             return;
         }
+        noteSmartBlock (count, hadEvents, view.getArrayOfReadPointers(), view.getNumChannels());
         collectMidiOutput (midi);
         midi.clear();
         recoveryMidi = false;
@@ -1299,7 +1338,7 @@ void PluginInstrument::mixOutputs (const float* const* ch, int numChannels, int 
         }
         return;
     }
-    const auto viaAux = anyAux.load (std::memory_order_relaxed) && ! aux.empty();
+    const auto viaAux = anyAux.load (std::memory_order_acquire) && ! aux.empty();
     for (std::size_t k = 0; k < outs.size(); ++k)
     {
         const auto& o = outs[k];
@@ -1331,6 +1370,9 @@ void PluginInstrument::mixOutputs (const float* const* ch, int numChannels, int 
 void PluginInstrument::configure (const ChannelDef& channel, double) noexcept
 {
     channelTrack.store (channel.mixerTrack, std::memory_order_relaxed);
+    // round 190ok (D2): FL's generator smart disable, with the wrapper's "Allow smart disable"
+    smartHold.store (gensmart::holdSamples (plugin->getSampleRate()), std::memory_order_relaxed);
+    smartOn.store (channel.smartDisable && channel.plugin.allowSmartDisable, std::memory_order_relaxed);
     bool elsewhere = false;
     for (std::size_t k = 0; k < outs.size(); ++k)
     {
@@ -1341,13 +1383,42 @@ void PluginInstrument::configure (const ChannelDef& channel, double) noexcept
         routeActive[k].store (on, std::memory_order_relaxed);
         elsewhere = elsewhere || (on && route.offset != 0);
     }
-    anyAux.store (elsewhere && ! aux.empty(), std::memory_order_relaxed);
+    // round 190of: the outputs' buffers on first use. Never on the audio thread (the rack's build); the audio thread
+    // reads `aux` only after it sees anyAux, which is stored after them (and they are never made smaller)
+    if (elsewhere && aux.empty() && ! outs.empty())
+    {
+        std::vector<std::array<std::vector<float>, 2>> made (outs.size());
+        for (auto& a : made)
+            for (auto& side : a)
+                side.assign ((std::size_t) auxCapacity, 0.0f);
+        aux = std::move (made);
+    }
+    anyAux.store (elsewhere && ! aux.empty(), std::memory_order_release);
+}
+
+bool PluginInstrument::idle() const noexcept
+{
+    // (round 190ok, D2) asleep: 4 s of silent output with nothing sent to it; anything queued for it (a note, a MIDI
+    // message, a reset) wakes it, and so does switching smart disable off here or globally
+    return smartOn.load (std::memory_order_relaxed) && flsettings::options().smartDisable.load (std::memory_order_relaxed)
+           && smart.asleep (smartHold.load (std::memory_order_relaxed)) && midi.isEmpty() && pending.isEmpty()
+           && ! resetPending.load (std::memory_order_relaxed) && ! crashed.load (std::memory_order_relaxed);
+}
+
+void PluginInstrument::noteSmartBlock (int n, bool events, const float* const* channels, int numChannels) noexcept
+{
+    if (! smartOn.load (std::memory_order_relaxed))
+    {
+        smart.wake();
+        return;
+    }
+    smart.rendered (n, events, ! events && gensmart::silent (channels, numChannels, n));
 }
 
 void PluginInstrument::beginChunk (int n) noexcept
 {
     auxCursor = 0;
-    if (! anyAux.load (std::memory_order_relaxed))
+    if (! anyAux.load (std::memory_order_acquire))
         return;
     for (auto& a : aux)
         for (auto& side : a)
@@ -1457,6 +1528,11 @@ void PluginEffect::failed (std::uint32_t code) noexcept
 std::optional<std::string> PluginEffect::captureState()
 {
     return guardedState (*plugin, crashed, name);
+}
+
+std::optional<std::string> PluginEffect::captureState (const std::vector<std::pair<int, float>>& bases)
+{
+    return stateAtBases (*plugin, parameterChanges, crashed, name, bases);
 }
 
 bool PluginEffect::restoreState (const std::string& state)
@@ -1973,6 +2049,118 @@ juce::String pluginStateContentionSelfTest()
     catch (const std::exception& e) { return "ERROR " + juce::String::fromUTF8 (e.what()); }
 }
 
+// Round 190ok (owner decision D2): FL's generator smart disable through PluginInstrument, with an in-process probe synth
+// (a held note plays a constant level; it counts its blocks). The rack skips a channel while idle() says so (and no note
+// comes): here the same loop.
+juce::String generatorSmartDisableSelfTest()
+{
+    struct Synth final : juce::AudioPluginInstance
+    {
+        Synth() : AudioPluginInstance (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)) {}
+        const juce::String getName() const override { return "Smart disable probe"; }
+        void fillInPluginDescription (juce::PluginDescription& d) const override { d.name = getName(); d.isInstrument = true; }
+        void prepareToPlay (double, int) override {}
+        void releaseResources() override {}
+        void processBlock (juce::AudioBuffer<float>& audio, juce::MidiBuffer& messages) override
+        {
+            ++blocks;
+            for (const auto event : messages)
+                if (event.numBytes >= 3 && (event.data[0] & 0xf0) == 0x90 && event.data[2] != 0)
+                    held = true;
+                else if (event.numBytes >= 3 && ((event.data[0] & 0xf0) == 0x80 || (event.data[0] & 0xf0) == 0x90))
+                    held = false;
+            for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                std::fill_n (audio.getWritePointer (ch), audio.getNumSamples(), held ? 0.25f : 0.0f);
+        }
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return true; }
+        bool producesMidi() const override { return false; }
+        bool hasEditor() const override { return false; }
+        juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+        int getNumPrograms() override { return 1; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram (int) override {}
+        const juce::String getProgramName (int) override { return {}; }
+        void changeProgramName (int, const juce::String&) override {}
+        void getStateInformation (juce::MemoryBlock&) override {}
+        void setStateInformation (const void*, int) override {}
+        std::atomic<int> blocks { 0 };
+        bool held = false;
+    };
+    try
+    {
+        constexpr int block = 256;
+        constexpr double rate = 48000.0;
+        auto made = std::make_unique<Synth>();
+        auto* probe = made.get();
+        preparePlugin (*made, rate, block);
+        PluginInstrument inst (std::move (made), block);
+        ChannelDef channel;
+        channel.instrument = InstrumentKind::plugin;
+        auto& global = flsettings::options().smartDisable;
+        const auto globalBefore = global.load();
+        const juce::ScopeGuard restore { [&global, globalBefore] { global.store (globalBefore); } };
+        global.store (true);
+        std::vector<float> l (block), r (block);
+        // the rack's loop: a channel that is idle and gets no note is not called
+        const auto run = [&] (double seconds) {
+            for (int i = 0; i < (int) (seconds * rate / block); ++i)
+                if (! inst.idle())
+                {
+                    std::fill (l.begin(), l.end(), 0.0f);
+                    std::fill (r.begin(), r.end(), 0.0f);
+                    inst.render (l.data(), r.data(), block, 1.0f, 1.0f);
+                }
+        };
+        // off (FL's default, every old project): called all the time
+        inst.configure (channel, 120.0);
+        run (6.0);
+        const auto offBlocks = probe->blocks.load();
+        if (inst.idle() || offBlocks < (int) (5.9 * rate / block))
+            return "ERROR off: the plugin was not called all the time";
+        // on: asleep after 4 s of silence, not called any more
+        channel.setSmartDisable (true);
+        inst.configure (channel, 120.0);
+        probe->blocks = 0;
+        run (3.9);
+        if (inst.idle())
+            return "ERROR asleep before 4 s";
+        run (0.2);
+        if (! inst.idle())
+            return "ERROR not asleep after 4 s of silence";
+        const auto asleepAt = probe->blocks.load();
+        run (5.0);
+        if (probe->blocks.load() != asleepAt)
+            return "ERROR called while asleep";
+        // a note wakes it at once, and it plays; a held note keeps it awake (its output is audible)
+        inst.noteOn (60, 0.8f);
+        if (inst.idle())
+            return "ERROR a note did not wake it";
+        run (6.0);
+        if (inst.idle() || probe->blocks.load() < asleepAt + (int) (5.9 * rate / block) || l[0] < 0.2f)
+            return "ERROR a held note did not keep it awake";
+        // released: asleep again 4 s later
+        inst.noteOff (60);
+        run (4.2);
+        if (! inst.idle())
+            return "ERROR not asleep again after the release";
+        // the global switch (Settings › Audio › CPU › Smart disable) and the wrapper's "Allow smart disable" wake it
+        global.store (false);
+        if (inst.idle())
+            return "ERROR the global switch did not wake it";
+        global.store (true);
+        channel.plugin.allowSmartDisable = false;
+        inst.configure (channel, 120.0);
+        if (inst.idle())
+            return "ERROR Allow smart disable off did not wake it";
+        return "OK (" + juce::String (offBlocks) + " blocks off, asleep after " + juce::String (asleepAt) + ")";
+    }
+    catch (const std::exception& e)
+    {
+        return "ERROR " + juce::String (e.what());
+    }
+}
+
 void PluginEffect::setConnections (const SlotConnections& c)
 {
     for (int o = 0; o < maxPluginConnections; ++o)
@@ -2211,7 +2399,11 @@ juce::StringArray listPluginFiles (juce::AudioPluginFormatManager& formats, cons
     juce::StringArray files;
     for (auto* format : formats.getFormats())
         if (format->canScanForPlugins() && (withLv2 || format->getName() != "LV2"))
-            files.addArray (format->searchPathsForPlugins (format->getName() == "LV2" ? lv2Folders (paths) : paths, true, false));
+            // (JSFX scripts: in the JSFX roots only, Settings › File › JSFX folders; round 190pj)
+            files.addArray (format->searchPathsForPlugins (format->getName() == "LV2"                       ? lv2Folders (paths)
+                                                           : format->getName() == JsfxPluginFormat::formatName ? jsfx::roots()
+                                                                                                               : paths,
+                                                           true, false));
     return files;
 }
 
@@ -2279,8 +2471,9 @@ PluginHost::PluginHost (bool keep)
 {
     addPluginFormats (formats);
     // JUCE's LV2 host only knows ~/.lv2 and one of /usr/lib/lv2 or /usr/lib64/lv2: the plugins found elsewhere by a
-    // scan must load in a later session too, before (or without) the next scan
-    if (persistent)
+    // scan must load in a later session too, before (or without) the next scan. Issue #433 (round 190vu): not in a safe
+    // start (core/StartupGuard.h: the last start did not finish), which leaves every plugin folder alone
+    if (persistent && ! startupguard::active())
         for (auto* format : formats.getFormats())
             if (format->getName() == "LV2")
                 format->searchPathsForPlugins (lv2Folders (lv2SearchFolders()), true, false);
@@ -2289,6 +2482,8 @@ PluginHost::PluginHost (bool keep)
         if (auto xml = juce::XmlDocument::parse (settingsFolder().getChildFile ("plugins.xml")))
             known.recreateFromXml (*xml);
         favouriteIds = prefs::parseFavourites (settingsFolder().getChildFile ("plugin-favourites.txt").loadFileAsString().toStdString());
+        recentKeys = pluginpicks::parseRecent (settingsFolder().getChildFile ("plugin-recent.txt").loadFileAsString().toStdString());
+        hiddenIds = prefs::parseFavourites (settingsFolder().getChildFile ("plugin-hidden.txt").loadFileAsString().toStdString());
         userNames = prefs::parsePluginNames (settingsFolder().getChildFile ("plugin-names.txt").loadFileAsString().toStdString());
         // (plugin-database.txt since round 190ba; before, the folders shared plugin-folders.txt with the scan folders)
         const auto databaseFile = settingsFolder().getChildFile ("plugin-database.txt");
@@ -2306,7 +2501,7 @@ PluginHost::PluginHost (bool keep)
                 known.clearBlacklistedFiles();
                 save();
             }
-            retried.replaceWithText ("3\n");
+            safewrite::replaceWithText (retried, "3\n");
         }
     }
     if (persistent)
@@ -2315,6 +2510,8 @@ PluginHost::PluginHost (bool keep)
                 std::this_thread::sleep_for (std::chrono::milliseconds (50));
             if (! warmupQuit)
                 flPluginDatabase();
+            if (! warmupQuit)
+                scanJsfx(); // (round 190pj: the bundled pack and the JSFX folders are listed without a full scan)
         });
 }
 
@@ -2383,7 +2580,7 @@ void PluginHost::setPluginFolders (const juce::FileSearchPath& folders)
     juce::StringArray lines;
     for (int i = 0; i < folders.getNumPaths(); ++i)
         lines.add (folders[i].getFullPathName());
-    settingsFolder().getChildFile ("plugin-folders.txt").replaceWithText (lines.joinIntoString ("\n") + "\n");
+    safewrite::replaceWithText (settingsFolder().getChildFile ("plugin-folders.txt"), lines.joinIntoString ("\n") + "\n");
 }
 
 const FlPluginDb& PluginHost::flPluginDatabase()
@@ -2391,7 +2588,8 @@ const FlPluginDb& PluginHost::flPluginDatabase()
     const std::scoped_lock lock (flDbLock);
     if (! flDbLoaded)
     {
-        flDb = readFlPluginDatabase (findFlStudio(), &flDbFiles);
+        // (round 190sb) kept between starts in the settings folder: only the database files that changed are read
+        flDb = readFlPluginDatabase (findFlStudio(), &flDbFiles, persistent ? settingsFolder().getChildFile ("fl-plugin-database-cache.txt") : juce::File());
         flDbLoaded = true;
     }
     return flDb;
@@ -2524,7 +2722,7 @@ public:
               while (! done)
               {
                   const auto a = ownActivity();
-                  file.replaceWithText (juce::String (a.cpuMs) + " " + juce::String (a.readBytes) + " " + juce::String (a.faults) + " "
+                  safewrite::replaceWithText (file, juce::String (a.cpuMs) + " " + juce::String (a.readBytes) + " " + juce::String (a.faults) + " "
                                         + juce::String (a.windows));
                   for (int i = 0; i < 5 && ! done; ++i)
                       std::this_thread::sleep_for (std::chrono::milliseconds (100));
@@ -2664,6 +2862,8 @@ bool PluginHost::scanOne (juce::AudioPluginFormat& format, const juce::String& f
 int PluginHost::scan (const juce::FileSearchPath& paths, const std::function<bool (float, const juce::String&)>& progress)
 {
     const auto before = known.getNumTypes();
+    if (persistent)
+        jsfx::installPack(); // (the bundled JSFX scripts, written once per pack version)
     auto lv2Done = false;
     {
         const std::scoped_lock lock (scanLock);
@@ -2707,7 +2907,7 @@ bool PluginHost::describeLv2 (const juce::FileSearchPath& paths, const std::func
         format->searchPathsForPlugins (folders, true, false); // this process's own list learns the new bundles
         save(); // before the stamp: the stamp says these plugins are in the list on disk
         if (persistent)
-            saved.replaceWithText (stamp + listed(), false, false, "\n");
+            safewrite::replaceWithText (saved, stamp + listed(), false, false, "\n");
         return true;
     }
     return false;
@@ -2745,7 +2945,31 @@ bool PluginHost::sameModule (const juce::PluginDescription& d, const juce::Strin
             && juce::File (d.fileOrIdentifier).isAChildOf (juce::File (file)));
 }
 
-int PluginHost::scanFiles (const juce::StringArray& files, const std::function<bool (float, const juce::String&)>& progress)
+int PluginHost::scanJsfx()
+{
+    if (persistent)
+        jsfx::installPack();
+    for (auto* format : formats.getFormats())
+        if (format->getName() == JsfxPluginFormat::formatName)
+        {
+            const auto files = format->searchPathsForPlugins (jsfx::roots(), true, false);
+            auto removed = false;
+            // scripts that are gone from the roots leave the list (a moved or deleted script)
+            for (const auto& d : known.getTypes())
+                if (d.pluginFormatName == JsfxPluginFormat::formatName && ! files.contains (d.fileOrIdentifier))
+                {
+                    known.removeType (d);
+                    removed = true;
+                }
+            const auto found = scanFiles (files, {}, false); // (round 190ql: nothing new: plugins.xml stays as it is)
+            if (removed && found == 0)
+                save();
+            return found;
+        }
+    return 0;
+}
+
+int PluginHost::scanFiles (const juce::StringArray& files, const std::function<bool (float, const juce::String&)>& progress, bool saveUnchanged)
 {
     const std::scoped_lock lock (scanLock);
     stopScan = false;
@@ -2767,7 +2991,18 @@ int PluginHost::scanFiles (const juce::StringArray& files, const std::function<b
                 continue;
             if (! known.isListingUpToDate (file, *format) && ! listedInside (known, *format, file) && ! emptyScanIsCurrent (file))
             {
-                scanOne (*format, file);
+                // JSFX (round 190pj): only a text header is read, nothing is loaded or run: in this process. By name, not
+                // isTrivialToScan(): JUCE's LV2 format says it is trivial too, and LV2's plugin-by-plugin scan after a failed
+                // batch must stay in children (a bad bundle can crash; rollup 0.1.31 step 7, --lv2scantest)
+                if (format->getName() == JsfxPluginFormat::formatName)
+                {
+                    juce::OwnedArray<juce::PluginDescription> found;
+                    known.scanAndAddFile (file, false, found, *format);
+                    if (found.isEmpty())
+                        rememberEmptyScan (file);
+                }
+                else
+                    scanOne (*format, file);
                 unsaved = true;
             }
             break;
@@ -2779,7 +3014,8 @@ int PluginHost::scanFiles (const juce::StringArray& files, const std::function<b
             unsaved = false;
         }
     }
-    save();
+    if (unsaved || saveUnchanged)
+        save();
     return known.getNumTypes() - before;
 }
 
@@ -2823,7 +3059,7 @@ void PluginHost::forgetFile (const juce::String& file)
             if (emptyScanFile (lines[i]) == file)
                 lines.remove (i);
         if (persistent)
-            list.replaceWithText (lines.joinIntoString ("\n"));
+            safewrite::replaceWithText (list, lines.joinIntoString ("\n"));
     }
     if (persistent && ! juce::File::isAbsolutePath (file)) // an LV2 URI: the next scan describes the LV2 folders again
         settingsFolder().getChildFile ("scan-lv2.txt").deleteFile();
@@ -2866,7 +3102,7 @@ void PluginHost::rememberEmptyScan (const juce::String& file)
         if (lines[i].trim().isEmpty() || emptyScanFile (lines[i]) == file)
             lines.remove (i);
     lines.add (juce::String (juce::File (file).getLastModificationTime().toMilliseconds()) + "|" + file + (isModule32Bit (file) ? "|bridge32" : ""));
-    list.replaceWithText (lines.joinIntoString ("\n"));
+    safewrite::replaceWithText (list, lines.joinIntoString ("\n"));
 }
 
 namespace
@@ -2921,7 +3157,7 @@ void PluginHost::rememberMisses (const std::vector<FlpPluginUse>& uses)
                 lines.remove (i);
         lines.add (now + "|" + key);
     }
-    list.replaceWithText (lines.joinIntoString ("\n"));
+    safewrite::replaceWithText (list, lines.joinIntoString ("\n"));
 }
 
 void PluginHost::forgetMisses()
@@ -2937,7 +3173,25 @@ void PluginHost::setFavourite (const std::string& id, bool favourite)
     else
         favouriteIds.erase (id);
     if (persistent)
-        settingsFolder().getChildFile ("plugin-favourites.txt").replaceWithText (juce::String (prefs::formatFavourites (favouriteIds)));
+        safewrite::replaceWithText (settingsFolder().getChildFile ("plugin-favourites.txt"), juce::String (prefs::formatFavourites (favouriteIds)));
+}
+
+void PluginHost::notePluginPicked (const std::string& key)
+{
+    auto now = pluginpicks::pushRecent (recentKeys, key);
+    if (now == recentKeys)
+        return;
+    recentKeys = std::move (now);
+    if (persistent)
+        safewrite::replaceWithText (settingsFolder().getChildFile ("plugin-recent.txt"), juce::String::fromUTF8 (pluginpicks::formatRecent (recentKeys).c_str()));
+}
+
+void PluginHost::setHidden (const std::string& id, bool hidden)
+{
+    if (id.empty() || (hidden ? ! hiddenIds.insert (id).second : hiddenIds.erase (id) == 0))
+        return;
+    if (persistent)
+        safewrite::replaceWithText (settingsFolder().getChildFile ("plugin-hidden.txt"), juce::String::fromUTF8 (prefs::formatFavourites (hiddenIds).c_str()));
 }
 
 void PluginHost::setPluginName (const std::string& key, const std::string& name)
@@ -2948,7 +3202,7 @@ void PluginHost::setPluginName (const std::string& key, const std::string& name)
     else
         userNames[key] = clean;
     if (persistent)
-        settingsFolder().getChildFile ("plugin-names.txt").replaceWithText (juce::String::fromUTF8 (prefs::formatPluginNames (userNames).c_str()));
+        safewrite::replaceWithText (settingsFolder().getChildFile ("plugin-names.txt"), juce::String::fromUTF8 (prefs::formatPluginNames (userNames).c_str()));
     if (onDatabaseEdited)
         onDatabaseEdited();
 }
@@ -2959,7 +3213,7 @@ void PluginHost::setDatabaseFolders (const plugincatalog::Folders& folders)
                           && folders.hidden == userFolders.hidden && folders.top == userFolders.top;
     userFolders = folders;
     if (persistent)
-        settingsFolder().getChildFile ("plugin-database.txt").replaceWithText (juce::String::fromUTF8 (plugincatalog::formatFolders (userFolders).c_str()));
+        safewrite::replaceWithText (settingsFolder().getChildFile ("plugin-database.txt"), juce::String::fromUTF8 (plugincatalog::formatFolders (userFolders).c_str()));
     if (onDatabaseEdited && ! viewOnly)
         onDatabaseEdited();
 }
@@ -2976,9 +3230,9 @@ void PluginHost::adoptDatabase (const plugincatalog::Folders& folders, const std
         return;
     const auto databaseFile = settingsFolder().getChildFile ("plugin-database.txt");
     if (foldersChanged || ! databaseFile.existsAsFile())
-        databaseFile.replaceWithText (juce::String::fromUTF8 (plugincatalog::formatFolders (userFolders).c_str()));
+        safewrite::replaceWithText (databaseFile, juce::String::fromUTF8 (plugincatalog::formatFolders (userFolders).c_str()));
     if (namesChanged)
-        settingsFolder().getChildFile ("plugin-names.txt").replaceWithText (juce::String::fromUTF8 (prefs::formatPluginNames (userNames).c_str()));
+        safewrite::replaceWithText (settingsFolder().getChildFile ("plugin-names.txt"), juce::String::fromUTF8 (prefs::formatPluginNames (userNames).c_str()));
 }
 
 void PluginHost::startBackgroundScan (const juce::FileSearchPath& paths)
@@ -3020,7 +3274,7 @@ int PluginHost::scanOneFile (const juce::String& formatName, const juce::String&
     // first tell the parent how many plugins this file holds, so it waits long enough for a large bundle
     if (formatName == "VST3")
         if (const auto classes = countVst3Classes (file); classes > 1)
-            classCountFile (output).replaceWithText (juce::String (classes));
+            safewrite::replaceWithText (classCountFile (output), juce::String (classes));
 
     juce::AudioPluginFormatManager manager;
     addPluginFormats (manager);
@@ -3044,7 +3298,7 @@ int PluginHost::scanOneFile (const juce::String& formatName, const juce::String&
                 }
             auto ids = format->searchPathsForPlugins (juce::FileSearchPath (file.fromFirstOccurrenceOf (lv2BatchPrefix, false, false)), true, false);
             ids.removeDuplicates (false); // newer JUCE lists a bundle once per plugin, and describes all of them each time
-            classCountFile (output).replaceWithText (juce::String (ids.size())); // (a large collection gets the time it needs)
+            safewrite::replaceWithText (classCountFile (output), juce::String (ids.size())); // (a large collection gets the time it needs)
             for (const auto& id : ids)
                 format->findAllTypesForFile (found, id);
         }
@@ -3127,7 +3381,10 @@ void PluginHost::findLv2Plugins()
 
 std::unique_ptr<juce::PluginDescription> PluginHost::find (const juce::String& id) const
 {
-    return known.getTypeForIdentifierString (id);
+    if (auto d = known.getTypeForIdentifierString (id))
+        return d;
+    // a JSFX script saved on another computer (or moved to another JSFX root): found by its relative path (round 190pj)
+    return jsfx::findPortable (known, id);
 }
 
 std::string PluginHost::bitnessKey (const juce::PluginDescription& d)
@@ -3781,7 +4038,7 @@ bool pluginSubstitutesEnabled()
 
 void setPluginSubstitutesEnabled (bool enabled)
 {
-    PluginHost::settingsFolder().getChildFile ("substitutes.txt").replaceWithText (enabled ? "1" : "0");
+    safewrite::replaceWithText (PluginHost::settingsFolder().getChildFile ("substitutes.txt"), enabled ? "1" : "0");
 }
 
 std::string PluginHost::preloadKey (const PluginRef& ref, double sampleRate)
@@ -4035,7 +4292,10 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
         const auto own = ref.separateProcess || pluginAlwaysSeparate (description->name);
         const auto group = own ? juce::String() : sandboxGroupFor (*description, pluginSandboxMode());
         if (auto remote = createSandboxedPlugin (*description, sampleRate, preparedBlock, ref.state, message, group))
+        {
+            setSandboxedEditorScaling (*remote, ref.dpiAware, ref.scaleEditorDimensions); // (round 190oh, P3)
             return remote;
+        }
         if (error != nullptr)
             *error = juce::String::fromUTF8 (ref.name.c_str()) + ": " + message;
         return nullptr;
@@ -4043,6 +4303,15 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
 
     crashguard::note (("loading plugin " + description->name + " (" + description->pluginFormatName + ", "
                        + juce::File (description->fileOrIdentifier).getFileName() + ")").toStdString());
+    // FL's wrapper "DPI aware" off (round 190oh, P3; Windows): the plugin is made in a DPI-unaware context (some query
+    // the scale or make hidden windows while loading), as its editor later is (ui/PluginWindow.cpp)
+    std::optional<juce::ScopedDPIAwarenessDisabler> dpiUnaware;
+    if (! ref.dpiAware)
+        dpiUnaware.emplace();
+    // round 190ok: the memory the plugin maps while it loads, prepares and takes its settings is faulted in here, off the
+    // audio thread (platform/PrefaultMemory.h; Linux; LYNX_PREFAULT=0 leaves it out)
+    static const bool prefaultOn = juce::SystemStats::getEnvironmentVariable ("LYNX_PREFAULT", "1") != "0";
+    const auto mapsBefore = prefaultOn ? prefault::mappings() : std::vector<prefault::Region> {};
     // Guarded like its saved settings below: a plugin that crashed while it was made or prepared (its module's start,
     // its constructor, prepareToPlay) ended LYNX as the project opened, and the next open did the same again.
     // It is left out instead (its slot keeps its settings, so the project saves them).
@@ -4059,6 +4328,7 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
         (void) instance.release(); // never called again, not even to delete it (as after a crash in process)
         return leftOut (code, "it was created");
     }
+    dpiUnaware.reset();
     crashguard::note (("loaded plugin " + description->name + (instance == nullptr ? juce::String (" (failed)") : juce::String())).toStdString());
 
     if (instance == nullptr)
@@ -4101,6 +4371,8 @@ std::unique_ptr<juce::AudioPluginInstance> PluginHost::createInstance (const Plu
             }
         }
     }
+    if (prefaultOn)
+        (void) prefault::populateNew (mapsBefore);
 
     return instance;
 }

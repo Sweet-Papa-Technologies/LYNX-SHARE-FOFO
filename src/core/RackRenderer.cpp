@@ -1,9 +1,21 @@
 #include "core/Crossfader.h"
 #include "core/RackRenderer.h"
+#include "core/FlCurve.h" // (round 190tk: flat automation segments)
+#include "core/SongWrap.h" // (round 190us: the plugins' transport in an empty song)
+#include "core/NativeData.h"
+#include "core/NativeKeys.h"
+#include "core/Vocodex.h"
+#include "core/SytrusEngine.h"
+#include "core/Harmor.h"
+#include "core/TrackStates.h"
+#include "core/NoteChance.h"
+#include "core/LynxVerbs.h"
 #include "core/PolyEdit.h"
+#include "core/StretchDefer.h" // round 190un
 #include "core/Dropouts.h"
 #include "core/HostTimelineScope.h"
 #include "core/Rack.h"
+#include "core/SessionMixer.h"
 #include "core/MixerOps.h"
 #include "core/ClipEnvelope.h"
 #include "core/ClipOps.h"
@@ -38,6 +50,7 @@
 #include "core/MidiControls.h"
 #include "core/MidiOut.h"
 #include "core/Patcher.h"
+#include "core/LatencyTransport.h"
 
 #include <optional>
 #include "core/LoadTrace.h"
@@ -66,6 +79,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <tuple>
 #include <mutex>
 #include <thread>
 
@@ -91,7 +105,7 @@ bool samePluginProcessing (const PluginRef& a, const PluginRef& b) noexcept
            && a.hostMaxBuffer == b.hostMaxBuffer && a.bitSize == b.bitSize && a.releaseVelocity == b.releaseVelocity
            && a.sendBendRange == b.sendBendRange && a.bendRange == b.bendRange && a.modXAftertouch == b.modXAftertouch
            && a.allNotesOffOnStop == b.allNotesOffOnStop && a.resetOnFlush == b.resetOnFlush && a.sendLoopPosition == b.sendLoopPosition
-           && a.mpe == b.mpe;
+           && a.mpe == b.mpe && a.dpiAware == b.dpiAware; // (FL: "DPI aware (requires reloading the plugin)", round 190oh)
 }
 
 // A hosted plugin's settings live in its running instance: the song only holds what was saved, and the instance is
@@ -121,6 +135,25 @@ public:
 // (Grand Piano holds 40 MB of 16-bit samples)
 std::shared_ptr<const flkeys::Wavetable> flKeysWavetable (const ChannelDef& channel, const RackState::SampleProvider& samples)
 {
+    // round 190sn: LYNX's own wavetable (core/NativeKeys.h), by the name the state holds; one per process
+    if (nativedata::isOwn (channel.samplePath))
+    {
+        const auto st = flkeys::parseState (channel.pluginState);
+        if (! st || ! nativekeys::hasOwn (st->wavetable))
+            return nullptr;
+        static std::mutex ownLock;
+        static std::map<std::string, std::shared_ptr<const flkeys::Wavetable>> own;
+        std::lock_guard<std::mutex> guard (ownLock);
+        auto& w = own[st->wavetable];
+        if (w == nullptr)
+        {
+            flkeys::FlKeysTable table;
+            std::vector<flkeys::FileSamples> files;
+            if (nativekeys::build (st->wavetable, table, files))
+                w = flkeys::buildWavetable (table, files);
+        }
+        return w;
+    }
     const auto table = flkeys::FlKeysTable::decode (channel.modelParams);
     if (! table || ! samples || table->files.size() != channel.zones.size())
         return nullptr;
@@ -204,6 +237,100 @@ std::unique_ptr<const RackState> RackState::build (Song song,
 
 namespace
 {
+// The sample a sampler-like channel plays (buildInstrument; round 190un: also the live engine's deferred stretch renders,
+// off the message thread): the file, its polyphonic edits, its precomputed effects, its stretch to `bpm`
+std::shared_ptr<const SampleData> playedSampleOf (const ChannelDef& channel, double bpm, const RackState::Factories& factories,
+                                                 std::vector<std::shared_ptr<const SampleData>>* keep = nullptr)
+{
+    const auto& samples = factories.samples;
+    const auto kind = channel.instrument;
+    std::shared_ptr<const SampleData> sample;
+
+    if ((kind == InstrumentKind::sampler || kind == InstrumentKind::audioClip || kind == InstrumentKind::granulizer
+         || kind == InstrumentKind::wavetraveller || kind == InstrumentKind::fruityslicer) && samples
+        && ! channel.samplePath.empty())
+        sample = samples (channel.samplePath);
+
+    // round 190lk (core/PolyEdit.h): an audio clip whose notes were edited in the polyphonic editor plays the edited
+    // render of its sample (made once per edit state, cached; a channel without edits takes none of this)
+    const auto polyKey = kind == InstrumentKind::audioClip && sample != nullptr ? polyedit::stateKey (channel.polyEdit) : std::string();
+    if (! polyKey.empty())
+        sample = polyedit::renderedFor (channel.samplePath, sample, channel.polyEdit);
+
+    // FL's Sampler › Precomputed effects (REA_rodada167h §2): the played region, processed once
+    // Audio clips too (round 167k, FL render r167k/fl/clip/p_*: an audio clip channel's Normalize, Reverse polarity,
+    // Fade in / out play in FL); a clip plays the whole file, so the region stays whole there
+    const auto clip = kind == InstrumentKind::audioClip;
+    auto spanSettings = channel.sampler;
+    if (clip)
+        spanSettings.regionStart = 0.0f, spanSettings.regionEnd = 1.0f;
+    const auto precomputes = sample != nullptr
+                             && ((kind == InstrumentKind::sampler && precompute::needed (channel.sampler))
+                                 || (clip && channel.sampler.precompute.any()));
+    auto precomputed = false;
+
+    // pitch-preserving stretch: the sample comes already stretched to the current tempo
+    if (sample != nullptr && kind != InstrumentKind::granulizer && kind != InstrumentKind::wavetraveller
+        && kind != InstrumentKind::fruityslicer && channel.sampler.keepPitch && channel.sampler.stretchBeats > 0.0f
+        && (factories.stretchedSamples || factories.stretchedSpans)
+        && sample->frames() > 0)
+    {
+        const auto target = channel.sampler.stretchBeats * 60.0 / std::max (1.0, bpm);
+        if (precomputes && channel.sampler.warp.empty())
+        {
+            // FL stretches what plays: the region after its precomputed effects and Trim, not the whole file (round 180d:
+            // Thief's Importer Ride, 1.30 s of file faded out to 0.38 s, plays 2x slower in FL at TIME 367). The span is cut
+            // first and only it is stretched, so the stretcher's smear of the silence around it is not kept by the trim.
+            if (std::shared_ptr<const SampleData> span = precompute::apply (*sample, spanSettings); span != nullptr && span->frames() > 0)
+            {
+                const auto ratio = target / ((double) span->frames() / span->sampleRate);
+                auto stretched = factories.stretchedSpans
+                                     ? factories.stretchedSpans (channel.samplePath, precompute::variantKey (spanSettings, clip) + polyKey, span, ratio,
+                                                                 channel.sampler.stretchMethod, channel.sampler.stretchPitch, stretchOptionsOf (channel.sampler))
+                                     : std::shared_ptr<const SampleData> (timeStretchSpan (*span, ratio, channel.sampler.stretchMethod,
+                                                                                           channel.sampler.stretchPitch, stretchOptionsOf (channel.sampler)));
+                if (keep != nullptr && stretched != nullptr)
+                    keep->push_back (stretched);
+                sample = stretched != nullptr ? std::move (stretched) : std::move (span);
+                precomputed = true;
+            }
+        }
+        else if (factories.stretchedSamples)
+        {
+            // the whole file (no precomputed effects; or a warp map, whose markers are in the file's frames)
+            const auto ratio = target / ((double) precompute::stretchedFrames (sample, channel.sampler, clip) / sample->sampleRate);
+            const auto map = warpStretchMap (channel.sampler.warp, (double) sample->frames(), sample->sampleRate,
+                                             (double) std::llround ((double) sample->frames() * ratio));
+            // round 190lk: the polyphonic editor's render (not the file) is what stretches (a warp map's clip plays the
+            // file's stretch without the note edits: the span cache takes no warp map)
+            if (! polyKey.empty() && channel.sampler.warp.empty() && factories.stretchedSpans)
+            {
+                if (auto stretched = factories.stretchedSpans (channel.samplePath, polyKey, sample, ratio, channel.sampler.stretchMethod,
+                                                               channel.sampler.stretchPitch, stretchOptionsOf (channel.sampler)))
+                {
+                    if (keep != nullptr)
+                        keep->push_back (stretched);
+                    sample = std::move (stretched);
+                }
+            }
+            else if (auto stretched = factories.stretchedSamples (channel.samplePath, ratio, channel.sampler.stretchMethod, channel.sampler.stretchPitch, map,
+                                                         stretchOptionsOf (channel.sampler)))
+            {
+                if (keep != nullptr)
+                    keep->push_back (stretched);
+                sample = std::move (stretched);
+            }
+        }
+    }
+
+    if (precomputes && ! precomputed)
+        if (auto processed = precompute::apply (*sample, spanSettings))
+            sample = std::move (processed);
+    if (keep != nullptr && sample != nullptr)
+        keep->push_back (sample);
+    return sample;
+}
+
 // A channel's instrument, built new (UI thread)
 // deferKeyShift (round 165i): the pitch shifters of a keep-pitch sampler are made later by the caller, all channels at
 // once in parallel (Thief: 29 such channels × 8 shifters took most of the 860 ms of rack_instruments, one by one)
@@ -324,78 +451,7 @@ std::shared_ptr<Instrument> buildInstrument (const ChannelDef& channel, double s
         return instrument;
     }
 
-    std::shared_ptr<const SampleData> sample;
-
-    if ((kind == InstrumentKind::sampler || kind == InstrumentKind::audioClip || kind == InstrumentKind::granulizer
-         || kind == InstrumentKind::wavetraveller || kind == InstrumentKind::fruityslicer) && samples
-        && ! channel.samplePath.empty())
-        sample = samples (channel.samplePath);
-
-    // round 190lk (core/PolyEdit.h): an audio clip whose notes were edited in the polyphonic editor plays the edited
-    // render of its sample (made once per edit state, cached; a channel without edits takes none of this)
-    const auto polyKey = kind == InstrumentKind::audioClip && sample != nullptr ? polyedit::stateKey (channel.polyEdit) : std::string();
-    if (! polyKey.empty())
-        sample = polyedit::renderedFor (channel.samplePath, sample, channel.polyEdit);
-
-    // FL's Sampler › Precomputed effects (REA_rodada167h §2): the played region, processed once
-    // Audio clips too (round 167k, FL render r167k/fl/clip/p_*: an audio clip channel's Normalize, Reverse polarity,
-    // Fade in / out play in FL); a clip plays the whole file, so the region stays whole there
-    const auto clip = kind == InstrumentKind::audioClip;
-    auto spanSettings = channel.sampler;
-    if (clip)
-        spanSettings.regionStart = 0.0f, spanSettings.regionEnd = 1.0f;
-    const auto precomputes = sample != nullptr
-                             && ((kind == InstrumentKind::sampler && precompute::needed (channel.sampler))
-                                 || (clip && channel.sampler.precompute.any()));
-    auto precomputed = false;
-
-    // pitch-preserving stretch: the sample comes already stretched to the current tempo
-    if (sample != nullptr && kind != InstrumentKind::granulizer && kind != InstrumentKind::wavetraveller
-        && kind != InstrumentKind::fruityslicer && channel.sampler.keepPitch && channel.sampler.stretchBeats > 0.0f
-        && (factories.stretchedSamples || factories.stretchedSpans)
-        && sample->frames() > 0)
-    {
-        const auto target = channel.sampler.stretchBeats * 60.0 / std::max (1.0, bpm);
-        if (precomputes && channel.sampler.warp.empty())
-        {
-            // FL stretches what plays: the region after its precomputed effects and Trim, not the whole file (round 180d:
-            // Thief's Importer Ride, 1.30 s of file faded out to 0.38 s, plays 2x slower in FL at TIME 367). The span is cut
-            // first and only it is stretched, so the stretcher's smear of the silence around it is not kept by the trim.
-            if (std::shared_ptr<const SampleData> span = precompute::apply (*sample, spanSettings); span != nullptr && span->frames() > 0)
-            {
-                const auto ratio = target / ((double) span->frames() / span->sampleRate);
-                auto stretched = factories.stretchedSpans
-                                     ? factories.stretchedSpans (channel.samplePath, precompute::variantKey (spanSettings, clip) + polyKey, span, ratio,
-                                                                 channel.sampler.stretchMethod, channel.sampler.stretchPitch, stretchOptionsOf (channel.sampler))
-                                     : std::shared_ptr<const SampleData> (timeStretchSpan (*span, ratio, channel.sampler.stretchMethod,
-                                                                                           channel.sampler.stretchPitch, stretchOptionsOf (channel.sampler)));
-                sample = stretched != nullptr ? std::move (stretched) : std::move (span);
-                precomputed = true;
-            }
-        }
-        else if (factories.stretchedSamples)
-        {
-            // the whole file (no precomputed effects; or a warp map, whose markers are in the file's frames)
-            const auto ratio = target / ((double) precompute::stretchedFrames (sample, channel.sampler, clip) / sample->sampleRate);
-            const auto map = warpStretchMap (channel.sampler.warp, (double) sample->frames(), sample->sampleRate,
-                                             (double) std::llround ((double) sample->frames() * ratio));
-            // round 190lk: the polyphonic editor's render (not the file) is what stretches (a warp map's clip plays the
-            // file's stretch without the note edits: the span cache takes no warp map)
-            if (! polyKey.empty() && channel.sampler.warp.empty() && factories.stretchedSpans)
-            {
-                if (auto stretched = factories.stretchedSpans (channel.samplePath, polyKey, sample, ratio, channel.sampler.stretchMethod,
-                                                               channel.sampler.stretchPitch, stretchOptionsOf (channel.sampler)))
-                    sample = std::move (stretched);
-            }
-            else if (auto stretched = factories.stretchedSamples (channel.samplePath, ratio, channel.sampler.stretchMethod, channel.sampler.stretchPitch, map,
-                                                         stretchOptionsOf (channel.sampler)))
-                sample = std::move (stretched);
-        }
-    }
-
-    if (precomputes && ! precomputed)
-        if (auto processed = precompute::apply (*sample, spanSettings))
-            sample = std::move (processed);
+    std::shared_ptr<const SampleData> sample = playedSampleOf (channel, bpm, factories);
 
     // Fruity Slicer (round 180c): FL's edits to the sample (reverse, declick, fades), then the sampler on the slices
     if (kind == InstrumentKind::fruityslicer)
@@ -572,10 +628,19 @@ std::vector<std::vector<std::pair<int, std::uint32_t>>> notesByChannel (const st
     for (std::size_t p = 0; p < patterns.size(); ++p)
     {
         auto& list = index[p];
-        list.reserve (patterns[p].notes.size());
-        for (std::size_t k = 0; k < patterns[p].notes.size(); ++k)
-            list.push_back ({ patterns[p].notes[k].channel, (std::uint32_t) k });
-        std::sort (list.begin(), list.end());
+        const auto& notes = patterns[p].notes;
+        list.resize (notes.size());
+        // (round 190vf: a pattern of one channel — most of them — is in order already; the sort ran anyway, and Live's
+        // Patience keeps its one-shot clips' hidden notes since 0.1.34: 49,027 notes, +80 % per edit snapshot. The pairs
+        // are unique, so skipping the sort of a list already in order gives the same list.)
+        bool inOrder = true;
+        for (std::size_t k = 0; k < notes.size(); ++k)
+        {
+            list[k] = { notes[k].channel, (std::uint32_t) k };
+            inOrder = inOrder && (k == 0 || list[k - 1].first <= list[k].first);
+        }
+        if (! inOrder)
+            std::sort (list.begin(), list.end());
     }
     return index;
 }
@@ -946,12 +1011,20 @@ bool forgetHostedPlugin (RackState& shape, int track, int slot)
     return true;
 }
 
-std::unique_ptr<const RackState> RackState::build (Song song,
+std::unique_ptr<const RackState> RackState::build (Song songIn,
                                                    const RackState* previous,
                                                    double sampleRate,
                                                    const Factories& factories)
 {
+    // (round 190sz: the song is read through its const view: the engine's copy shares its copy-on-write lists with the
+    // song, and a read through a non-const view would copy them; the few writes go through `writable`)
+    Song& writable = songIn;
+    const Song& song = songIn;
     const auto& samples = factories.samples;
+    // round 190op (P4): deactivated channels and inserts are never built (the app's engine passes its projection
+    // already; the export plugin and the tools come through here). Nothing changes for a song without any.
+    if (deactivate::anyMarked (song))
+        deactivate::project (writable, deactivate::effective (song));
 
     auto state = std::make_unique<RackState>();
     state->live = std::make_shared<LiveLevels> (song);
@@ -961,7 +1034,7 @@ std::unique_ptr<const RackState> RackState::build (Song song,
     // which previous channel each channel was (round 168s, issue #32): by its instance tag, so inserting, removing or
     // moving channels keeps every other channel's running instrument (voices, loops, a plugin's live state); by position
     // only when the channel there is gone from the song (another project loaded over it, the old behaviour)
-    auto channelOrigin = matchByInstance (song.channels, previous != nullptr ? &previous->song.channels : nullptr,
+    auto channelOrigin = matchByInstance (song.channels.vec(), previous != nullptr ? &previous->song.channels.vec() : nullptr,
                                          previous != nullptr ? previous->instruments.size() : 0);
     for (std::size_t i = 0; i < channelOrigin.size(); ++i)
         if (factories.freshInstances.contains (song.channels[i].instance.id)) channelOrigin[i] = -1;
@@ -980,6 +1053,7 @@ std::unique_ptr<const RackState> RackState::build (Song song,
         const auto& channel = song.channels[i];
         const auto kind = channel.instrument;
         const auto p = channelOrigin[i] >= 0 ? (std::size_t) channelOrigin[i] : std::numeric_limits<std::size_t>::max();
+        auto deferred = false; // (round 190un)
 
         // round 190kx: an audio clip channel edited in an ARA plugin plays through that plugin (the ARA host keeps one
         // instance per channel: asking again returns the same instance)
@@ -1020,7 +1094,10 @@ std::unique_ptr<const RackState> RackState::build (Song song,
                 || (previous->song.channels[p].samplePath == channel.samplePath && previous->song.channels[p].zones == channel.zones
                     && previous->song.channels[p].polyEdit == channel.polyEdit // (round 190lk: other note edits, another render)
                     && previous->song.channels[p].modelParams == channel.modelParams
-                    && previous->song.channels[p].sampler.keepPitch == channel.sampler.keepPitch
+                    && (previous->song.channels[p].sampler.keepPitch == channel.sampler.keepPitch
+                        // (round 190un: keep pitch turned on — Auto-warp, a stretch mode chosen — may keep it while its
+                        // first stretch renders, below)
+                        || (channel.sampler.keepPitch && factories.deferStretch && stretchDeferrable (previous->song.channels[p], channel)))
                     && clipShiftWanted (previous->song, p) == clipShiftWanted (song, i)
                     // FL's precomputed effects (round 167h): the sample is processed when the channel is built
                     && previous->song.channels[p].sampler.precompute == channel.sampler.precompute
@@ -1031,12 +1108,19 @@ std::unique_ptr<const RackState> RackState::build (Song song,
                             && previous->song.channels[p].sampler.reverse == channel.sampler.reverse
                             && precompute::needed (previous->song.channels[p].sampler)))
                     && (! channel.sampler.keepPitch
-                        || (previous->song.channels[p].sampler.stretchBeats == channel.sampler.stretchBeats
+                        || (! previous->stale (p) // (round 190un: a kept instrument plays an older stretch than its channel says)
+                            && previous->song.channels[p].sampler.keepPitch
+                            && previous->song.channels[p].sampler.stretchBeats == channel.sampler.stretchBeats
                             && previous->song.channels[p].sampler.stretchMethod == channel.sampler.stretchMethod
                             && previous->song.channels[p].sampler.stretchPitch == channel.sampler.stretchPitch
                             && previous->song.channels[p].sampler.warp == channel.sampler.warp
                             && previous->song.channels[p].sampler.warpModes == channel.sampler.warpModes
-                            && previous->song.bpm == song.bpm))))
+                            && previous->song.bpm == song.bpm)
+                        // round 190un (issue #381): only its stretch differs (a new tempo, other markers or mode) and its
+                        // render is not ready: the instrument stays and plays its old stretch at the new length while the
+                        // live engine renders the new one off the message thread (it then builds the channel again)
+                        || (factories.deferStretch && stretchDeferrable (previous->song.channels[p], channel)
+                            && (deferred = factories.deferStretch (channel, song.bpm))))))
             && (kind != InstrumentKind::plugin
                 || (previous->song.channels[p].plugin.id == channel.plugin.id && previous->sampleRate == sampleRate
                     && samePluginProcessing (previous->song.channels[p].plugin, channel.plugin) && ! rebuilds (factories, channel.plugin)
@@ -1044,6 +1128,30 @@ std::unique_ptr<const RackState> RackState::build (Song song,
         {
             state->instruments.push_back (previous->instruments[p]);
             state->instruments.back()->configure (channel, song.bpm); // (a Slicer takes its slices from its state: issue #160)
+            if (deferred)
+            {
+                // the length the kept instrument's stretch was rendered for (a channel kept twice: the first one's), and
+                // the speed that makes it last what the channel lasts now
+                const auto& before = previous->song.channels[p];
+                auto played = previous->stale (p) && p < previous->playedStretchSeconds.size()
+                                  ? previous->playedStretchSeconds[p]
+                                  : (double) before.sampler.stretchBeats * 60.0 / std::max (1.0, previous->song.bpm);
+                // (one that did not keep its pitch plays its file at its own speed now: what it stretches lasts its seconds)
+                if (! previous->stale (p) && ! before.sampler.keepPitch)
+                {
+                    const auto file = factories.samples ? factories.samples (channel.samplePath) : nullptr;
+                    played = file != nullptr && file->sampleRate > 0.0
+                                 ? (double) precompute::stretchedFrames (file, before.sampler, kind == InstrumentKind::audioClip) / file->sampleRate
+                                 : 0.0;
+                }
+                const auto wanted = (double) channel.sampler.stretchBeats * 60.0 / std::max (1.0, song.bpm);
+                state->staleStretch.resize (song.channels.size(), 0);
+                state->staleSpeed.resize (song.channels.size(), 1.0);
+                state->playedStretchSeconds.resize (song.channels.size(), 0.0);
+                state->staleStretch[i] = 1;
+                state->playedStretchSeconds[i] = played;
+                state->staleSpeed[i] = played > 0.0 && wanted > 0.0 ? std::clamp (played / wanted, 0.05, 20.0) : 1.0;
+            }
             continue;
         }
 
@@ -1079,6 +1187,14 @@ std::unique_ptr<const RackState> RackState::build (Song song,
         }
 
         state->instruments.push_back (buildInstrument (channel, sampleRate, song.bpm, factories, &keyShiftLater));
+        // round 190un (issue #381): built anew where the previous build played another stretch of the same file (a new
+        // tempo, other markers): its clips in progress start again in it (RackRenderer: the old one's voices go with it)
+        if (previous != nullptr && p < previous->song.channels.size() && p < previous->instruments.size()
+            && stretchDeferrable (previous->song.channels[p], channel) && stretchdefer::resumeEnabled())
+        {
+            state->restretched.resize (song.channels.size(), 0);
+            state->restretched[i] = 1;
+        }
         // FL 2026's clip pitch (round 167k): a channel with a pitched clip gets its pitch shifters even when it resamples
         if (clipShiftWanted (song, i) && state->instruments.back() != nullptr)
         {
@@ -1198,6 +1314,8 @@ std::unique_ptr<const RackState> RackState::build (Song song,
                 && (kind != EffectKind::facetEq
                     || facet::resolution (previous->song.mixer[pt].effects[pi].params[(std::size_t) facet::resolutionParam])
                            == facet::resolution (slots[i].params[(std::size_t) facet::resolutionParam]))
+                // round 190nr: Atrium's dense late tank is allocated only for the slots that run it: a new instance when that differs
+                && (kind != EffectKind::atrium || verbs::atriumDense (previous->song.mixer[pt].effects[pi].params) == verbs::atriumDense (slots[i].params))
                 && (kind != EffectKind::plugin
                     || (previous->song.mixer[pt].effects[pi].plugin.id == slots[i].plugin.id && previous->sampleRate == sampleRate
                         && samePluginProcessing (previous->song.mixer[pt].effects[pi].plugin, slots[i].plugin) && ! rebuilds (factories, slots[i].plugin)
@@ -1263,14 +1381,19 @@ std::unique_ptr<const RackState> RackState::build (Song song,
     // FL's Channel Rack looping (round 165f-rack): the looping channels' repeats are written out as notes here, so
     // playback, the Playlist's pattern clips and export all play them without any cost on the audio thread
     // FL's legacy Pattern Blocks (round 170f): plain pattern clips from here on (playback, export, song length)
-    patternblocks::expandSong (song);
-    channelloops::expandSong (song);
-    state->song = std::move (song);
+    patternblocks::expandSong (writable);
+    channelloops::expandSong (writable);
+    state->song = std::move (writable);
     const auto tailStarted = std::chrono::steady_clock::now();
 
-    // scheduling: notes sorted by start (order among notes on the same tick is preserved)
+    // scheduling: notes sorted by start (order among notes on the same tick is preserved). Rollup 0.1.32 step 1: a pattern
+    // already in that order (the editors keep it: Pattern::sortNotes) is left as it is — the same order a stable sort gives,
+    // without moving every note; round 190pm's ratchet / Condition fields made a Note 104 bytes (88 before), and the moves
+    // cost Live's Patience +13 % instructions per edit snapshot
+    const auto byStart = [] (const Note& a, const Note& b) { return a.start < b.start; };
     for (auto& p : state->song.patterns)
-        std::stable_sort (p.notes.begin(), p.notes.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
+        if (const auto& notes = std::as_const (p.notes); ! std::is_sorted (notes.begin(), notes.end(), byStart)) // (round 190sz: a
+            std::stable_sort (p.notes.begin(), p.notes.end(), byStart); // read through a non-const view would copy a shared list)
     state->schedule = makeScheduleIndex (state->song);
     state->performanceZone = perf::zoneClips (state->song);
     if (factories.clipLauncher != nullptr && state->song.clipGrid)
@@ -1286,6 +1409,7 @@ std::unique_ptr<const RackState> RackState::build (Song song,
         const loadtrace::Scope timing ("pdc");
         state->lowLatencyTracks = factories.lowLatencyTracks; // (round 190aq; empty in exports)
         state->pdcCurrentSource = factories.currentSource; // (round 190my)
+        state->movePdcLines = factories.movePdcLines; // (round 190qh)
         state->buildPdc (previous);
     }
     state->buildMixerGraph();
@@ -1373,6 +1497,7 @@ void RackState::applyVcas()
 
 void RackState::buildMixerGraph()
 {
+    const Song& song = this->song; // (round 190sz: reads only; the lists may be shared with the engine's song)
     mixerOrder = song.mixerOrder();
     currentTrack = mixerops::currentTrack (song); // (round 190mv: FL's Current track runs inside its source's processing)
     if (currentTrack > 0)
@@ -1531,6 +1656,7 @@ void RackState::buildMixerGraph()
 
 void RackState::buildTaskGraph (const std::vector<int>& depth)
 {
+    const Song& song = this->song; // (round 190sz: reads only; the lists may be shared with the engine's song)
     const auto tracks = std::max<int> (1, (int) song.mixer.size());
     graphChannels = std::min<int> ((int) song.channels.size(), RackRenderer::maxChannels);
     trackChannels.assign ((std::size_t) tracks, {});
@@ -1614,38 +1740,67 @@ void RackState::buildTaskGraph (const std::vector<int>& depth)
     graphOk = true;
 }
 
+namespace
+{
+// Every unit's latency in the order of RackState::latencies (instruments, then each insert's slots); `take (value)`
+// returns false to stop early (round 190of: shared by currentLatencies and latenciesDiffer)
+template <typename Take>
+void eachLatency (const RackState& state, Take&& take)
+{
+    // a hosted plugin's latency set by hand in its wrapper settings (round 149) replaces what it reports
+    auto manual = [&state] (const PluginRef& ref, int reported) {
+        return ref.latencyOverrideMs >= 0.0f ? (int) std::lround (ref.latencyOverrideMs * 0.001 * state.sampleRate) : reported;
+    };
+    const auto& song = state.song;
+    for (std::size_t c = 0; c < state.instruments.size(); ++c)
+    {
+        const auto reported = state.instruments[c]->latencySamples();
+        if (! take (c < song.channels.size() && song.channels[c].instrument == InstrumentKind::plugin ? manual (song.channels[c].plugin, reported) : reported))
+            return;
+    }
+
+    for (std::size_t t = 0; t < state.effects.size(); ++t)
+        for (std::size_t s = 0; s < state.effects[t].size(); ++s)
+        {
+            if (lowlatency::bypassed (state.lowLatencySlots, (int) t, (int) s)) // (round 190aq: bypassed, nothing to compensate)
+            {
+                if (! take (0))
+                    return;
+                continue;
+            }
+            const auto reported = state.effects[t][s]->latencySamples();
+            const auto* slot = t < song.mixer.size() && s < song.mixer[t].effects.size() ? &song.mixer[t].effects[s] : nullptr;
+            if (! take (slot != nullptr && slot->kind == EffectKind::plugin ? manual (slot->plugin, reported) : reported))
+                return;
+        }
+}
+} // namespace
+
 std::vector<int> RackState::currentLatencies() const
 {
     std::vector<int> out;
-
-    // a hosted plugin's latency set by hand in its wrapper settings (round 149) replaces what it reports
-    auto manual = [this] (const PluginRef& ref, int reported) {
-        return ref.latencyOverrideMs >= 0.0f ? (int) std::lround (ref.latencyOverrideMs * 0.001 * sampleRate) : reported;
-    };
-    for (std::size_t c = 0; c < instruments.size(); ++c)
-    {
-        const auto reported = instruments[c]->latencySamples();
-        out.push_back (c < song.channels.size() && song.channels[c].instrument == InstrumentKind::plugin ? manual (song.channels[c].plugin, reported) : reported);
-    }
-
-    for (std::size_t t = 0; t < effects.size(); ++t)
-        for (std::size_t s = 0; s < effects[t].size(); ++s)
-        {
-            if (lowlatency::bypassed (lowLatencySlots, (int) t, (int) s)) // (round 190aq: bypassed, nothing to compensate)
-            {
-                out.push_back (0);
-                continue;
-            }
-            const auto reported = effects[t][s]->latencySamples();
-            const auto* slot = t < song.mixer.size() && s < song.mixer[t].effects.size() ? &song.mixer[t].effects[s] : nullptr;
-            out.push_back (slot != nullptr && slot->kind == EffectKind::plugin ? manual (slot->plugin, reported) : reported);
-        }
-
+    eachLatency (*this, [&out] (int latency) {
+        out.push_back (latency);
+        return true;
+    });
     return out;
+}
+
+bool RackState::latenciesDiffer (const std::vector<int>& known) const
+{
+    std::size_t at = 0;
+    auto differ = false;
+    eachLatency (*this, [&] (int latency) {
+        differ = at >= known.size() || known[at] != latency;
+        ++at;
+        return ! differ;
+    });
+    return differ || at != known.size();
 }
 
 void RackState::buildPdc (const RackState* previous)
 {
+    const Song& song = this->song; // (round 190sz: reads only; the lists may be shared with the engine's song)
     // "Low latency while recording" (round 190aq): on the engine's live inserts, the active slots with a latency are
     // bypassed; the plan below is made without them
     lowLatencySlots.clear();
@@ -1663,10 +1818,10 @@ void RackState::buildPdc (const RackState* previous)
             for (std::size_t s = 0; s < effects[t].size(); ++s)
             {
                 const auto latency = *next++;
-                if (t < lowLatencyTracks.size() && lowLatencyTracks[t] != 0 && s < 16 && latency > 0 && t < song.mixer.size()
-                    && s < song.mixer[t].effects.size() && song.slotActive (song.mixer[t].effects[s]))
+                if (t < lowLatencyTracks.size() && lowLatencyTracks[t] != 0 && s < (std::size_t) maxEffectSlots && latency > 0 && t < song.mixer.size()
+                    && s < song.mixer[t].effects.size() && song.slotActive (song.mixer[t], song.mixer[t].effects[s]))
                 {
-                    masks[t] = (lowlatency::SlotMask) (masks[t] | (1u << s));
+                    masks[t] = (lowlatency::SlotMask) (masks[t] | (std::uint32_t { 1 } << s));
                     saved[t][s] = latency;
                     any = true;
                 }
@@ -1692,12 +1847,45 @@ void RackState::buildPdc (const RackState* previous)
     pdc = computePdc (song, channelLatency, slotLatency, sampleRate, pdcCurrentSource);
 
     // reuses lines of the same length: editing the song must not click the audio
-    auto line = [] (int length, const std::shared_ptr<DelayLine>* old) -> std::shared_ptr<DelayLine> {
-        if (length <= 0)
-            return nullptr;
-        if (old != nullptr && *old != nullptr && (*old)->length() == length)
+    // Round 190qh (D2-MX9, FL: a switched-off slot's latency leaves the PDC at once): a live edit that changes an edge's
+    // delay (a slot switched off or on, a plugin's new latency) moves the edge's line to the new delay with a short
+    // crossfade (DelayLine's second constructor, switchFadeSamples) instead of starting a new one from silence, which
+    // cut the audio for the new delay's length. Only for the same edge (`same`) and in the live engine (movePdcLines): a
+    // first build and every build of an export or a render make their lines as before.
+    const auto fade = switchFadeSamples (sampleRate);
+    const auto live = previous != nullptr && movePdcLines;
+    auto line = [live, fade] (int length, const std::shared_ptr<DelayLine>* old, bool same = true) -> std::shared_ptr<DelayLine> {
+        const auto* before = old != nullptr ? old->get() : nullptr;
+        if (before != nullptr && length > 0 && before->length() == length)
+        {
+            (*old)->dropPrevious(); // (a move it made is long over: the line before it can go)
             return *old;
-        return std::make_shared<DelayLine> (length);
+        }
+        if (! live || ! same)
+            return length > 0 ? std::make_shared<DelayLine> (length) : nullptr;
+        if (length <= 0) // no delay any more: the old one fades out (nothing to do once a line already passes the audio)
+            return before == nullptr || (before->length() == 0 && before->settled()) ? nullptr
+                                                                                      : std::make_shared<DelayLine> (0, *old, before->length(), fade);
+        return std::make_shared<DelayLine> (length, before != nullptr ? *old : nullptr, before != nullptr ? before->length() : 0, fade);
+    };
+    // (round 190qh) the edges of the snapshot before are the same edges here: the same channel, the same insert with the
+    // same routes (an insert deleted or moved gives other edges at these indices)
+    const auto* was = previous != nullptr ? &previous->song : nullptr;
+    auto sameChannel = [&] (std::size_t c) {
+        return was != nullptr && was->channels.size() == song.channels.size() && c < song.channels.size()
+               && was->channels[c].uid == song.channels[c].uid && was->channels[c].mixerTrack == song.channels[c].mixerTrack;
+    };
+    auto sameTrack = [&] (std::size_t t) {
+        if (was == nullptr || was->mixer.size() != song.mixer.size() || t >= song.mixer.size())
+            return false;
+        const auto& a = was->mixer[t];
+        const auto& b = song.mixer[t];
+        if (a.name != b.name || a.toMaster != b.toMaster || a.sends.size() != b.sends.size())
+            return false;
+        for (std::size_t i = 0; i < a.sends.size(); ++i)
+            if (a.sends[i].target != b.sends[i].target)
+                return false;
+        return true;
     };
 
     // round 190bu: the inserts with a chain Blend under 100 % get their dry path, as late as their active slots make
@@ -1720,7 +1908,7 @@ void RackState::buildPdc (const RackState* previous)
             continue;
         int latency = 0;
         for (std::size_t s = 0; s < track.effects.size() && s < slotLatency[t].size(); ++s)
-            if (song.slotActive (track.effects[s]) && track.effects[s].mix > 0.0f)
+            if (song.slotActive (track, track.effects[s]) && track.effects[s].mix > 0.0f)
                 latency += std::max (0, slotLatency[t][s]);
         if (previous != nullptr && t < previous->chainBlends.size() && previous->chainBlends[t] != nullptr && previous->chainBlends[t]->latency == latency)
         {
@@ -1740,7 +1928,7 @@ void RackState::buildPdc (const RackState* previous)
 
     for (std::size_t c = 0; c < pdc.channelDelay.size(); ++c)
         channelDelays[c] = line (pdc.channelDelay[c],
-                                 previous != nullptr && c < previous->channelDelays.size() ? &previous->channelDelays[c] : nullptr);
+                                 previous != nullptr && c < previous->channelDelays.size() ? &previous->channelDelays[c] : nullptr, sameChannel (c));
 
     sendDelays.resize (pdc.sendDelay.size());
 
@@ -1755,7 +1943,8 @@ void RackState::buildPdc (const RackState* previous)
             if (previous != nullptr && t < previous->sendDelays.size() && k < previous->sendDelays[t].size())
                 old = &previous->sendDelays[t][k];
 
-            sendDelays[t][k] = line (pdc.sendDelay[t][k], old);
+            sendDelays[t][k] = line (pdc.sendDelay[t][k], old,
+                                     old != nullptr && sameTrack (t) && previous->sendDelays[t].size() == pdc.sendDelay[t].size());
         }
     }
 
@@ -1797,9 +1986,27 @@ void RackState::buildPdc (const RackState* previous)
         const std::shared_ptr<DelayLine>* old = nullptr;
         if (previous != nullptr)
             for (const auto& r : previous->hwRoutes)
-                if (r.track == (int) t)
+                if (r.track == (int) t && ! r.cue) // (round 190qh: not the same track's Cue route, whose line is its own)
                     old = &r.delay;
-        hwRoutes.push_back ({ (int) t, track.outputChannel, track.outputMode, line (length, old) });
+        hwRoutes.push_back ({ (int) t, track.outputChannel, track.outputMode, line (length, old, sameTrack (t)) });
+    }
+    // round 190nc (DL-110, Live's Cue mode): each cued track's output also to the Cue Out, lined up with Main (the routes
+    // exist only while the Cue Out is separate from the Main Out; channels the device lacks are dropped by the callback)
+    if (sessionmixer::cueActive (song, HardwareOutput::maxChannels))
+    {
+        const auto& cue = sessionmixer::cueOf (song);
+        for (std::size_t t = 1; t < song.mixer.size() && t < (std::size_t) maxMixerTracks; ++t)
+        {
+            if (! song.mixer[t].cue)
+                continue;
+            const auto length = t < pdc.outLat.size() ? std::max (0, pdc.total - pdc.outLat[t]) : 0;
+            const std::shared_ptr<DelayLine>* old = nullptr;
+            if (previous != nullptr)
+                for (const auto& r : previous->hwRoutes)
+                    if (r.track == (int) t && r.cue)
+                        old = &r.delay;
+            hwRoutes.push_back ({ (int) t, cue.out, cue.outMode, line (length, old, sameTrack (t)), true });
+        }
     }
 
     bypassWhenIdle.assign (song.mixer.size(), 0);
@@ -1811,6 +2018,7 @@ void RackState::buildPdc (const RackState* previous)
 
 void RackState::buildMidiRoutes()
 {
+    const Song& song = this->song; // (round 190sz: reads only; the lists may be shared with the engine's song)
     const auto count = song.channels.size();
     midiTargets.assign (count, {});
     midiSources.assign (count, {});
@@ -1975,8 +2183,67 @@ void RackState::buildMidiRoutes()
     }
 }
 
+// round 190ow (details DE-123, core/RackAutomation.h): FL's triggered automation clips. A step / note on an automation
+// clip row starts the clip from its beginning and plays it while the note is held (FL's manual: "Triggering"); the clip
+// then holds the value it reached. In Song mode each pattern clip of the Playlist plays its pattern's steps / notes
+// where its notes play (the clip's offset and its passes when it loops); a note the clip's end cuts plays on to its own
+// end, as FL does (round 190ow's FL /R probes p13_cut, p15_cutnote).
+static std::int64_t triggerLength (const Automation& a, const Note& n) noexcept
+{
+    return n.length > 0 ? n.length : a.length(); // (FL's step of no length: the clip once, to its last point)
+}
+
+void RackState::buildTriggerClips (int count)
+{
+    const Song& song = this->song; // (round 190sz: reads only; the lists may be shared with the engine's song)
+    triggerClips.clear();
+    triggered.clear();
+    patternTriggers = false;
+    for (const auto& p : song.patterns)
+        patternTriggers = patternTriggers || ! p.autoNotes.empty();
+    if (! patternTriggers)
+        return;
+    triggerClips.assign ((std::size_t) count, {});
+    triggered.assign ((std::size_t) count, 0);
+    for (const auto& p : song.patterns)
+        for (const auto& n : p.autoNotes)
+            if (n.channel >= 0 && n.channel < count && ! n.muted)
+                triggered[(std::size_t) n.channel] = 1;
+    const auto meter = song.meter();
+    const auto zoneEnd = song.performanceZoneEnd();
+    for (const auto& c : song.playlist)
+    {
+        if (c.kind != ClipKind::pattern || c.pattern < 0 || c.pattern >= (int) song.patterns.size() || c.length <= 0 || c.muted
+            || song.isTrackMuted (c.track) || c.start < zoneEnd)
+            continue;
+        const auto& pattern = song.patterns[(std::size_t) c.pattern];
+        if (pattern.autoNotes.empty())
+            continue;
+        const auto passes = clipPasses (c, pattern.effectiveLength (meter));
+        for (auto k = passes.first; k <= passes.last; ++k)
+            for (const auto& n : pattern.autoNotes)
+            {
+                if (n.muted || n.channel < 0 || n.channel >= count || (passes.loops && n.start >= passes.length))
+                    continue;
+                const auto at = c.start - c.offset + (passes.loops ? k * passes.length : 0) + n.start;
+                if (at < c.start || at >= c.end())
+                    continue;
+                Clip t;
+                t.kind = ClipKind::automation;
+                t.automation = n.channel;
+                t.start = at;
+                // (not cut at the pattern clip's end: FL plays the note on, FL 2026 /R probes p13_cut / p15_cutnote)
+                t.length = std::max<std::int64_t> (1, triggerLength (song.automations[(std::size_t) n.channel], n));
+                triggerClips[(std::size_t) n.channel].push_back (t);
+            }
+    }
+    for (auto& clips : triggerClips)
+        std::stable_sort (clips.begin(), clips.end(), [] (const Clip& a, const Clip& b) { return a.start < b.start; });
+}
+
 void RackState::buildAutomationTables()
 {
+    const Song& song = this->song; // (round 190sz: reads only; the lists may be shared with the engine's song)
     const auto& automations = song.automations;
     const auto count = std::min<int> ((int) automations.size(), maxAutomations);
 
@@ -1999,7 +2266,19 @@ void RackState::buildAutomationTables()
 
     for (auto& clips : automationClips)
         std::sort (clips.begin(), clips.end(),
-                   [this] (int a, int b) { return song.playlist[(std::size_t) a].start < song.playlist[(std::size_t) b].start; });
+                   [this, &song] (int a, int b) { return song.playlist[(std::size_t) a].start < song.playlist[(std::size_t) b].start; });
+
+    // round 190ow (DE-123): the clips the automation clip rows' steps / notes start, and FL's mute light of a clip
+    buildTriggerClips (count);
+    for (int a = 0; a < count; ++a)
+        if (automations[(std::size_t) a].muted)
+        {
+            automationClips[(std::size_t) a].clear();
+            if ((std::size_t) a < triggerClips.size())
+                triggerClips[(std::size_t) a].clear();
+            if ((std::size_t) a < triggered.size())
+                triggered[(std::size_t) a] = 0;
+        }
 
     // round 177b: the lanes of unmuted tracks; a lane automation's own clips (if any) don't play as clips
     laneAutomations.clear();
@@ -2009,6 +2288,8 @@ void RackState::buildAutomationTables()
                 && ! automations[(std::size_t) lane.automation].points.empty())
             {
                 automationClips[(std::size_t) lane.automation].clear();
+                if ((std::size_t) lane.automation < triggerClips.size()) // (round 190ow)
+                    triggerClips[(std::size_t) lane.automation].clear(), triggered[(std::size_t) lane.automation] = 0;
                 laneAutomations.push_back ({ lane.automation, {} });
             }
     for (auto& lane : laneAutomations)
@@ -2023,6 +2304,7 @@ void RackState::buildAutomationTables()
             liveAutomations.push_back (a);
 
     channelVolumeAuto.assign (song.channels.size(), -1);
+    channelPitchAuto.assign (song.channels.size(), -1);
     channelPanAuto.assign (song.channels.size(), -1);
     channelAdjustAuto.assign (song.channels.size(), { -1, -1 });
     mixerVolumeAuto.assign (song.mixer.size(), -1);
@@ -2041,12 +2323,15 @@ void RackState::buildAutomationTables()
 
     pluginParams.clear();
     routeAutos.clear();
+    modFeeds.assign (song.modulators.size(), {}); // (round 190ox: before the binds, which note a Macro's automation)
+    followedTracks.clear();
+    modStateful = false;
     hasAutomation = false;
     tempoAutomation = -1;
     crossfaderAutomation = -1;
 
     // binds automation slot `a` (an automation, or a pattern event lane after them) to its target
-    const auto bind = [this] (int a, const AutomationTarget& t) {
+    const auto bind = [this, &song] (int a, const AutomationTarget& t) {
         const auto channelOk = t.index >= 0 && t.index < (int) song.channels.size();
         const auto trackOk = t.index >= 0 && t.index < (int) song.mixer.size();
         auto used = true;
@@ -2065,6 +2350,12 @@ void RackState::buildAutomationTables()
             case AutomationTargetKind::mixerPan: if (trackOk) mixerPanAuto[(std::size_t) t.index] = a; else used = false; break;
 
             case AutomationTargetKind::channelParam:
+                // round 190py: FL's PITCH knob of any channel (the rack hands it to the instrument as its channel pitch)
+                if (channelOk && t.param == channelPitchParam)
+                {
+                    channelPitchAuto[(std::size_t) t.index] = a;
+                    break;
+                }
                 // VST plugins and the exact engines that take FL's parameter automation (FL Slayer: REA_rodada79)
                 if (channelOk && (song.channels[(std::size_t) t.index].instrument == InstrumentKind::plugin
                                   || song.channels[(std::size_t) t.index].instrument == InstrumentKind::patcher // (its published parameters)
@@ -2087,6 +2378,11 @@ void RackState::buildAutomationTables()
                                       && t.param < samplerparam::count)
                                   // the knobs of an FL engine kept in the channel's state (round 168n)
                                   || modelparams::find (song.channels[(std::size_t) t.index].instrument, t.param) != nullptr
+                                  // Sytrus' main page (round 190pi: master level / LFO / pitch, Mod X / Y)
+                                  || (song.channels[(std::size_t) t.index].instrument == InstrumentKind::sytrus && sytrus::automatable (t.param))
+                                  // Harmor's filter frequencies and Mod X / Y / Z (round 190pr; engine revision 3 on)
+                                  || (song.channels[(std::size_t) t.index].instrument == InstrumentKind::harmor
+                                      && song.channels[(std::size_t) t.index].engineRev >= 3 && harmor::automatable (t.param))
                                   // LYNX Synth's knobs (issue #152, round 190he)
                                   || (song.channels[(std::size_t) t.index].instrument == InstrumentKind::synth && synthparam::valid (t.param))
                                   // FL Studio Mobile's DW Sampler: its own 34 values (round 190de)
@@ -2097,6 +2393,10 @@ void RackState::buildAutomationTables()
                                   // FL Studio Mobile's 3x Osc: FLM's own values of its parameters (an imported .flm's lanes, round 190fe)
                                   || (threeOscIsFlm (song.channels[(std::size_t) t.index]) && t.param > threeosc::flmParamBase
                                       && threeosc::isFlmTarget (t.param - threeosc::flmParamBase))
+                                  // a desktop 3x Osc: FL's own parameter numbers (round 190py; engine revision 4 on)
+                                  || (song.channels[(std::size_t) t.index].instrument == InstrumentKind::threeosc
+                                      && song.channels[(std::size_t) t.index].engineRev >= 4
+                                      && ! threeOscIsFlm (song.channels[(std::size_t) t.index]) && threeosc::isFlTarget (t.param))
                                   // FL Studio Mobile's GMSynth: its own 75 values P[k] (an imported .flm's lanes, round 190de)
                                   || (song.channels[(std::size_t) t.index].instrument == InstrumentKind::gms
                                       && song.channels[(std::size_t) t.index].modelParams.size() == 1
@@ -2133,6 +2433,12 @@ void RackState::buildAutomationTables()
 
             case AutomationTargetKind::tempo: tempoAutomation = a; break;
             case AutomationTargetKind::crossfader: crossfaderAutomation = a; break; // (round 190kc)
+            case AutomationTargetKind::modulatorMacro: // (round 190ox: a Macro modulator's knob, read by updateModulators)
+                if (t.index >= 0 && t.index < (int) modFeeds.size() && song.modulators[(std::size_t) t.index].kind == ModKind::macro)
+                    modFeeds[(std::size_t) t.index].macroSlot = a;
+                else
+                    used = false;
+                break;
             case AutomationTargetKind::vcaLevel:
                 if (t.index >= 0 && t.index < (int) song.vcas.size())
                     vcaLevelAuto[(std::size_t) t.index] = a;
@@ -2164,7 +2470,7 @@ void RackState::buildAutomationTables()
     automationFollowers.assign ((std::size_t) count, 0);
     const auto playsClips = [&] (int a) {
         const auto& automation = automations[(std::size_t) a];
-        return ! automationClips[(std::size_t) a].empty() && ! automation.isLive() && zoneAutomations[(std::size_t) a] == 0
+        return driven (a) && ! automation.isLive() && zoneAutomations[(std::size_t) a] == 0
                && automation.target.kind != AutomationTargetKind::none && automation.links.empty(); // (190gw: links bind below)
     };
     for (int a = count - 1; a > 0; --a)
@@ -2182,6 +2488,22 @@ void RackState::buildAutomationTables()
             group.push_back (a);
     }
 
+    // round 190ow: where a triggered automation's value goes (Pattern mode writes it there; Song mode scans the group)
+    triggerSlot.assign ((std::size_t) count, -1);
+    if (! triggerClips.empty() || patternTriggers)
+        for (int a = 0; a < count; ++a)
+        {
+            triggerSlot[(std::size_t) a] = a;
+            if (automationFollowers[(std::size_t) a] != 0)
+                for (int holder = a + 1; holder < count; ++holder)
+                    if (std::find (automationGroups[(std::size_t) holder].begin(), automationGroups[(std::size_t) holder].end(), a)
+                        != automationGroups[(std::size_t) holder].end())
+                    {
+                        triggerSlot[(std::size_t) a] = holder;
+                        break;
+                    }
+        }
+
     // a lane takes the value of its peers' group: a follower computes none, the automation that holds the slot does
     for (auto& lane : laneAutomations)
         for (auto& peer : lane.clipPeers)
@@ -2193,11 +2515,44 @@ void RackState::buildAutomationTables()
                         lane.clipSlots.push_back ({ peer, a });
                         break;
                     }
+    // round 190ov: the targets of target links (FL's clips linked to several controls), each with every clip that drives
+    // it — the links on it and the automations of that one target. A target with more than one plays as one slot (below);
+    // those automations of one target bind nothing themselves.
+    struct SharedTarget
+    {
+        AutomationTarget target;
+        std::vector<std::pair<int, int>> members; // (automation, link; −1 = the automation's own target)
+    };
+    std::vector<SharedTarget> linkTargets;
+    for (int a = 0; a < count; ++a)
+        if (const auto& automation = automations[(std::size_t) a]; ! automation.links.empty() && ! automation.isLive())
+            for (int l = 0; l < (int) automation.links.size(); ++l)
+            {
+                const auto& t = automation.links[(std::size_t) l].target;
+                auto it = std::find_if (linkTargets.begin(), linkTargets.end(), [&t] (const SharedTarget& s) { return s.target == t; });
+                if (it == linkTargets.end())
+                    it = linkTargets.insert (linkTargets.end(), SharedTarget { t, {} });
+                it->members.push_back ({ a, l });
+            }
+    for (auto& shared : linkTargets)
+    {
+        if (shared.target.kind == AutomationTargetKind::none)
+            continue;
+        for (int b = 0; b < count; ++b)
+            if (playsClips (b) && automations[(std::size_t) b].target == shared.target)
+            {
+                shared.members.push_back ({ b, -1 });
+                automationFollowers[(std::size_t) b] = 1;
+                automationGroups[(std::size_t) b].clear();
+            }
+        std::sort (shared.members.begin(), shared.members.end()); // (ascending: the lowest automation keeps a tie)
+    }
+
     // otherwise the last automation of the same target wins (a live controller link, Performance mode clips)
     for (int a = 0; a < count; ++a)
     {
         if (automationFollowers[(std::size_t) a] != 0
-            || (automationClips[(std::size_t) a].empty() && ! automations[(std::size_t) a].isLive() && zoneAutomations[(std::size_t) a] == 0)
+            || (! driven (a) && ! automations[(std::size_t) a].isLive() && zoneAutomations[(std::size_t) a] == 0)
             || ! automations[(std::size_t) a].links.empty()) // (round 190gw: through its link slots, below)
             continue;
 
@@ -2222,7 +2577,7 @@ void RackState::buildAutomationTables()
 
     for (auto& clips : patternClips)
         std::sort (clips.begin(), clips.end(),
-                   [this] (int a, int b) { return song.playlist[(std::size_t) a].start < song.playlist[(std::size_t) b].start; });
+                   [this, &song] (int a, int b) { return song.playlist[(std::size_t) a].start < song.playlist[(std::size_t) b].start; });
 
     auto slot = count;
 
@@ -2234,25 +2589,69 @@ void RackState::buildAutomationTables()
             if (lane.events.empty() || lane.target.kind == AutomationTargetKind::tempo || slot >= maxAutomations)
                 continue;
 
-            eventLanes.push_back ({ p, l, slot });
+            eventLanes.push_back ({ p, l, slot, -1 });
             bind (slot++, lane.target);
         }
+    // round 190om: lanes of several patterns on one target (the last one is bound to it): grouped, the bound slot first
+    sharedLanes.clear();
+    {
+        std::map<std::tuple<int, int, int, int>, std::vector<int>> byTarget;
+        for (int i = (int) eventLanes.size() - 1; i >= 0; --i)
+        {
+            const auto& t = song.patterns[(std::size_t) eventLanes[(std::size_t) i].pattern].events[(std::size_t) eventLanes[(std::size_t) i].lane].target;
+            byTarget[{ (int) t.kind, t.index, t.slot, t.param }].push_back (i);
+        }
+        for (auto& [target, group] : byTarget)
+        {
+            if (group.size() < 2)
+                continue;
+            for (const auto k : group)
+                eventLanes[(std::size_t) k].shared = eventLanes[(std::size_t) group.front()].slot;
+            sharedLanes.push_back (std::move (group));
+        }
+    }
 
-    // round 190gw: the target links of an automation clip with several (FL's "Crossfade with" clip): one slot each
+    // round 190gw: the target links of an automation clip with several (FL's "Crossfade with" clip): one slot each;
+    // round 190ov: one per target, shared with the other clips that drive it (linkTargets above)
     linkSlots.clear();
-    for (int a = 0; a < count; ++a)
-        if (const auto& automation = automations[(std::size_t) a]; ! automation.links.empty() && ! automation.isLive())
-            for (const auto& link : automation.links)
+    for (const auto& shared : linkTargets)
+    {
+        if (slot >= maxAutomations)
+            break;
+        const auto& [first, firstLink] = shared.members.front();
+        LinkSlot made;
+        made.slot = slot;
+        if (shared.members.size() == 1)
+        {
+            const auto& link = automations[(std::size_t) first].links[(std::size_t) firstLink];
+            made.automation = first;
+            made.formula = linkformula::Formula::compile (link.formula);
+            made.scale = link.scale;
+        }
+        else
+        {
+            made.automation = -1;
+            for (const auto& [a, l] : shared.members)
             {
-                if (slot >= maxAutomations)
-                    break;
-                linkSlots.push_back ({ a, slot, linkformula::Formula::compile (link.formula) });
-                bind (slot++, link.target);
+                LinkMember member;
+                member.automation = a;
+                member.link = l;
+                if (l >= 0)
+                {
+                    const auto& link = automations[(std::size_t) a].links[(std::size_t) l];
+                    member.formula = linkformula::Formula::compile (link.formula);
+                    member.scale = link.scale;
+                }
+                made.members.push_back (std::move (member));
             }
+        }
+        linkSlots.push_back (std::move (made));
+        bind (slot++, shared.target);
+    }
 
     // round 177b: modulators, after everything else (a modulated target follows its automation or its own value)
     modRoutes.clear();
-    const auto boundSlot = [this] (const AutomationTarget& t) {
+    const auto boundSlot = [this, &song] (const AutomationTarget& t) {
         const auto channelOk = t.index >= 0 && t.index < (int) song.channels.size();
         const auto trackOk = t.index >= 0 && t.index < (int) song.mixer.size();
         switch (t.kind)
@@ -2278,6 +2677,8 @@ void RackState::buildAutomationTables()
                 return -1;
             case AutomationTargetKind::channelParam:
             {
+                if (t.param == channelPitchParam) // (round 190py)
+                    return channelOk ? channelPitchAuto[(std::size_t) t.index] : -1;
                 auto found = -1;
                 for (const auto& p : pluginParams)
                     if (p.channel == t.index && p.param == t.param)
@@ -2286,22 +2687,157 @@ void RackState::buildAutomationTables()
             }
             case AutomationTargetKind::tempo:
             case AutomationTargetKind::crossfader:
+            case AutomationTargetKind::modulatorMacro:
             case AutomationTargetKind::none: break;
         }
         return -1;
+    };
+    // round 190ox: a hosted plugin's parameter is bound in pluginParams (an effect slot's too)
+    const auto hostedSlot = [this, &song] (const AutomationTarget& t) {
+        auto found = -1;
+        for (const auto& p : pluginParams)
+            if (t.kind == AutomationTargetKind::channelParam ? (p.channel == t.index && p.param == t.param)
+                                                             : (p.channel < 0 && p.track == t.index && p.slot == t.slot && p.param == t.param))
+                found = p.automation;
+        return found;
     };
     for (int m = 0; m < (int) song.modulators.size(); ++m)
         for (const auto& route : song.modulators[(std::size_t) m].routes)
         {
             if (slot >= maxAutomations || route.depth == 0.0f || ! Modulator::canModulate (song, route.target))
                 continue;
-            const auto source = boundSlot (route.target);
-            modRoutes.push_back ({ slot, source, std::clamp (song.modulationBase (route.target), 0.0f, 1.0f), m, route.depth });
+            const auto hosted = Modulator::isHostedTarget (song, route.target);
+            const auto source = hosted ? hostedSlot (route.target) : boundSlot (route.target);
+            if (hosted)
+            {
+                if (source < 0 && route.base < 0.0f)
+                    continue; // (no base known: the plugin keeps its own value)
+                // the modulated value is the one the plugin gets: the automation's own binding sends nothing any more
+                // (its slot still computes the base), so the two never take turns within a block
+                const auto& t = route.target;
+                pluginParams.erase (std::remove_if (pluginParams.begin(), pluginParams.end(),
+                                                    [&t] (const PluginParamBinding& p) {
+                                                        return t.kind == AutomationTargetKind::channelParam
+                                                                   ? (p.channel == t.index && p.param == t.param)
+                                                                   : (p.channel < 0 && p.track == t.index && p.slot == t.slot && p.param == t.param);
+                                                    }),
+                                    pluginParams.end());
+            }
+            const auto base = hosted ? std::clamp (route.base, 0.0f, 1.0f) : std::clamp (song.modulationBase (route.target), 0.0f, 1.0f);
+            modRoutes.push_back ({ slot, source, base, m, route.depth, hosted });
             bind (slot++, route.target);
         }
+    // round 190ox: what feeds each routed modulator (resolved here, so the audio thread only reads)
+    for (const auto& r : modRoutes)
+    {
+        const auto& mod = song.modulators[(std::size_t) r.modulator];
+        auto& feed = modFeeds[(std::size_t) r.modulator];
+        const auto hostChannel = mod.host.kind == AutomationTargetKind::channelVolume && mod.host.index >= 0 && mod.host.index < (int) song.channels.size()
+                                     ? mod.host.index : -1;
+        switch (mod.kind)
+        {
+            case ModKind::follower:
+            {
+                auto t = -1;
+                if (mod.input.kind == AutomationTargetKind::mixerVolume)
+                    t = mod.input.index;
+                else if (mod.host.kind == AutomationTargetKind::mixerVolume)
+                    t = mod.host.index;
+                else if (hostChannel >= 0)
+                    t = song.channels[(std::size_t) hostChannel].mixerTrack;
+                if (t >= 0 && t < (int) song.mixer.size() && t < maxMixerTracks)
+                {
+                    feed.track = t;
+                    if (followedTracks.size() < song.mixer.size())
+                        followedTracks.assign (song.mixer.size(), 0);
+                    followedTracks[(std::size_t) t] = 1;
+                }
+                modStateful = true;
+                break;
+            }
+            case ModKind::envelope:
+            case ModKind::keytrack:
+            case ModKind::velocity:
+            {
+                const auto c = mod.input.kind == AutomationTargetKind::channelVolume ? mod.input.index : hostChannel;
+                feed.channel = c >= 0 && c < (int) song.channels.size() ? c : -1;
+                modStateful = true;
+                break;
+            }
+            case ModKind::lfo:
+            case ModKind::steps:
+            case ModKind::random:
+            case ModKind::macro: break;
+        }
+    }
 
     // the tempo can move while playing: tempo automation or FL's pattern Tempo events (issue #86)
     tempoMap = tempoAutomation >= 0 || tempomap::hasTempoEvents (song);
+
+    buildFlChangeTicks (count); // (round 190tk)
+}
+
+// Round 190tk: the FL ticks where a value may change (RackState::flChangeTicks). FL tick k holds the clip that plays at
+// its start read at its end (RackRenderer::updateAutomation), so the value changes from tick k − 1 to k only when the
+// clip starts or ends there, or when the stretch read between the two ticks' ends crosses a part of the clip that moves:
+// a segment between two points of different values (or a Smooth one, which can bend between equal values), a jump, or
+// anything under the clip's LFO. A range is padded by a tick on each side (rounding: extra cuts cost a little, a missed
+// one would hold a value too long). Every playing clip of every automation counts, bound or not, and the triggered ones.
+void RackState::buildFlChangeTicks (int count)
+{
+    flTick = flAutomationTicksOf (song);
+    flPpq = flTick > 0.0 ? (int) std::lround ((double) ppq / flTick) : 0;
+    flChangeTicks.clear();
+    if (flTick <= 0.0)
+        return;
+    const auto T = flTick;
+    const auto& automations = song.automations;
+    std::vector<std::pair<std::int64_t, std::int64_t>> ranges;
+    const auto tickAtOrAfter = [T] (double songTick) { return (std::int64_t) std::ceil (songTick / T - 1.0e-9); };
+    const auto clipRanges = [&] (const Automation& a, const Clip& c) {
+        const auto start = (double) c.start, end = (double) c.end(), offset = (double) c.offset;
+        const auto k0 = tickAtOrAfter (start), kEnd = tickAtOrAfter (end);
+        ranges.push_back ({ k0 - 1, k0 + 1 });
+        ranges.push_back ({ kEnd - 1, kEnd + 1 });
+        if (a.lfo.on)
+        {
+            ranges.push_back ({ k0 - 1, kEnd + 1 });
+            return;
+        }
+        const auto& points = a.points;
+        for (std::size_t i = 0; i + 1 < points.size(); ++i)
+        {
+            const auto& p = points[i];
+            const auto& q = points[i + 1];
+            if (p.value == q.value && p.mode != flcurve::smooth)
+                continue; // (a flat segment)
+            // (a Hold segment keeps its first value and jumps at its end: only that point counts)
+            const auto from = std::max (start, (double) (p.mode == flcurve::hold ? q.tick : p.tick) + start - offset);
+            const auto to = std::min (end, (double) q.tick + start - offset);
+            if (to < start || from > end)
+                continue;
+            ranges.push_back ({ std::max (k0 - 1, (std::int64_t) std::floor (from / T) - 1), std::min (kEnd + 1, (std::int64_t) std::ceil (to / T) + 1) });
+        }
+    };
+    for (int a = 0; a < count && (std::size_t) a < automationClips.size(); ++a)
+    {
+        const auto& automation = automations[(std::size_t) a];
+        if (automation.isLive() || (automation.target.kind == AutomationTargetKind::none && automation.links.empty()))
+            continue;
+        for (const auto i : automationClips[(std::size_t) a])
+            clipRanges (automation, song.playlist[(std::size_t) i]);
+        if ((std::size_t) a < triggerClips.size())
+            for (const auto& c : triggerClips[(std::size_t) a])
+                clipRanges (automation, c);
+    }
+    std::sort (ranges.begin(), ranges.end());
+    for (const auto& r : ranges)
+    {
+        if (! flChangeTicks.empty() && r.first <= flChangeTicks.back().second + 1)
+            flChangeTicks.back().second = std::max (flChangeTicks.back().second, r.second);
+        else
+            flChangeTicks.push_back (r);
+    }
 }
 
 void RackState::slotsOfTarget (const Song& song, const AutomationTarget& target, std::vector<int>& out)
@@ -2328,8 +2864,9 @@ void RackState::slotsOfTarget (const Song& song, const AutomationTarget& target,
 
 namespace
 {
-// a level as the UI last set it (RackState::live, round 171c); the snapshot's own value without one
-float liveLevel (const RackState& state, std::vector<std::atomic<float>> LiveLevels::*values, int index, float fallback) noexcept
+// a level as the UI last set it (RackState::live, round 171c); the snapshot's own value without one. (Round 190sp: always
+// inlined, as GCC did on its own before this file grew: once out of line it cost a call per track and block.)
+[[gnu::always_inline]] inline float liveLevel (const RackState& state, std::vector<std::atomic<float>> LiveLevels::*values, int index, float fallback) noexcept
 {
     if (state.live == nullptr || index < 0)
         return fallback;
@@ -2523,30 +3060,60 @@ float squaresOf (const float* data, int n) noexcept
     return std::isfinite (sum) ? sum : 0.0f;
 }
 
+// Round 190qh (D2-MX3): the block's sum of L·R, for the Mixer's correlation bars (only while they show)
+float productsOf (const float* l, const float* r, int n) noexcept
+{
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    int i = 0;
+    for (; i + 4 <= n; i += 4)
+    {
+        s0 += l[i] * r[i];
+        s1 += l[i + 1] * r[i + 1];
+        s2 += l[i + 2] * r[i + 2];
+        s3 += l[i + 3] * r[i + 3];
+    }
+    for (; i < n; ++i)
+        s0 += l[i] * r[i];
+    const auto sum = (s0 + s1) + (s2 + s3);
+    return std::isfinite (sum) ? sum : 0.0f;
+}
+
 void meterPower (MeterBank* meters, int track, const float* l, const float* r, int n) noexcept
 {
     if (meters != nullptr && meters->powerWanted.load (std::memory_order_relaxed))
         meters->accumulatePower (track, squaresOf (l, n), squaresOf (r, n), n);
+    if (meters != nullptr && meters->correlationWanted.load (std::memory_order_relaxed))
+        meters->accumulateCorrelation (track, productsOf (l, r, n), squaresOf (l, n), squaresOf (r, n));
 }
 
-// No NaN / inf in the block? Round 190ge: by the exponent bits (all ones only for an inf or a NaN), four lanes at a
-// time. (The form before, x · 0 summed — 0 for every finite x — was one serial chain of float additions on every
-// compiler: the order of a float sum may not change. It ran after every effect slot, every block.)
+// No NaN / inf in the block? Round 190ge: four lanes at a time. (The form before 190ge, x · 0 summed — 0 for every finite
+// x — was one serial chain of scalar float additions on every compiler: the order of a float sum may not change. It ran
+// after every effect slot, every block.) Round 190sp: x − x in SSE lanes, two sums, 8 samples a turn (below).
 bool finiteBlock (const float* l, const float* r, int n) noexcept
 {
     int k = 0;
     auto bad = false;
 #if defined(LYNX_X86)
     {
-        const auto exponent = _mm_set1_epi32 (0x7f800000);
-        auto acc = _mm_setzero_si128();
+        // round 190sp (the instrument guard of round 190sm made this run once per channel and block, besides once per
+        // effect): x - x is exactly 0 for every finite x and NaN for an inf or a NaN, and a NaN stays in a sum, so two
+        // running sums say it with a subtraction and an addition per vector (was: and, compare, or), 8 samples a turn
+        auto accL = _mm_setzero_ps(), accR = _mm_setzero_ps();
+        for (; k + 8 <= n; k += 8)
+        {
+            const auto a0 = _mm_loadu_ps (l + k), a1 = _mm_loadu_ps (l + k + 4);
+            const auto b0 = _mm_loadu_ps (r + k), b1 = _mm_loadu_ps (r + k + 4);
+            accL = _mm_add_ps (accL, _mm_add_ps (_mm_sub_ps (a0, a0), _mm_sub_ps (a1, a1)));
+            accR = _mm_add_ps (accR, _mm_add_ps (_mm_sub_ps (b0, b0), _mm_sub_ps (b1, b1)));
+        }
         for (; k + 4 <= n; k += 4)
         {
-            const auto a = _mm_and_si128 (_mm_castps_si128 (_mm_loadu_ps (l + k)), exponent);
-            const auto b = _mm_and_si128 (_mm_castps_si128 (_mm_loadu_ps (r + k)), exponent);
-            acc = _mm_or_si128 (acc, _mm_or_si128 (_mm_cmpeq_epi32 (a, exponent), _mm_cmpeq_epi32 (b, exponent)));
+            const auto a = _mm_loadu_ps (l + k), b = _mm_loadu_ps (r + k);
+            accL = _mm_add_ps (accL, _mm_sub_ps (a, a));
+            accR = _mm_add_ps (accR, _mm_sub_ps (b, b));
         }
-        bad = _mm_movemask_epi8 (acc) != 0;
+        const auto acc = _mm_add_ps (accL, accR);
+        bad = _mm_movemask_ps (_mm_cmpunord_ps (acc, acc)) != 0;
     }
 #endif
     for (; k < n; ++k)
@@ -2555,6 +3122,7 @@ bool finiteBlock (const float* l, const float* r, int n) noexcept
 }
 
 std::atomic<std::uint64_t> nonFiniteBlocks { 0 };
+std::atomic<std::uint64_t> nonFiniteInstrumentBlocksCount { 0 }; // (round 190sm)
 
 // Any sample above `level`? Stops at the first: with sound (the common case) it costs almost nothing.
 bool anyAbove (const float* l, const float* r, int n, float level) noexcept
@@ -2719,6 +3287,8 @@ void RackRenderer::prepare (double sr, int maxBlockSize)
     lastTapGain.fill ({ std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f });
     lastMeterGain.fill ({ std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f, 0.0f });
     smartDisable.assign ((std::size_t) maxMixerTracks * maxEffectSlots, {});
+    slotFades.assign ((std::size_t) maxMixerTracks * maxEffectSlots, {}); // (round 190qh)
+    switchFade = switchFadeSamples (sr);
     trackEqs.assign ((std::size_t) maxMixerTracks, {});
     tapBuffers.assign ((std::size_t) RackState::maxSendTaps * 2 * chunkCapacity, 0.0f);
     sampleRate = sr;
@@ -2740,6 +3310,11 @@ void RackRenderer::prepare (double sr, int maxBlockSize)
         preparedFrames.store (frames);
         bufferExchange.collectGarbage();
         bufferExchange.publish (makeBuffers (channels, tracks, frames));
+        // (issue #236's note properties: every channel's back to "none yet", as the full tables were made afresh here)
+        for (auto& block : ownedProps)
+            if (block != nullptr)
+                *block = {};
+        ensureProps (channels);
     }
     // (round 190gp: the lazy-zero flags of the inserts and the shared silent block a reader of an unwritten insert gets)
     for (auto& slot : trackUnwritten.v)
@@ -2793,6 +3368,39 @@ std::unique_ptr<const RackRenderer::Buffers> RackRenderer::makeBuffers (int chan
     return b;
 }
 
+// Round 190ql (perf 8): the note-property blocks of channels 0 … channels − 1 that are missing are made (each published
+// before it can be looked up: release here, acquire in propsOf), and the mirror (the render-ahead's renderer) gets the
+// same. Blocks stay until the renderer goes away. Caller holds bufferLock.
+void RackRenderer::ensureProps (int channels)
+{
+    channels = std::clamp (channels, 0, maxChannels);
+    if (channels > propsCount.load (std::memory_order_relaxed))
+    {
+        if (ownedProps.size() < (std::size_t) channels)
+            ownedProps.resize ((std::size_t) channels);
+        for (auto c = (std::size_t) propsCount.load (std::memory_order_relaxed); c < (std::size_t) channels; ++c)
+        {
+            if (ownedProps[c] == nullptr)
+                ownedProps[c] = std::make_unique<ChannelProps>();
+            channelProps[c].store (ownedProps[c].get(), std::memory_order_release);
+        }
+        propsCount.store (channels, std::memory_order_release);
+    }
+    if (propsMirror != nullptr)
+    {
+        const std::scoped_lock l (propsMirror->bufferLock);
+        propsMirror->ensureProps (channels);
+    }
+}
+
+void RackRenderer::setPropsMirror (RackRenderer* mirror)
+{
+    const std::scoped_lock l (bufferLock);
+    propsMirror = mirror;
+    if (mirror != nullptr)
+        ensureProps (propsCount.load());
+}
+
 namespace
 {
 // what a state's blocks index the buffers by (process: channels < min (instruments, channels, maxChannels); inserts
@@ -2816,6 +3424,7 @@ void RackRenderer::reserveFor (const RackState& state)
     const auto up = [] (int n, int limit) { return std::min (limit, (n + 31) / 32 * 32); };
     reservedChannels.store (std::max (reservedChannels.load(), up (channels, maxChannels)));
     reservedTracks.store (std::max (reservedTracks.load(), up (tracks, maxMixerTracks)));
+    ensureProps (reservedChannels.load()); // (round 190ql: before the state that uses them is published)
     if (preparedFrames.load() > 0) // (not prepared yet: prepare() makes them at this size)
         bufferExchange.publish (makeBuffers (reservedChannels.load(), reservedTracks.load(), preparedFrames.load()));
 }
@@ -2835,6 +3444,7 @@ bool RackRenderer::buffersFor (const RackState& state) noexcept
         const std::scoped_lock l (bufferLock);
         reservedChannels.store (std::max (reservedChannels.load(), channels));
         reservedTracks.store (std::max (reservedTracks.load(), tracks));
+        ensureProps (reservedChannels.load());
         bufferExchange.collectGarbage();
         bufferExchange.publish (makeBuffers (reservedChannels.load(), reservedTracks.load(), std::max (1, preparedFrames.load())));
     }
@@ -2867,6 +3477,20 @@ float* RackRenderer::tapBuffer (int tap, int side) noexcept
     return tapBuffers.data() + ((std::size_t) tap * 2 + (std::size_t) side) * chunkCapacity + (std::size_t) pieceOffset.get();
 }
 
+// the channel's PITCH knob as it plays now (cents, with the root / stretch shift configure() gave the engine): its
+// automation when it has one (round 190py), the knob otherwise
+float RackRenderer::channelKnobCents (const RackState& state, int channel) const noexcept
+{
+    const auto& c = state.song.channels[(std::size_t) channel];
+    if (state.hasAutomation && (std::size_t) channel < state.channelPitchAuto.size() && state.channelPitchAuto[(std::size_t) channel] >= 0)
+    {
+        const auto v = automationValues[(std::size_t) state.channelPitchAuto[(std::size_t) channel]];
+        if (! std::isnan (v))
+            return (channelPitchShift (c) + channelPitchSemitones (c, v)) * 100.0f;
+    }
+    return c.sampler.pitch * 100.0f;
+}
+
 float RackRenderer::automated (int automation, float base) const noexcept
 {
     if (automation < 0)
@@ -2876,22 +3500,172 @@ float RackRenderer::automated (int automation, float base) const noexcept
     return std::isnan (v) ? base : v;
 }
 
+// Round 190tk (FL's automation timing; docs/analise/REA_rodada190tk.md). Measurement switches: LYNX_AUTOTIME = off: LYNX's
+// own timing for every song; = <ppq>: FL's timing on ticks of that PPQ for every song; unset: the song's flAutomationPpq.
+// LYNX_AUTOTIME_CUTS = all: a piece ends at every FL tick; = 0: at none (the value of the FL tick each piece starts in,
+// for the whole piece); unset: where a value may change (RackState::flChangeTicks) — the same samples as "all".
+// LYNX_AUTOTIME_CLOCK = nearest: FL's tick of a sample by the nearest-sample rule only (round 190tk's prototype), not the
+// exact running sum (RackRenderer::FlTickClock).
+double RackRenderer::flAutomationTicks (const Song& song) noexcept
+{
+    return flAutomationTicksOf (song);
+}
+
+double flAutomationTicksOf (const Song& song) noexcept
+{
+    static const int forced = [] {
+        const char* e = std::getenv ("LYNX_AUTOTIME");
+        if (e == nullptr || *e == 0)
+            return -1;
+        return std::string (e) == "off" ? 0 : std::max (0, std::atoi (e));
+    }();
+    const auto p = forced >= 0 ? forced : song.flAutomationPpq;
+    return p > 0 ? (double) ppq / (double) p : 0.0;
+}
+
+int RackRenderer::flAutomationCuts() noexcept
+{
+    static const int mode = [] {
+        const char* e = std::getenv ("LYNX_AUTOTIME_CUTS");
+        if (e == nullptr || *e == 0)
+            return 1;
+        return std::string (e) == "all" ? 2 : std::atoi (e) != 0 ? 1 : 0;
+    }();
+    return mode;
+}
+
+// The FL tick a sample whose song position is `tick` belongs to: FL's tick k starts at the sample nearest k ticks
+double RackRenderer::flTickOf (double tick, double tps, double flT) noexcept
+{
+    return std::floor ((tick + 0.5 * tps) / flT + 1.0e-9);
+}
+
+
+std::int64_t RackRenderer::FlTickClock::start (std::int64_t j) noexcept
+{
+    if (j <= 0)
+        return 0;
+    if (j <= last - (std::int64_t) starts.size()) // (further back than the ring keeps: sum again from the origin)
+        last = -1;
+    while (last < j)
+    {
+        acc = ++last == 0 ? 0.0 : acc + spt;
+        starts[(std::size_t) (last % (std::int64_t) starts.size())] = std::llrint (acc);
+    }
+    return starts[(std::size_t) (j % (std::int64_t) starts.size())];
+}
+
+std::int64_t RackRenderer::FlTickClock::tickAt (std::int64_t pos) noexcept
+{
+    auto j = std::max<std::int64_t> (0, (std::int64_t) std::floor ((double) pos / spt));
+    while (start (j + 1) <= pos)
+        ++j;
+    while (j > 0 && start (j) > pos)
+        --j;
+    return origin + j;
+}
+
+std::int64_t RackRenderer::flTickOfPiece (const RackState& state, double tick, std::int64_t gridPos, double tps) noexcept
+{
+    if (flClock.exact && gridPos >= 0)
+        return flClock.tickAt (gridPos);
+    return (std::int64_t) flTickOf (tick, tps, state.flTick);
+}
+
+int RackRenderer::samplesToFlTickAt (const RackState& state, double tick, std::int64_t gridPos, double tps, std::int64_t to) noexcept
+{
+    if (flClock.exact && gridPos >= 0)
+    {
+        const auto s = to >= flClock.origin ? flClock.start (to - flClock.origin) - gridPos : 1;
+        return (int) std::clamp<std::int64_t> (s, 1, 1000000000);
+    }
+    const auto s = std::ceil (((double) to * state.flTick - tick) / tps - 0.5 - 1.0e-9);
+    return s >= 1.0e9 ? 1000000000 : std::max (1, (int) s);
+}
+
+// Whether grid sample `gridPos` (song position `tick`) is the first sample of an FL tick a piece is cut at (mode 2: any,
+// mode 1: one where a value may change)
+bool RackRenderer::flCutStartsAt (const RackState& state, double tick, std::int64_t gridPos, double tps, int mode) noexcept
+{
+    const auto k = flTickOfPiece (state, tick, gridPos, tps);
+    const auto first = flClock.exact && gridPos >= 0 ? k >= flClock.origin && flClock.start (k - flClock.origin) == gridPos
+                                                     : (std::int64_t) flTickOf (tick - tps, tps, state.flTick) < k;
+    if (! first)
+        return false;
+    if (mode == 2)
+        return true;
+    const auto& changes = state.flChangeTicks;
+    const auto it = std::lower_bound (changes.begin(), changes.end(), k,
+                                      [] (const std::pair<std::int64_t, std::int64_t>& r, std::int64_t v) { return r.second < v; });
+    return it != changes.end() && it->first <= k;
+}
+
+// Inside FL's change ranges a piece is not cut at 128 samples, only at FL's ticks and the export blocks (FL's own blocks
+// are its ticks): the values move per FL tick there anyway, and the 128 cuts would only add pieces (Thief: +3.5 %
+// instructions with them, +0.8 % without). LYNX_AUTOTIME_GRID=128 keeps them (measurements).
+bool RackRenderer::flTicksGrid() noexcept
+{
+    static const bool on = [] { const char* e = std::getenv ("LYNX_AUTOTIME_GRID"); return e == nullptr || std::string (e) != "128"; }();
+    return on;
+}
+
+// whether the FL tick of a position is inside RackState::flChangeTicks
+bool RackRenderer::flInRange (const RackState& state, double tick, std::int64_t gridPos, double tps) noexcept
+{
+    const auto k = flTickOfPiece (state, tick, gridPos, tps);
+    const auto& changes = state.flChangeTicks;
+    const auto it = std::lower_bound (changes.begin(), changes.end(), k,
+                                      [] (const std::pair<std::int64_t, std::int64_t>& r, std::int64_t v) { return r.second < v; });
+    return it != changes.end() && it->first <= k;
+}
+
+// How many samples from a piece's start to the first sample of the FL tick it is cut at: FL's next tick (mode 2), or
+// (mode 1) the next one where a value may change (RackState::flChangeTicks): the same boundaries, fewer of them
+int RackRenderer::samplesToFlCut (const RackState& state, double tick, std::int64_t gridPos, double tps, int mode) noexcept
+{
+    const auto k = flTickOfPiece (state, tick, gridPos, tps) + 1;
+    auto c = k;
+    if (mode != 2)
+    {
+        const auto& changes = state.flChangeTicks;
+        const auto it = std::lower_bound (changes.begin(), changes.end(), k,
+                                          [] (const std::pair<std::int64_t, std::int64_t>& r, std::int64_t v) { return r.second < v; });
+        if (it == changes.end())
+            return 1000000000;
+        c = std::max (k, it->first);
+    }
+    return samplesToFlTickAt (state, tick, gridPos, tps, c);
+}
+
 namespace
 {
 // Value of an automation slot at a song position, as FL plays it (FL renders, issue #97, REA_rodada177b.md): where clips
 // of the target play, the one that started last (same start: the lowest automation); between clips, the end of the clip
 // that ended last, whichever automation it belongs to; before the first clip, NaN: the control's own value. Depends only
 // on position, so playing from any point (or exporting) gives the same result.
-float automationValueAt (const RackState& state, int slot, double tick) noexcept
+// round 190ov: a link's value through its scale (Automation::Link::scaled)
+float linkScaled (const std::vector<float>& scale, float v) noexcept
+{
+    v = std::clamp (v, 0.0f, 1.0f);
+    if (scale.size() < 2)
+        return v;
+    const auto x = v * (float) (scale.size() - 1);
+    const auto i = std::min ((std::size_t) x, scale.size() - 2);
+    const auto f = x - (float) i;
+    return std::clamp (scale[i] + (scale[i + 1] - scale[i]) * f, 0.0f, 1.0f);
+}
+
+// round 190ov: the value of a target several clips drive (RackState::LinkSlot::members), as automationValueAt picks the
+// clip of a group, then through that clip's link (1:1 for an automation of that one target)
+float linkGroupValueAt (const RackState& state, const RackState::LinkSlot& link, double tick, double evalTick = -1.0) noexcept
 {
     const auto& song = state.song;
-    const auto& group = state.automationGroups[(std::size_t) slot];
     const Clip* playing = nullptr;
     const Clip* ended = nullptr;
-    int playingAutomation = -1, endedAutomation = -1;
-
-    const auto scan = [&] (int a) {
-        for (const auto i : state.automationClips[(std::size_t) a]) // sorted by start
+    const RackState::LinkMember* playingMember = nullptr;
+    const RackState::LinkMember* endedMember = nullptr;
+    for (const auto& member : link.members)
+        for (const auto i : state.automationClips[(std::size_t) member.automation]) // sorted by start
         {
             const auto& c = song.playlist[(std::size_t) i];
             if (tick < (double) c.start)
@@ -2899,11 +3673,60 @@ float automationValueAt (const RackState& state, int slot, double tick) noexcept
             if (tick < (double) c.end())
             {
                 if (playing == nullptr || c.start > playing->start)
-                    playing = &c, playingAutomation = a;
+                    playing = &c, playingMember = &member;
             }
             else if (ended == nullptr || c.end() > ended->end() || (c.end() == ended->end() && c.start > ended->start))
-                ended = &c, endedAutomation = a;
+                ended = &c, endedMember = &member;
         }
+    const auto through = [] (const RackState::LinkMember& m, float v) noexcept {
+        return m.link < 0 ? v : linkScaled (m.scale, m.formula.map (v));
+    };
+    if (playing != nullptr)
+    {
+        // (round 190tk: FL's timing reads the playing clip one tick on, at most at its end)
+        const auto at = evalTick >= 0.0 ? std::min (evalTick, (double) playing->end()) : tick;
+        return through (*playingMember, song.automations[(std::size_t) playingMember->automation].playAt (at - (double) playing->start + (double) playing->offset, at));
+    }
+    if (ended != nullptr)
+        return through (*endedMember, song.automations[(std::size_t) endedMember->automation].playAt ((double) (ended->length + ended->offset), (double) ended->end()));
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+// evalTick >= 0 (round 190tk, FL's automation timing): the clip that plays at `tick` is read at evalTick (FL's clip cursor
+// moves one tick before the value is read), at most at its end
+float automationValueAt (const RackState& state, int slot, double tick, double evalTick = -1.0) noexcept
+{
+    const auto& song = state.song;
+    const auto& group = state.automationGroups[(std::size_t) slot];
+    const Clip* playing = nullptr;
+    const Clip* ended = nullptr;
+    int playingAutomation = -1, endedAutomation = -1;
+
+    const auto visit = [&] (const Clip& c, int a) {
+        if (tick < (double) c.end())
+        {
+            if (playing == nullptr || c.start > playing->start)
+                playing = &c, playingAutomation = a;
+        }
+        else if (ended == nullptr || c.end() > ended->end() || (c.end() == ended->end() && c.start > ended->start))
+            ended = &c, endedAutomation = a;
+    };
+    const auto scan = [&] (int a) {
+        for (const auto i : state.automationClips[(std::size_t) a]) // sorted by start
+        {
+            const auto& c = song.playlist[(std::size_t) i];
+            if (tick < (double) c.start)
+                break;
+            visit (c, a);
+        }
+        // round 190ow (DE-123): the clips its steps / notes start play by the same rule (the one started last wins)
+        if ((std::size_t) a < state.triggerClips.size())
+            for (const auto& c : state.triggerClips[(std::size_t) a]) // sorted by start
+            {
+                if (tick < (double) c.start)
+                    break;
+                visit (c, a);
+            }
     };
 
     if (group.empty())
@@ -2913,7 +3736,10 @@ float automationValueAt (const RackState& state, int slot, double tick) noexcept
             scan (a);
 
     if (playing != nullptr)
-        return song.automations[(std::size_t) playingAutomation].playAt (tick - (double) playing->start + (double) playing->offset, tick); // (+ its LFO: round 177b)
+    {
+        const auto at = evalTick >= 0.0 ? std::min (evalTick, (double) playing->end()) : tick;
+        return song.automations[(std::size_t) playingAutomation].playAt (at - (double) playing->start + (double) playing->offset, at); // (+ its LFO: round 177b)
+    }
     if (ended != nullptr)
         return song.automations[(std::size_t) endedAutomation].playAt ((double) (ended->length + ended->offset), (double) ended->end());
     return std::numeric_limits<float>::quiet_NaN();
@@ -2985,14 +3811,25 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
             continue; // (render-ahead: that unit's renderer works it out; what it drives is that renderer's too)
         // (round 190lv: a batched block's piece >= 1 holds a placeholder here, the source writes the value into the piece's
         // slot right after it rendered the piece before: runGraphRound / processBatched)
+        // (round 190qz: a source that has sent nothing yet leaves the target its own value — NaN — as FL's controllers do)
         if (src.channel >= 0)
         {
             if (src.channel < (int) state.instruments.size() && state.instruments[(std::size_t) src.channel] != nullptr)
-                automationValues[(std::size_t) a] = deferLive ? 0.0f : automation.mapLive (state.instruments[(std::size_t) src.channel]->controlOutput (src.output));
+            {
+                const auto& source = *state.instruments[(std::size_t) src.channel];
+                automationValues[(std::size_t) a] = deferLive ? 0.0f
+                                                    : source.controlSent (src.output) ? automation.mapLive (source.controlOutput (src.output))
+                                                                                      : std::numeric_limits<float>::quiet_NaN();
+            }
         }
         else if (src.track < (int) state.effects.size() && src.slot >= 0 && src.slot < (int) state.effects[(std::size_t) src.track].size()
             && state.effects[(std::size_t) src.track][(std::size_t) src.slot] != nullptr)
-            automationValues[(std::size_t) a] = deferLive ? 0.0f : automation.mapLive (state.effects[(std::size_t) src.track][(std::size_t) src.slot]->controlOutput (src.output));
+        {
+            const auto& source = *state.effects[(std::size_t) src.track][(std::size_t) src.slot];
+            automationValues[(std::size_t) a] = deferLive ? 0.0f
+                                                : source.controlSent (src.output) ? automation.mapLive (source.controlOutput (src.output))
+                                                                                  : std::numeric_limits<float>::quiet_NaN();
+        }
     }
     if (deferLive)
         pieces[(std::size_t) pieceSlot()].liveDeferred = true;
@@ -3013,7 +3850,7 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
 
                 for (const auto& lane : state.eventLanes)
                     if (lane.pattern == current)
-                        automationValues[(std::size_t) lane.slot] = pattern.events[(std::size_t) lane.lane].valueAt (t);
+                        automationValues[(std::size_t) (lane.shared >= 0 ? lane.shared : lane.slot)] = pattern.events[(std::size_t) lane.lane].valueAt (t);
             }
         }
         else
@@ -3023,10 +3860,11 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
 
             // inside a clip of the pattern: its events; after one: the value it ended with; before the first:
             // no value (the target's own). Depends only on the position, like automation clips.
-            for (const auto& lane : state.eventLanes)
-            {
+            // (the lane's value and the start of its pattern's clip that gave it; −∞ before the first)
+            const auto laneValue = [&] (const RackState::EventLane& lane, double& from) noexcept {
                 const auto& events = song.patterns[(std::size_t) lane.pattern].events[(std::size_t) lane.lane];
                 auto value = std::numeric_limits<float>::quiet_NaN();
+                from = -std::numeric_limits<double>::infinity();
 
                 for (auto i : state.patternClips[(std::size_t) lane.pattern]) // sorted by start
                 {
@@ -3038,9 +3876,29 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
                     // a stretched clip loops its pattern (LYNX extra stretchedClipsLoop, issue #25), its events too
                     const auto period = (std::size_t) lane.pattern < state.schedule.patternLength.size() ? state.schedule.patternLength[(std::size_t) lane.pattern] : 0;
                     value = events.valueAt (patternTickInClip (c, tick < (double) c.end() ? tick : (double) c.end() - 1.0, period));
+                    from = (double) c.start;
                 }
-
-                automationValues[(std::size_t) lane.slot] = value;
+                return value;
+            };
+            for (const auto& lane : state.eventLanes)
+                if (lane.shared < 0)
+                {
+                    double from = 0.0;
+                    automationValues[(std::size_t) lane.slot] = laneValue (lane, from);
+                }
+            // round 190om: a target several patterns' lanes drive takes the value of the pattern whose clip started last
+            for (const auto& group : state.sharedLanes)
+            {
+                auto best = -std::numeric_limits<double>::infinity();
+                auto value = std::numeric_limits<float>::quiet_NaN();
+                for (const auto k : group) // (the bound lane first: it wins a tie, as it did alone)
+                {
+                    double from = 0.0;
+                    const auto v = laneValue (state.eventLanes[(std::size_t) k], from);
+                    if (from > best)
+                        best = from, value = v;
+                }
+                automationValues[(std::size_t) state.eventLanes[(std::size_t) group.front()].shared] = value;
             }
 
             // round 190mx (GitHub #198, Live's clip envelopes): a pattern clip the clip grid plays drives its pattern's
@@ -3065,7 +3923,7 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
                     const auto local = (double) c.offset + at;
                     for (const auto& lane : state.eventLanes)
                         if (lane.pattern == c.pattern)
-                            automationValues[(std::size_t) lane.slot] = song.patterns[(std::size_t) c.pattern].events[(std::size_t) lane.lane].valueAt (local);
+                            automationValues[(std::size_t) (lane.shared >= 0 ? lane.shared : lane.slot)] = song.patterns[(std::size_t) c.pattern].events[(std::size_t) lane.lane].valueAt (local);
                 }
             }
         }
@@ -3074,8 +3932,16 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
     // in pattern mode the Playlist does not play: values stay as they were
     if (song.mode != PlayMode::song)
     {
+        // round 190ow (DE-123): except the automation clips the current pattern's steps / notes start (FL plays them in
+        // Pattern mode as in Song mode)
+        const auto triggered = state.patternTriggers && updatePatternTriggers (state, startTick);
         compensateTick = -1.0;
         clearOverriddenValues();
+        if (triggered)
+        {
+            applyOrDeferParams (state, 0, true);
+            return;
+        }
         // only the plugin parameters driven by pattern events and by live controllers (links: FL's work in any mode,
         // round 165)
         if (! state.eventLanes.empty() || ! state.liveAutomations.empty())
@@ -3085,20 +3951,35 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
 
     const auto length = (double) std::max<std::int64_t> (1, state.schedule.songLength);
     const auto tick = linearSongTick (liveInput, startTick, length);
+    // round 190tk (FL's automation timing, prototype): the FL tick this piece is in; the clip that plays at its start is
+    // read at its end, and the value holds for the whole tick (process() cuts the pieces at FL's ticks)
+    auto selectTick = tick, evalTick = -1.0;
+    if (const auto flT = state.flTick; flT > 0.0)
+    {
+        const auto k = (double) flTickOfPiece (state, tick, timedGridPos, ticksPerSample (bpm, sampleRate));
+        selectTick = k * flT;
+        evalTick = (k + 1.0) * flT;
+    }
 
     for (std::size_t a = 0; a < state.automationClips.size(); ++a)
         if (state.automationFollowers[a] == 0)
         {
-            if (! state.automationClips[a].empty())
-                automationValues[a] = automationValueAt (state, (int) a, tick);
-            else if (a < song.automations.size() && ! song.automations[a].isLive())
-                automationValues[a] = std::numeric_limits<float>::quiet_NaN();
+            if (state.positional ((int) a)) // (round 190ow: triggered clips too)
+                automationValues[a] = automationValueAt (state, (int) a, selectTick, evalTick);
+            else if (! state.driven ((int) a) && a < song.automations.size() && ! song.automations[a].isLive())
+                automationValues[a] = std::numeric_limits<float>::quiet_NaN(); // (SPT fork: its last clip was taken away while it played)
         }
-    // round 190gw: an automation's target links take its value through their formulas (NaN: the targets' own values)
+    // round 190gw: an automation's target links take its value through their formulas (NaN: the targets' own values);
+    // round 190ov: then their scales, and a target several clips drive takes the one that plays
     for (const auto& link : state.linkSlots)
     {
+        if (! link.members.empty())
+        {
+            automationValues[(std::size_t) link.slot] = linkGroupValueAt (state, link, selectTick, evalTick);
+            continue;
+        }
         const auto v = automationValues[(std::size_t) link.automation];
-        automationValues[(std::size_t) link.slot] = std::isnan (v) ? v : link.formula.map (v);
+        automationValues[(std::size_t) link.slot] = std::isnan (v) ? v : linkScaled (link.scale, link.formula.map (v));
     }
 
     // automation lanes (round 177b): the lane's curve in song time, except where a clip of the same target plays
@@ -3141,6 +4022,61 @@ void RackRenderer::updateAutomation (const RackState& state, double startTick) n
 
 // Round 190kz: in a batched block's serial part (processBatched) the bindings are applied later, by each unit for its
 // piece; elsewhere now, as before
+// Round 190ow (DE-123): Pattern mode plays the current pattern in a loop, and its steps / notes on the automation clip rows
+// start their clips as in Song mode: at position t of the pass, the note started last at or before t (else the last one
+// of the pass before, from the second pass on) plays its clip from its start; before the first one the target keeps its
+// own value. False when the current pattern has none (the values stay as they were).
+bool RackRenderer::updatePatternTriggers (const RackState& state, double startTick) noexcept
+{
+    const auto& song = state.song;
+    const auto current = song.currentPattern;
+    if (current < 0 || current >= (int) song.patterns.size() || song.patterns[(std::size_t) current].autoNotes.empty())
+        return false;
+    const auto& pattern = song.patterns[(std::size_t) current];
+    const auto length = (double) std::max<std::int64_t> (1, pattern.effectiveLength (song.meter()));
+    const auto position = std::max (0.0, startTick);
+    const auto t = std::fmod (position, length);
+    const auto count = std::min<int> ((int) song.automations.size(), RackState::maxAutomations);
+    bool any = false;
+    for (int a = 0; a < count; ++a)
+    {
+        const auto slot = (std::size_t) a < state.triggerSlot.size() ? state.triggerSlot[(std::size_t) a] : -1;
+        const auto& automation = song.automations[(std::size_t) a];
+        if (slot < 0 || automation.muted)
+            continue;
+        const Note* last = nullptr;     // started last at or before t
+        const Note* previous = nullptr; // the pass's last one (for the start of the next pass)
+        for (const auto& n : pattern.autoNotes)
+        {
+            if (n.channel != a || n.muted)
+                continue;
+            if ((double) n.start <= t)
+                last = &n;
+            previous = &n;
+        }
+        if (last == nullptr && previous == nullptr)
+            continue;
+        any = true;
+        double since = 0.0;
+        const Note* playing = last;
+        if (playing != nullptr)
+            since = t - (double) playing->start;
+        else if (position >= length) // (the first pass has nothing before its first note)
+        {
+            playing = previous;
+            since = t + length - (double) playing->start;
+        }
+        if (playing == nullptr)
+        {
+            automationValues[(std::size_t) slot] = std::numeric_limits<float>::quiet_NaN();
+            continue;
+        }
+        const auto held = (double) std::max<std::int64_t> (1, triggerLength (automation, *playing));
+        automationValues[(std::size_t) slot] = automation.playAt (std::min (since, held), position);
+    }
+    return any;
+}
+
 void RackRenderer::applyOrDeferParams (const RackState& state, int firstSlot, bool andLive) noexcept
 {
     if (! deferParams)
@@ -3158,15 +4094,123 @@ void RackRenderer::updateModulators (const RackState& state, double tick, int nu
 {
     const auto& song = state.song;
     const auto beats = std::max (0.0, tick) / (double) ppq;
+    const auto seconds = sampleRate > 0.0 ? numSamples / sampleRate : 0.0;
+
+    // round 190ox: the stateful sources move once per chunk (control rate), each modulator once however many targets
+    // it drives; a source with jumps (steps, random, macro, the last note) is smoothed over ~5 ms so nothing clicks
+    if (state.modStateful)
+    {
+        int last = -1;
+        for (const auto& r : state.modRoutes)
+        {
+            if (r.modulator == last || r.modulator < 0 || r.modulator >= (int) song.modulators.size() || r.modulator >= maxStatefulModulators)
+                continue;
+            last = r.modulator;
+            const auto& m = song.modulators[(std::size_t) r.modulator];
+            const auto& feed = state.modFeeds[(std::size_t) r.modulator];
+            auto& st = modStates[(std::size_t) r.modulator];
+            switch (m.kind)
+            {
+                case ModKind::follower:
+                    modenv::follow (m, st, feed.track >= 0 ? followPeak[(std::size_t) feed.track] : 0.0f, seconds);
+                    break;
+                case ModKind::envelope:
+                {
+                    const auto c = feed.channel;
+                    const auto struck = c >= 0 && c < maxChannels ? notesStruck[(std::size_t) c] : st.notesSeen;
+                    auto gate = false;
+                    if (c >= 0 && c < maxChannels)
+                        for (const auto word : heldNotes[(std::size_t) c])
+                            gate = gate || word != 0;
+                    const auto trigger = st.primed && struck != st.notesSeen;
+                    st.notesSeen = struck;
+                    st.primed = true;
+                    modenv::envelope (m, st, gate || trigger, trigger, seconds);
+                    break;
+                }
+                case ModKind::keytrack:
+                case ModKind::velocity:
+                    if (feed.channel >= 0 && feed.channel < maxChannels && notesStruck[(std::size_t) feed.channel] != 0)
+                    {
+                        st.lastKey = (float) lastNoteKey[(std::size_t) feed.channel];
+                        st.lastVelocity = lastNoteVelocity[(std::size_t) feed.channel];
+                    }
+                    break;
+                case ModKind::lfo:
+                case ModKind::steps:
+                case ModKind::random:
+                case ModKind::macro: break;
+            }
+        }
+    }
+
+    int lastMod = -1;
+    float value = 0.0f;
     for (const auto& r : state.modRoutes)
     {
         if (r.modulator < 0 || r.modulator >= (int) song.modulators.size())
             continue;
         const auto& m = song.modulators[(std::size_t) r.modulator];
-        const auto cycles = m.sync ? beats / std::max (1.0e-3, m.beats) : modSeconds * std::max (0.0, m.hz);
+        if (r.modulator != lastMod) // (a modulator's routes are next to each other: its output once)
+        {
+            lastMod = r.modulator;
+            const auto cycles = m.sync ? beats / std::max (1.0e-3, m.beats) : modSeconds * std::max (0.0, m.hz);
+            if (m.kind == ModKind::lfo)
+                value = m.output (cycles); // (stage 1's modulators exactly as before)
+            else
+            {
+                auto* st = r.modulator < maxStatefulModulators ? &modStates[(std::size_t) r.modulator] : nullptr;
+                auto y = 0.0f;
+                auto smoothed = false;
+                switch (m.kind)
+                {
+                    case ModKind::steps:
+                    case ModKind::random: y = m.stepOutput (cycles); smoothed = m.kind == ModKind::random ? m.smooth <= 0.0f : m.glide <= 0.0f; break;
+                    case ModKind::macro:
+                    {
+                        const auto slot = (std::size_t) r.modulator < state.modFeeds.size() ? state.modFeeds[(std::size_t) r.modulator].macroSlot : -1;
+                        const auto automated = slot >= 0 ? automationValues[(std::size_t) slot] : std::numeric_limits<float>::quiet_NaN();
+                        const auto v = std::isnan (automated) ? m.macro : automated;
+                        y = m.unipolar ? v : v * 2.0f - 1.0f;
+                        smoothed = true;
+                        break;
+                    }
+                    case ModKind::follower:
+                    case ModKind::envelope:
+                    {
+                        const auto level = st != nullptr ? st->level : 0.0f; // 0..1
+                        y = m.unipolar ? level : level * 2.0f - 1.0f;
+                        break;
+                    }
+                    case ModKind::keytrack:
+                        y = st != nullptr ? std::clamp ((st->lastKey - 60.0f) / 60.0f, -1.0f, 1.0f) : 0.0f; // (C5 = 0, ±5 octaves)
+                        if (m.unipolar)
+                            y = (y + 1.0f) * 0.5f;
+                        smoothed = true;
+                        break;
+                    case ModKind::velocity:
+                    {
+                        const auto v = st != nullptr ? std::clamp (st->lastVelocity, 0.0f, 1.0f) : 0.0f;
+                        y = m.unipolar ? v : v * 2.0f - 1.0f;
+                        smoothed = true;
+                        break;
+                    }
+                    case ModKind::lfo: break;
+                }
+                if (smoothed && st != nullptr)
+                {
+                    constexpr double tauMs = 5.0;
+                    const auto a = (float) (1.0 - std::exp (-seconds * 1000.0 / tauMs));
+                    st->smoothed = std::isnan (st->smoothed) || ! st->primedSmooth ? y : st->smoothed + (y - st->smoothed) * a;
+                    st->primedSmooth = true;
+                    y = st->smoothed;
+                }
+                value = y;
+            }
+        }
         const auto source = r.source >= 0 ? automationValues[(std::size_t) r.source] : std::numeric_limits<float>::quiet_NaN();
         const auto base = std::isnan (source) ? r.base : source;
-        automationValues[(std::size_t) r.slot] = std::clamp (base + r.depth * m.output (cycles), 0.0f, 1.0f);
+        automationValues[(std::size_t) r.slot] = std::clamp (base + r.depth * value, 0.0f, 1.0f);
     }
     if (sampleRate > 0.0)
         modSeconds += numSamples / sampleRate;
@@ -3176,7 +4220,7 @@ float RackRenderer::compensatedAutomation (const RackState& state, int automatio
 {
     if (compensateTicksPerSample <= 0.0 || compensateTick < 0.0 || automation < 0 || std::isnan (current)
         || (std::size_t) track >= state.pdc.slotInput.size() || (std::size_t) slot >= state.pdc.slotInput[(std::size_t) track].size()
-        || (std::size_t) automation >= state.automationClips.size() || state.automationClips[(std::size_t) automation].empty()
+        || ! state.positional (automation)
         || automation >= RackState::maxAutomations || std::isnan (automationValues[(std::size_t) automation]))
         return current;
     const auto lag = state.pdc.slotInput[(std::size_t) track][(std::size_t) slot];
@@ -3190,8 +4234,7 @@ float RackRenderer::automatedLevel (const RackState& state, int automation, floa
 {
     const auto current = automated (automation, base);
     if (! state.song.compensateMixerLevels || compensateTicksPerSample <= 0.0 || compensateTick < 0.0 || automation < 0
-        || automation >= RackState::maxAutomations || (std::size_t) automation >= state.automationClips.size()
-        || state.automationClips[(std::size_t) automation].empty() || std::isnan (automationValues[(std::size_t) automation])
+        || automation >= RackState::maxAutomations || ! state.positional (automation) || std::isnan (automationValues[(std::size_t) automation])
         || (std::size_t) track >= state.pdc.levelLag.size())
         return current;
     const auto lag = state.pdc.levelLag[(std::size_t) track];
@@ -3275,8 +4318,7 @@ void RackRenderer::queueTimedPluginParams (const RackState& state, double startT
         if (a < 0 || a >= RackState::maxAutomations || midictl::isMidiParam (b.param) || std::isnan (automationValues[(std::size_t) a]))
             continue;
         // the sources whose value follows the song position: an automation clip, or a lane without clips over it
-        const auto clip = (std::size_t) a < state.automationClips.size() && ! state.automationClips[(std::size_t) a].empty()
-                          && state.automationFollowers[(std::size_t) a] == 0;
+        const auto clip = state.positional (a) && state.automationFollowers[(std::size_t) a] == 0;
         const RackState::LanePlay* lane = nullptr;
         if (! clip)
             for (const auto& l : state.laneAutomations)
@@ -3284,6 +4326,8 @@ void RackRenderer::queueTimedPluginParams (const RackState& state, double startT
                     lane = &l;
         if (! clip && lane == nullptr)
             continue;
+        if (clip && state.flTick > 0.0) // (round 190tk: FL's timing holds a clip's value for a whole FL tick, and a piece
+            continue;                   // ends where it changes: the piece's value is the plugin's)
 
         Instrument* instrument = nullptr;
         Effect* effect = nullptr;
@@ -3396,7 +4440,7 @@ void RackRenderer::deliverToEffects (const RackState& state, const NoteEvent& e)
             // at the note's sample in the chunk the slot renders next (round 164f; it was the chunk's start); a slot
             // that is off renders nothing and gets nothing
             const auto& slot = state.song.mixer[(std::size_t) route.track].effects[(std::size_t) route.slot];
-            if (! state.song.slotActive (slot))
+            if (! state.song.slotActive (state.song.mixer[(std::size_t) route.track], slot))
                 continue;
             if (e.type == NoteEvent::Type::on)
             {
@@ -3411,7 +4455,7 @@ void RackRenderer::deliverToEffects (const RackState& state, const NoteEvent& e)
         else if (e.type != NoteEvent::Type::voiceProp && ! route.portOnly) // round 190ee: Gross Beat, Pitcher
         {
             const auto& slot = state.song.mixer[(std::size_t) route.track].effects[(std::size_t) route.slot];
-            if (! state.song.slotActive (slot))
+            if (! state.song.slotActive (state.song.mixer[(std::size_t) route.track], slot))
                 continue;
             const auto midiChannel = e.port >= 0 ? (int) (e.colour & 15) : route.midiChannel;
             const auto velocity = e.type == NoteEvent::Type::on ? std::clamp ((int) std::lround (e.velocity * 127.0f), 1, 127) : 0;
@@ -3483,10 +4527,86 @@ bool RackRenderer::stepsSlides (InstrumentKind k) noexcept
     }
 }
 
+// Issue #236 (round 190od, Song::slideNoteProps): FL's slide note moves every sounding note of its channel toward its own
+// velocity, pan and Mod X / Y (FL manual: "During slides all note properties move toward those set in the slide note";
+// FL 2026's renders, docs/analise/REA_rodada190od.md): from where each note is now to the slide note's values in n + 1
+// equal steps, one per FL tick, the first a sample after the slide's start and the last at its end — the law round
+// 190hg measured for the pitch. The voices take the steps as voice properties (Instrument::voiceProperty); an engine
+// without them keeps its level, as before.
+void RackRenderer::startPropSlide (int channel, const NoteEvent& slide, int flTicks, bool flLaw, const NoteMask* only) noexcept
+{
+    auto* block = channel >= 0 ? propsOf ((std::size_t) channel) : nullptr;
+    if (block == nullptr)
+        return;
+    auto& p = block->slide;
+    p.count = 0;
+    p.steps = std::max (0, flTicks);
+    p.flLaw = flLaw;
+    p.to = { std::clamp (slide.velocity, 0.0f, 1.0f), std::clamp (slide.pan, -1.0f, 1.0f), std::clamp (slide.modX, 0.0f, 1.0f),
+             std::clamp (slide.modY, 0.0f, 1.0f) };
+    const auto& held = only != nullptr ? *only : heldNotes[(std::size_t) channel];
+    const auto* props = block->notes.data();
+    bool moves = false;
+    for (int key = 0; key < 128 && p.count < PropSlide::maxKeys; ++key)
+        if ((held[(std::size_t) (key >> 6)] >> (key & 63)) & 1u)
+        {
+            const auto& now = props[key];
+            p.keys[(std::size_t) p.count] = (std::uint8_t) key;
+            p.from[(std::size_t) p.count] = now;
+            ++p.count;
+            moves = moves || now.velocity != p.to.velocity || now.pan != p.to.pan || now.modX != p.to.modX || now.modY != p.to.modY;
+        }
+    if (! moves) // (nothing differs: the slide moves the pitch only, as before)
+        p.count = 0;
+}
+
+void RackRenderer::stepPropSlide (Instrument& instrument, int channel, int step) noexcept
+{
+    auto* block = channel >= 0 ? propsOf ((std::size_t) channel) : nullptr;
+    if (block == nullptr)
+        return;
+    auto& p = block->slide;
+    if (p.count <= 0 || step < 0)
+        return;
+    const auto last = step >= p.steps;
+    const auto f = last ? 1.0f : (float) (step + 1) / (float) (p.steps + 1);
+    auto* props = block->notes.data();
+    for (int k = 0; k < p.count; ++k)
+    {
+        const auto key = (int) p.keys[(std::size_t) k];
+        const auto& a = p.from[(std::size_t) k];
+        const auto& b = p.to;
+        const auto at = [f] (float x, float y) { return x + (y - x) * f; };
+        NoteProps now { at (a.velocity, b.velocity), at (a.pan, b.pan), at (a.modX, b.modX), at (a.modY, b.modY) };
+        if (p.flLaw && a.velocity != b.velocity)
+        {
+            // FL's host moves Final.Vol in a straight line (FL 2026's renders: half way through a fade the level is
+            // the mean of the two levels), i.e. linear in FL's volume law (11^(1.28·v) − 1) / 10, not in velocity
+            const auto vol = [] (float v) { return (std::pow (11.0f, 1.28f * std::clamp (v, 0.0f, 1.0f)) - 1.0f) * 0.1f; };
+            const auto g = at (vol (a.velocity), vol (b.velocity));
+            now.velocity = last ? b.velocity : std::clamp (std::log (10.0f * g + 1.0f) / (1.28f * std::log (11.0f)), 0.0f, 1.0f);
+        }
+        auto& was = props[key];
+        now.cents = was.cents, now.colour = was.colour;
+        if (now.velocity != was.velocity)
+            instrument.voiceProperty (key, (int) vfx::Prop::velocity, now.velocity);
+        if (now.pan != was.pan)
+            instrument.voiceProperty (key, (int) vfx::Prop::pan, now.pan);
+        if (now.modX != was.modX)
+            instrument.voiceProperty (key, (int) vfx::Prop::modX, now.modX);
+        if (now.modY != was.modY)
+            instrument.voiceProperty (key, (int) vfx::Prop::modY, now.modY);
+        was = now;
+    }
+    if (last)
+        p.count = 0;
+}
+
 void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
 {
     if (foreignChannel (i)) // (render-ahead: the other renderer renders it; the boundary brings it here)
     {
+        releasingVoices[(std::size_t) i] = 0; // (round 190oa: its tail isn't heard here)
         importChannel (i, n);
         return;
     }
@@ -3535,12 +4655,16 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
     // issue #14: the channel's pitch as it is now (a hosted plugin bends to it; native engines took it at note on)
     // (round 167a: the native generators move their sounding notes with it, as FL's do)
     // (round 173d: + the controller's pitch wheel, which FL's generators follow through the channel's pitch)
-    instrument.setChannelPitchNow (c.sampler.pitch * 100.0f, c.misc.fineTune + (c.misc.mainPitch ? state.song.masterPitch : 0.0f) + instrument.wheelCents());
+    instrument.setChannelPitchNow (channelKnobCents (state, i), c.misc.fineTune + (c.misc.mainPitch ? state.song.masterPitch : 0.0f) + instrument.wheelCents());
     if (c.instrument == InstrumentKind::patcher) // its Hardware Insert nodes: this chunk's device buses (round 165c)
+    {
         instrument.setHardwareIo (liveInput, hwOut != nullptr && hwOut->active.load (std::memory_order_relaxed) ? hwOut : nullptr, liveInputOffset);
+        instrument.setStoppedSleep (sleepNow()); // (round 190ts: before idle() is asked below)
+    }
 
     // idle channel, no notes in this chunk and no PDC: nothing to do (neither clear nor sum into the mixer)
-    const auto hasDelay = (std::size_t) i < state.channelDelays.size() && state.channelDelays[(std::size_t) i] != nullptr;
+    const auto hasDelay = (std::size_t) i < state.channelDelays.size() && state.channelDelays[(std::size_t) i] != nullptr
+                          && ! state.channelDelays[(std::size_t) i]->passesThrough(); // (round 190qh: a line moved to no delay)
     const auto hasArp = ((std::size_t) i < state.arpeggiators.size() && state.arpeggiators[(std::size_t) i] != nullptr)
                         || ((std::size_t) i < state.echoes.size() && state.echoes[(std::size_t) i] != nullptr);
     const auto* sources = state.hasMidiRoutes && (std::size_t) i < state.midiSources.size() && ! state.midiSources[(std::size_t) i].empty()
@@ -3552,6 +4676,7 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
         && std::none_of (events.begin(), events.end(), [&] (const NoteEvent& e) { return e.channel == i || routed (e.channel); }))
     {
         channelSilent[(std::size_t) i] = 1;
+        releasingVoices[(std::size_t) i] = 0; // (round 190oa: no tail left)
         return;
     }
     channelSilent[(std::size_t) i] = 0;
@@ -3563,20 +4688,32 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
     // the render calls up to `end`, split on the ticks of a stepped slide note (round 190jv): an engine moves a voice's
     // pitch between two calls, so each step lands on its tick, and the first one a sample after the slide's start
     auto& ticks = slideTicks[(std::size_t) i];
+    auto* noteBlock = propsOf ((std::size_t) i); // (round 190ql: null = none, as past the old tables' end)
+    auto* props = noteBlock != nullptr ? &noteBlock->slide : nullptr;
     const auto renderUntil = [&] (int end) noexcept {
-        while (ticks.k <= ticks.n && ticks.n > 0)
+        while (true)
         {
-            const auto at = ticks.k == 0 ? (ticks.start - chunkStartTick) / chunkTps + 1.0
-                                         : (ticks.start + ticks.k * flTickTicks - chunkStartTick) / chunkTps;
+            // the next tick of the pitch slide and of the note properties' slide (issue #236; round 190pi: each on its
+            // own schedule — the same ticks when one slide note moves both)
+            const auto tickAt = [&] (double start, int k) {
+                return k == 0 ? (start - chunkStartTick) / chunkTps + 1.0 : (start + k * flTickTicks - chunkStartTick) / chunkTps;
+            };
+            const auto pitchAt = ticks.k <= ticks.n && ticks.n > 0 ? tickAt (ticks.start, ticks.k) : HUGE_VAL;
+            const auto propAt = props != nullptr && props->count > 0 && props->k <= props->steps && props->steps > 0
+                                    ? tickAt (props->start, props->k) : HUGE_VAL;
+            const auto at = std::min (pitchAt, propAt);
             if (! std::isfinite (at) || at >= (double) end)
                 break;
-            ++ticks.k;
             const auto split = (int) std::lround (at);
             if (split > position && split < end)
             {
                 instrument.render (l + position, r + position, split - position, gl, gr);
                 position = split;
             }
+            if (pitchAt == at)
+                ++ticks.k;
+            if (propAt == at)
+                stepPropSlide (instrument, i, props->k++);
         }
         if (end > position)
         {
@@ -3599,6 +4736,7 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
                 arp.input[(std::size_t) inCount++] = e;
 
         int outCount = 0;
+        arp.flSlideLaw = state.song.slideNoteProps; // (round 190pi)
         arp.process (i, arp.input.data(), inCount, chunkStartTick, chunkTps, n, c.arp, arp.output.data(), outCount);
         for (int k = 0; k < outCount; ++k) // (the arpeggio's notes are its own: no scheduled note's identity, round 190ej)
             arp.output[(std::size_t) k].noteId = 0;
@@ -3718,6 +4856,8 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
             {
                 held[(std::size_t) (e.key >> 6)] |= bit;
                 struckNotes[(std::size_t) i][(std::size_t) (e.key >> 6)] |= bit;
+                if (state.modStateful) // (round 190ox: an envelope / keytrack / velocity modulator's notes)
+                    noteStruck (i, e.key, e.velocity);
             }
             // FL's key region (round 164): the channel plays only the notes inside it (audio clips: the key is the clip)
             const auto inRegion = c.instrument == InstrumentKind::audioClip || c.inKeyRegion (list[index].key);
@@ -3775,6 +4915,12 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
                     velocity *= gain;
                 instrument.setNextNoteFinePitch (e.cents); // (issue #63: a hosted plugin's key and VST3 tuning)
                 instrument.setNextNoteId (e.noteId);     // (round 190ej: the voice is this note's)
+                if (e.key >= 0 && e.key < 128 && noteBlock != nullptr) // (issue #236: what a slide moves from)
+                {
+                    const auto [modX, modY] = modTracking ? channelmisc::trackedModulation (c.misc, e.key, e.velocity, e.modX, e.modY)
+                                                          : std::pair<float, float> { e.modX, e.modY };
+                    noteBlock->notes[(std::size_t) e.key] = { velocity, pan, modX, modY, noteCents, e.colour };
+                }
                 instrument.noteOnAt (e.key, velocity, e.startSeconds);
                 instrument.setNextNoteId (0);
                 HostSlide::pendingGlide() = {};
@@ -3784,17 +4930,69 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
         {
             // FL's native generators: the slide moves in steps on FL's ticks (round 190jv, core/HostSlide.h Steps)
             const auto flTicks = stepsSlides (c.instrument) ? (int) std::lround ((double) e.slideSamples * chunkTps / flTickTicks) : 0;
+            const auto ticksBefore = ticks; // (round 190pi: a slide that moves nothing leaves them)
             if (flTicks > 0)
             {
                 HostSlide::pendingSteps() = { flTicks, (float) (flTickTicks / chunkTps / std::max (1.0, (double) e.slideSamples)) };
                 ticks = { chunkStartTick + (double) e.sampleOffset * chunkTps, 0, flTicks };
             }
-            instrument.slideTo (e.key, e.cents + c.misc.fineTune + (c.misc.mainPitch ? state.song.masterPitch : 0.0f), e.slideSamples);
+            const auto slideCents = e.cents + c.misc.fineTune + (c.misc.mainPitch ? state.song.masterPitch : 0.0f);
+            // FL's slide note (round 190pi, REA_rodada190pi §2): it moves the held notes of its own colour only, each by the
+            // interval from the highest of them to its key (HostSlide::pendingShift) — not every voice to its key; with
+            // none of its colour held it moves nothing. One held key of its colour and nothing else: the plain slide
+            NoteMask group {};
+            bool plain = true, none = false;
+            if (state.song.slideNoteProps && ! e.arpGlide && ! channelMono (c) && noteBlock != nullptr)
+            {
+                const auto& keys = heldNotes[(std::size_t) i];
+                const auto* props = noteBlock->notes.data();
+                int top = -1, inGroup = 0, all = 0;
+                for (int k = 0; k < 128; ++k)
+                    if ((keys[(std::size_t) (k >> 6)] >> (k & 63)) & 1u)
+                    {
+                        ++all;
+                        if (props[k].colour == e.colour)
+                            group[(std::size_t) (k >> 6)] |= std::uint64_t { 1 } << (k & 63), ++inGroup, top = k;
+                    }
+                none = all > 0 && inGroup == 0;
+                plain = all == 0 || (inGroup == 1 && all == 1);
+                if (! plain && ! none)
+                {
+                    auto& shift = HostSlide::pendingShift();
+                    shift = { true, 100.0f * (float) (e.key - top) + slideCents - props[top].cents, e.key, group };
+                }
+            }
+            if (! none)
+                instrument.slideTo (e.key, slideCents, e.slideSamples);
+            HostSlide::pendingShift() = {};
             HostSlide::pendingSteps() = {};
+            if (none)
+            {
+                ticks = ticksBefore; // (FL 2026 [EXEC]: a slide note of a colour no held note has moves nothing)
+                continue;
+            }
+            // issue #236 (round 190od): FL's slide note moves the sounding notes' velocity, pan and Mod X / Y to its own
+            // as well, in the same n + 1 steps on FL's ticks (every engine: the property steps are the host's)
+            // (an arpeggiator's own Slide step glides the pitch only, round 190pi)
+            if (state.song.slideNoteProps && ! c.muted && ! e.arpGlide)
+            {
+                const auto n = std::max (0, (int) std::lround ((double) e.slideSamples * chunkTps / flTickTicks));
+                startPropSlide (i, e, n, stepsSlides (c.instrument), plain ? nullptr : &group);
+                if (noteBlock != nullptr && noteBlock->slide.count > 0)
+                {
+                    auto& p = noteBlock->slide;
+                    p.start = chunkStartTick + (double) e.sampleOffset * chunkTps; // (its own ticks, round 190pi)
+                    p.k = 0;
+                    if (n == 0) // (shorter than a tick: at once)
+                        stepPropSlide (instrument, i, 0);
+                }
+            }
         }
         else if (e.type == NoteEvent::Type::choke)
         {
             instrument.cut(); // short fade, like FL's "cut"
+            if (noteBlock != nullptr)
+                noteBlock->slide.count = 0; // (issue #236)
             held = {};
             voiceOrders[(std::size_t) i].clear();
             polyLayers[(std::size_t) i].clear();
@@ -3824,6 +5022,31 @@ void RackRenderer::renderChannel (const RackState& state, int i, int n) noexcept
     if (sourceSet)
         instrument.setNoteSource (0);
     renderUntil (n);
+
+    // round 190sm: an instrument that output NaN / inf (an unstable engine state: FL Slayer's bank on arm64 before its
+    // rounding fix, a broken sample) is muted for this block and its voices cut, as the effect slots' guard does, so the
+    // values never reach the mixer track, its effects or the master (a track without effects had no guard at all)
+    if (! finiteBlock (l, r, n))
+    {
+        std::memset (l, 0, sizeof (float) * (std::size_t) n);
+        std::memset (r, 0, sizeof (float) * (std::size_t) n);
+        instrument.cut();
+        nonFiniteInstrumentBlocksCount.fetch_add (1, std::memory_order_relaxed);
+    }
+
+    // round 190oa (DF-29): released voices count until the channel's tail has died away (−100 dB); looked at only
+    // while there are some
+    if (auto& releasing = releasingVoices[(std::size_t) i]; releasing != 0)
+    {
+        const auto quiet = [n] (const float* x) {
+            float peak = 0.0f;
+            for (int k = 0; k < n; ++k)
+                peak = std::max (peak, std::abs (x[k]));
+            return peak < 1.0e-5f;
+        };
+        if (instrument.idle() || (quiet (l) && quiet (r)))
+            releasing = 0;
+    }
 
     // PDC: this channel arrives before the track's others; delay until aligned
     if ((std::size_t) i < state.channelDelays.size() && state.channelDelays[(std::size_t) i] != nullptr)
@@ -3882,7 +5105,9 @@ static bool hasLiveMeters (EffectKind kind) noexcept
            || kind == EffectKind::peakController // issue #66: its display's Peak + LFO, Peak and LFO lines
            || kind == EffectKind::grossBeat // round 190ih: its playback locator and the playing / queued slots
            || kind == EffectKind::vocoder // round 190ld: Fruity Vocoder's live band levels (only while its editor shows them)
-           || kind == EffectKind::fruityMultiband; // round 190mf: Fruity Multiband Compressor's band meters (the same)
+           || kind == EffectKind::fruityMultiband // round 190mf: Fruity Multiband Compressor's band meters (the same)
+           || kind == EffectKind::maximus // round 190oa: Maximus' Monitor band levels (the same)
+           || kind == EffectKind::pitchCorrect; // round 190oa: Pitcher's input / output pitch strips
 }
 
 RackState::SlotPlan RackState::planSlot (const RackState& state, int track, std::size_t i) noexcept
@@ -3890,7 +5115,7 @@ RackState::SlotPlan RackState::planSlot (const RackState& state, int track, std:
     SlotPlan p;
     const auto& slot = state.song.mixer[(std::size_t) track].effects[i];
     p.kind = slot.kind;
-    p.active = state.song.slotActive (slot);
+    p.active = state.song.slotActive (state.song.mixer[(std::size_t) track], slot); // (round 190to: and the insert's effects switch)
     p.mix = slot.mix;
     p.hasMixAuto = (std::size_t) track < state.effectMixAuto.size() && i < state.effectMixAuto[(std::size_t) track].size();
     p.mixAuto = p.hasMixAuto ? state.effectMixAuto[(std::size_t) track][i] : -1;
@@ -3928,7 +5153,21 @@ RackState::SlotPlan RackState::planSlot (const RackState& state, int track, std:
     // side input (what it hears there moves its state while its own input is silent)
     // (round 190jg: a hosted plugin too, when it declares its tail — CLAP's clap.tail, PluginEffect::tailSamples)
     p.tailHold = (! p.longHold || p.isPlugin) && slot.sidechain < 0 && slot.sidechain2 < 0;
+    // round 190ts: sleep while stopped (RackRenderer::setStoppedSleep): LYNX's own devices only, whatever the slot's
+    // "Smart disable" says (the sound is the same: their silence is known), with the kinds smart disable leaves out still
+    // out, no side input and no Patcher (its graph sleeps by itself, Graph::setStoppedSleep); never a hosted plugin
+    p.stoppedSleep = ! p.isPlugin && slot.kind != EffectKind::patcher && slot.sidechain < 0 && slot.sidechain2 < 0
+                     && slot.kind != EffectKind::grossBeat && slot.kind != EffectKind::newtone && slot.kind != EffectKind::newtime
+                     && slot.kind != EffectKind::scratcher && slot.kind != EffectKind::edison && slot.kind != EffectKind::hardwareInsert
+                     && slot.kind != EffectKind::formulaController && slot.kind != EffectKind::xyController
+                     && slot.kind != EffectKind::xyzController && slot.kind != EffectKind::controlSurface
+                     && slot.kind != EffectKind::peakController && slot.kind != EffectKind::waveCandy
+                     && slot.kind != EffectKind::visualizer && slot.kind != EffectKind::tuner
+                     && ! (slot.kind == EffectKind::facetEq && facet::listensToTarget (slot.params));
     p.used = (int) std::min (slot.params.size(), effectInfo (slot.kind).params.size());
+    // round 190pt: a Vocodex with liveControls has FL's 20 controls as hidden parameters that automation moves
+    if (slot.kind == EffectKind::vocodex && slot.params[(std::size_t) vocodex::liveControls] >= 0.5f)
+        p.used = vocodex::paramCount;
     p.firstAutomated = p.used;
     if ((std::size_t) track < state.effectParamAuto.size() && i < state.effectParamAuto[(std::size_t) track].size())
     {
@@ -3942,6 +5181,7 @@ RackState::SlotPlan RackState::planSlot (const RackState& state, int track, std:
 
 void RackState::buildSlotPlans()
 {
+    const Song& song = this->song; // (round 190sz: reads only; the lists may be shared with the engine's song)
     slotPlans.assign (effects.size(), {});
     for (std::size_t t = 0; t < effects.size() && t < song.mixer.size(); ++t)
     {
@@ -4068,6 +5308,7 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
     auto* l = rawTrackBuffer (track, 0);
     auto* r = rawTrackBuffer (track, 1);
     int audible = -1; // -1 = not measured yet; an effect's output is the next one's input
+    const auto chunkSleeps = stoppedSleep.load (std::memory_order_relaxed) && ! chunkPlaying; // (round 190ts: stopped, the live engine)
     // round 190bu: the chain's Blend (nullptr at 100 %): the insert's input is kept before the first slot
     static_assert (chunkCapacity <= RackState::ChainBlendStage::capacity);
     auto* blend = (std::size_t) track < state.chainBlends.size() ? state.chainBlends[(std::size_t) track].get() : nullptr;
@@ -4078,7 +5319,7 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
         std::memcpy (blend->dry.data() + RackState::ChainBlendStage::capacity, r, sizeof (float) * (std::size_t) n);
     }
     const auto timing = times->enabled.load (std::memory_order_relaxed);
-    auto timed = [this, timing] (std::size_t key, auto&& run) {
+    auto timed = [this, timing, n] (std::size_t key, auto&& run) {
         if (! timing || key >= times->effectNs.size())
         {
             run();
@@ -4086,15 +5327,40 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
         }
         const auto before = ProcessTimes::now();
         run();
-        times->effectNs[key].fetch_add (ProcessTimes::now() - before, std::memory_order_relaxed);
+        times->addCall (false, key, ProcessTimes::now() - before, audioNsOf (n)); // (round 190of: + longest call, spikes)
     };
 
     // round 190gp: the slots' plan (RackState::SlotPlan), made with the snapshot; worked out here only for a state that
     // has none
     const auto* plans = (std::size_t) track < state.slotPlans.size() ? &state.slotPlans[(std::size_t) track] : nullptr;
+    // issue #356 (round 190te, core/LatencyTransport.h): with the LYNX extra on, each slot is told the song position of
+    // its own audio: its lag in the PDC plan (automatic PDC), else the latency of the active slots before it here
+    const bool shiftTransport = latencyTransport;
+    const auto autoPdc = state.song.autoPdc;
+    const auto* slotLags = shiftTransport && autoPdc && (std::size_t) track < state.pdc.slotInput.size() ? &state.pdc.slotInput[(std::size_t) track] : nullptr;
+    int chainBefore = 0;
+    const struct LateBack
+    {
+        bool on;
+        ~LateBack()
+        {
+            if (on)
+                setHostLatencyShift (0);
+        }
+    } lateBack { shiftTransport };
     for (std::size_t i = 0; i < effects.size() && i < slots.size(); ++i)
     {
         const auto plan = plans != nullptr && i < plans->size() ? (*plans)[i] : RackState::planSlot (state, track, i);
+        int late = 0; // (samples: what this slot's play head goes back by)
+        if (shiftTransport)
+        {
+            late = latencytransport::slotLate (autoPdc, slotLags != nullptr && i < slotLags->size() ? (*slotLags)[i] : 0, chainBefore);
+            if (! autoPdc && plan.active)
+                chainBefore += std::max (0, effects[i]->latencySamples());
+            setHostLatencyShift (late);
+        }
+        // LYNX's own effects that follow the song (Gross Beat, Effector…): the same position, never below the song's start
+        const auto slotTick = late > 0 ? std::max (0.0, chunkTick - (double) late * chunkTps) : (double) chunkTick;
         // slot dry/wet (automatable)
         const auto wet = state.hasAutomation && plan.hasMixAuto ? std::clamp (automated (plan.mixAuto, plan.mix), 0.0f, 1.0f) : plan.mix;
 
@@ -4105,7 +5371,30 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
                     times->effectMeters[at + (std::size_t) o].store (0.0f, std::memory_order_relaxed);
         };
 
-        if (! plan.active || wet <= 0.0f)
+        // round 190qh (D2-MX9): a slot switched on or off while playing crossfades instead of stepping (SlotFade)
+        auto* fade = (std::size_t) track * maxEffectSlots + i < slotFades.size() ? &slotFades[(std::size_t) track * maxEffectSlots + i] : nullptr;
+        auto fading = false;
+        if (fade != nullptr)
+        {
+            const auto target = plan.active ? 1.0f : 0.0f;
+            if (fade->effect != effects[i].get())
+                *fade = { effects[i].get(), target, target, 0 };
+            if (fade->target != target)
+            {
+                fade->target = target;
+                // (switched on from off: its first `latency` samples are not its input's yet)
+                fade->hold = target > 0.0f && fade->gain <= 0.0f ? std::max (0, effects[i]->latencySamples()) : 0;
+            }
+            // (not the hardware insert: its dry path is inside it, see `partial`; nor a slot the Mix knob keeps silent)
+            fading = (fade->gain != target || fade->hold > 0) && wet > 0.0f && slots[i].kind != EffectKind::hardwareInsert;
+            if (! fading)
+            {
+                fade->gain = target;
+                fade->hold = 0;
+            }
+        }
+
+        if ((! plan.active && ! fading) || wet <= 0.0f)
         {
             if (plan.liveMeters)
                 clearMeters();
@@ -4135,16 +5424,27 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
         const auto key = (std::size_t) track * maxEffectSlots + i;
         const auto isPlugin = plan.isPlugin;
         const auto* connections = plan.routed ? &state.slotConnections[(std::size_t) track][i] : nullptr; // (round 189j: a hosted effect's routed Connections)
-        const auto hold = (int) (sampleRate * (plan.longHold ? 4.0 : 1.0)); // (a Patcher may hold plugins)
+        const auto smartHold = (int) (sampleRate * (plan.longHold ? 4.0 : 1.0)); // (a Patcher may hold plugins)
 
         // (not the slots RackState::planSlot lists, made with the snapshot; round 190gp — nor anything while FL's
         // Settings › Audio › CPU › "Smart disable" is off: the global switch, round 190bx)
-        if (key < smartDisable.size() && plan.smartEligible && flsettings::options().smartDisable.load (std::memory_order_relaxed))
+        const auto smartOn = key < smartDisable.size() && plan.smartEligible && flsettings::options().smartDisable.load (std::memory_order_relaxed);
+        // round 190ts: stopped, LYNX's own devices sleep by the same rule (their declared tail, else 4 s of silence), unless
+        // an editor is open on the slot; the count starts at the stop (stopSerial)
+        const auto sleepOn = chunkSleeps && plan.stoppedSleep && ! smartOn && key < smartDisable.size()
+                             && times->editorsOpen[std::min (key, times->editorsOpen.size() - 1)].load (std::memory_order_relaxed) == 0;
+        if (smartOn || sleepOn)
         {
             auto& sd = smartDisable[key];
 
             if (sd.effect != effects[i].get())
-                sd = { effects[i].get(), 0 };
+                sd = { effects[i].get(), 0, stopSerial };
+            if (sleepOn && sd.stop != stopSerial)
+            {
+                sd.stop = stopSerial;
+                sd.silentSamples = 0;
+            }
+            const auto hold = sleepOn ? (int) (sampleRate * 4.0) : smartHold;
 
             if (audible < 0)
                 audible = ! trackZeros (track) && anyAbove (l, r, n, silenceLevel) ? 1 : 0;
@@ -4154,7 +5454,7 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
             // input keeps it on. silent ≥ min (hold, t) ⇔ silent ≥ hold or silent ≥ t; the call was a cache miss on the
             // effect object of every waiting slot at every block)
             auto pastTail = [&] {
-                const auto tail = plan.tailHold && declaredTails() ? effects[i]->tailSamples() : -1;
+                const auto tail = (plan.tailHold || sleepOn) && declaredTails() ? effects[i]->tailSamples() : -1;
                 return tail >= 0 && sd.silentSamples >= std::max (tail, 1);
             };
             if (audible == 1)
@@ -4194,7 +5494,7 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
         // dry/wet: keep the dry signal to mix later
         // (not the hardware insert: its dry path is delayed by its round trip inside it, so the slot's mix scales its own
         // dry/wet instead — round 164d)
-        const auto partial = wet < 0.999f && slots[i].kind != EffectKind::hardwareInsert;
+        const auto partial = (wet < 0.999f || fading) && slots[i].kind != EffectKind::hardwareInsert;
 
         if (partial)
         {
@@ -4209,6 +5509,8 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
         // the hardware insert (round 164d): this piece's device input and output buses (none during an export)
         if (slots[i].kind == EffectKind::hardwareInsert || slots[i].kind == EffectKind::patcher) // (a Patcher hands them to its nodes, round 165c)
             effects[i]->setHardwareIo (liveInput, hwOut != nullptr && hwOut->active.load (std::memory_order_relaxed) ? hwOut : nullptr, liveInputOffset);
+        if (slots[i].kind == EffectKind::patcher) // (round 190ts: stopped, its graph may sleep — not while an editor is open on it)
+            effects[i]->setStoppedSleep (sleepNow() && times->editorsOpen[std::min (key, times->editorsOpen.size() - 1)].load (std::memory_order_relaxed) == 0);
 
         // Fruity Send / Patcher / Transmitter / Transporter: what it sends goes to its own buffer, pulled by the destination insert
         // (processed later)
@@ -4281,7 +5583,7 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
             }
             const auto& params = firstAutomated < used ? automatedParams : slots[i].params;
 
-            effects[i]->setSongPosition (chunkTick);
+            effects[i]->setSongPosition (slotTick);
             effects[i]->setPlaying (chunkPlaying);
             effects[i]->setHeldNotes (heldNotes.data(), maxChannels);
             setSidechain (state, slots[i], *effects[i], track, (int) i, n);
@@ -4291,7 +5593,7 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
         }
         else
         {
-            effects[i]->setSongPosition (chunkTick);
+            effects[i]->setSongPosition (slotTick);
             effects[i]->setPlaying (chunkPlaying);
             effects[i]->setHeldNotes (heldNotes.data(), maxChannels);
             setSidechain (state, slots[i], *effects[i], track, (int) i, n);
@@ -4311,7 +5613,28 @@ void RackRenderer::runEffects (const RackState& state, int track, int n) noexcep
             nonFiniteBlocks.fetch_add (1, std::memory_order_relaxed);
         }
 
-        if (partial)
+        if (partial && fading) // round 190qh: the switch's crossfade, a step of 1 / switchFade per sample
+        {
+            const auto* dl = trackScratch (track, 0);
+            const auto* dr = trackScratch (track, 1);
+            const auto target = plan.active ? 1.0f : 0.0f;
+            const auto step = 1.0f / (float) std::max (1, switchFade);
+            auto g = fade->gain;
+            auto hold = fade->hold;
+            for (int k = 0; k < n; ++k)
+            {
+                if (hold > 0)
+                    --hold;
+                else
+                    g = target > g ? std::min (target, g + step) : std::max (target, g - step);
+                const auto w = wet * g;
+                l[k] = dl[k] + (l[k] - dl[k]) * w;
+                r[k] = dr[k] + (r[k] - dr[k]) * w;
+            }
+            fade->gain = g;
+            fade->hold = hold;
+        }
+        else if (partial)
         {
             const auto* dl = trackScratch (track, 0);
             const auto* dr = trackScratch (track, 1);
@@ -4398,6 +5721,11 @@ std::uint64_t RackRenderer::nonFiniteEffectBlocks() noexcept
     return nonFiniteBlocks.load (std::memory_order_relaxed);
 }
 
+std::uint64_t RackRenderer::nonFiniteInstrumentBlocks() noexcept
+{
+    return nonFiniteInstrumentBlocksCount.load (std::memory_order_relaxed);
+}
+
 void RackRenderer::process (const RackState* state,
                             bool playing,
                             double startTick,
@@ -4468,8 +5796,12 @@ void RackRenderer::process (const RackState* state,
                                      : (c < state->song.channels.size() && state->song.channels[c].muted ? 1 : 0);
         }
         scheduledNotes->moveChannels (state->channelFrom); // (round 169d)
+        for (int ch = 0, end = propsCount.load (std::memory_order_acquire); ch < end; ++ch) // (issue #236: a slide in progress stops where channels moved)
+            if (auto* block = propsOf ((std::size_t) ch))
+                block->slide.count = 0;
     }
     snapshotChanged = (state != lastState);
+    const auto newSnapshot = state != lastState; // (round 190un)
     lastState = state; // so prepare() knows which instruments to reconfigure
     lastSerial = state->serial;
 
@@ -4514,6 +5846,10 @@ void RackRenderer::process (const RackState* state,
 
     // started playing, jumped, or switched Pattern <-> Song mode: audio clips in progress must start mid-way
     resumeAudio = playing && (! wasPlaying || jumped || modeChanged);
+    // round 190un (issue #381): a channel built anew from its new stretch while its clips play: they start again here (a
+    // start or a jump resumes every clip already)
+    if (newSnapshot && ! state->restretched.empty())
+        resumeRestretched = playing && wasPlaying && ! jumped;
     // FL's "Play truncated notes on transport": at the start of playback, and after the user moves the position while
     // playing (FL's set-position FUN_011e7a10 → FUN_011e78a0 → FUN_011e7470 with its catch-up flag set, round 167k),
     // the notes already sounding there play. The loop's wrap is not a set-position and chases nothing.
@@ -4555,9 +5891,25 @@ void RackRenderer::process (const RackState* state,
     {
         const auto moves = state->tempoMap || tempoOverride > 0.0 || playSpeed != 1.0;
         const auto ratio = bpm / std::max (1.0, state->song.bpm);
-        for (auto& instrument : state->instruments)
-            if (instrument != nullptr)
-                instrument->setTempoRatio (ratio, moves);
+        // (round 190rf, ThreadSanitizer: this renderer's own channels only. With render-ahead two renderers run, and each set
+        // every instrument's ratio at its own place in the song: a live and an ahead tempo in turns on the same voices)
+        // (round 190un, issue #381: an instrument kept while its new stretch renders reads its old one at the speed that
+        // fits the channel's length now; as a moving tempo, its new voices keep their pitch through their shifters)
+        if (state->staleStretch.empty()) // (every snapshot but those few: the loop as it was)
+        {
+            for (std::size_t c = 0; c < state->instruments.size(); ++c)
+                if (state->instruments[c] != nullptr && ! foreignChannel ((int) c))
+                    state->instruments[c]->setTempoRatio (ratio, moves);
+        }
+        else
+            for (std::size_t c = 0; c < state->instruments.size(); ++c)
+                if (state->instruments[c] != nullptr && ! foreignChannel ((int) c))
+                {
+                    if (state->stale (c) && c < state->staleSpeed.size())
+                        state->instruments[c]->setTempoRatio (ratio * state->staleSpeed[c], true);
+                    else
+                        state->instruments[c]->setTempoRatio (ratio, moves);
+                }
     }
 
     const auto tps = ticksPerSample (bpm, sampleRate);
@@ -4705,6 +6057,8 @@ void RackRenderer::process (const RackState* state,
                 {
                     held[(std::size_t) (e.key >> 6)] |= bit;
                     struckNotes[(std::size_t) std::min (e.channel, maxChannels - 1)][(std::size_t) (e.key >> 6)] |= bit;
+                    if (state->modStateful) // (round 190ox)
+                        noteStruck (e.channel, e.key, e.velocity);
                 }
                 if ((std::size_t) e.channel >= def.size())
                 {
@@ -4743,6 +6097,8 @@ void RackRenderer::process (const RackState* state,
                     instrument.setNextNoteModulation (e.modX, e.modY);
                     instrument.setNextNoteFinePitch (e.cents);
                 }
+                if (auto* block = e.channel >= 0 ? propsOf ((std::size_t) e.channel) : nullptr; e.key >= 0 && e.key < 128 && block != nullptr) // (issue #236)
+                    block->notes[(std::size_t) e.key] = { e.velocity, 0.0f, e.expression ? e.modX : 0.5f, e.expression ? e.modY : 0.5f };
                 instrument.noteOn (e.key, e.velocity);
                 HostSlide::pendingGlide() = {};
             }
@@ -4777,10 +6133,31 @@ void RackRenderer::process (const RackState* state,
     // block's end cuts goes on in the next block with the automation values it began with)
     constexpr int piece = 128, exportBlock = 512;
     const auto grid = playing && tps > 0.0 && state->hasAutomation && chunk >= std::min (piece, blockCapacity);
+    const auto flT = grid ? state->flTick : 0.0; // (round 190tk)
+    const auto flCuts = flT > 0.0 ? flAutomationCuts() : 0;
     if (! playing || tps <= 0.0)
         gridNextTick = -1.0;
     else if (gridNextTick < 0.0 || std::abs (startTick - gridNextTick) > 1.0e-3)
+    {
         gridSample = pieceStart = 0; // started, or jumped (a seek, the loop)
+        // (round 190tk: FL's tick clock starts here, exact when the start is on an FL tick and the tempo stands still)
+        flClock.exact = false;
+        flClock.last = -1;
+        static const bool nearestOnly = [] { const char* e = std::getenv ("LYNX_AUTOTIME_CLOCK"); return e != nullptr && std::string (e) == "nearest"; }();
+        if (const auto t = state->flTick; t > 0.0 && state->flPpq > 0 && ! state->tempoMap && playSpeed == 1.0 && tempoOverride <= 0.0 && ! nearestOnly)
+        {
+            const auto o = startTick / t;
+            if (std::abs (o - std::round (o)) < 1.0e-6)
+            {
+                flClock.exact = true;
+                flClock.origin = (std::int64_t) std::llround (o);
+                flClock.bpm = bpm;
+                flClock.spt = sampleRate * 60.0 / (bpm * (double) state->flPpq); // (FL: sample rate × 60 / (tempo × PPQ))
+            }
+        }
+    }
+    if (flClock.exact && flClock.bpm != bpm) // (the tempo moved without a tempo map: the nearest-sample rule from here)
+        flClock.exact = false;
 
     // round 190kz (sched): the same pieces with one task-graph round for the whole block, where that is exact
     const auto batch = batchable (*state, numSamples);
@@ -4802,13 +6179,24 @@ void RackRenderer::process (const RackState* state,
         if (grid)
         {
             const auto blockEnd = (pos / exportBlock + 1) * exportBlock;
-            auto pieceEnd = std::min<std::int64_t> (pieceStart + piece, blockEnd);
+            // (round 190tk: with FL's timing, a piece that starts in an FL change range runs to the next FL cut, not 128 samples)
+            const auto pieceLength = [&] (std::int64_t from) {
+                return flCuts != 0 && flTicksGrid() && flInRange (*state, startTick + (double) (done - (pos - from)) * tps, from, tps) ? exportBlock : piece;
+            };
+            auto pieceEnd = std::min<std::int64_t> (pieceStart + pieceLength (pieceStart), blockEnd);
             if (pos >= pieceEnd)
             {
                 pieceStart = pos;
-                pieceEnd = std::min<std::int64_t> (pos + piece, blockEnd);
+                pieceEnd = std::min<std::int64_t> (pos + pieceLength (pos), blockEnd);
             }
             continuing = pos > pieceStart;
+            // (round 190tk: a block that starts on the first sample of an FL tick where a value changes starts a piece)
+            if (continuing && flCuts != 0 && flCutStartsAt (*state, startTick + done * tps, pos, tps, flCuts))
+            {
+                pieceStart = pos;
+                pieceEnd = std::min<std::int64_t> (pos + pieceLength (pos), blockEnd);
+                continuing = false;
+            }
             n = (int) std::min<std::int64_t> (std::min (blockCapacity, numSamples - done), pieceEnd - pos);
         }
 
@@ -4823,6 +6211,13 @@ void RackRenderer::process (const RackState* state,
                 atEvent = true;
             }
         }
+        // round 190tk (FL's automation timing): a piece ends at FL's next tick, where FL hands the next value
+        if (flCuts != 0)
+            if (const auto b = samplesToFlCut (*state, startTick + done * tps, grid ? pos : -1, tps, flCuts); b < n)
+            {
+                n = b;
+                atEvent = true;
+            }
         liveInputOffset = done;
         if (! state->hardwareMidiChannels.empty()) // (round 190jl)
             hardwareMidiBeforeChunk (*state);
@@ -4836,6 +6231,7 @@ void RackRenderer::process (const RackState* state,
         if (ownNotes)
             ownNotesAfterChunk (*state, n);
         resumeAudio = false;
+        resumeRestretched = false;
         chaseNotes = false;
         snapshotChanged = false;
         done += n;
@@ -5026,6 +6422,8 @@ void RackRenderer::publishSoundingKeys (int channels) noexcept
     channels = std::clamp (channels, 0, maxChannels);
     const auto top = std::max (channels, publishedTop);
     publishedTop = 0;
+    const auto bits = [] (const NoteMask& m) { return std::popcount (m[0]) + std::popcount (m[1]); };
+    int voices = 0; // (round 190oa, DF-29)
     for (int i = 0; i < top; ++i)
     {
         auto& was = publishedNotes[(std::size_t) i];
@@ -5039,7 +6437,13 @@ void RackRenderer::publishSoundingKeys (int channels) noexcept
                 strikes[(std::size_t) i].store (strikes[(std::size_t) i].load (std::memory_order_relaxed) + 1u, std::memory_order_relaxed);
             struck = {};
         }
-        if (now[0] != 0 || now[1] != 0)
+        auto& releasing = releasingVoices[(std::size_t) i];
+        if (now != was) // the keys let go of this block start releasing
+            releasing = (std::uint16_t) std::min (999, (int) releasing + bits ({ was[0] & ~now[0], was[1] & ~now[1] }));
+        if (i >= channels)
+            releasing = 0;
+        voices += bits (now) + releasing;
+        if (now[0] != 0 || now[1] != 0 || releasing != 0)
             publishedTop = i + 1;
         if (now == was)
             continue;
@@ -5047,6 +6451,7 @@ void RackRenderer::publishSoundingKeys (int channels) noexcept
         sounding[(std::size_t) i][0].store (now[0], std::memory_order_relaxed);
         sounding[(std::size_t) i][1].store (now[1], std::memory_order_relaxed);
     }
+    voicesNow.store (voices, std::memory_order_relaxed);
 }
 
 double RackRenderer::ticksToNextEvent (const RackState& state, double tick) noexcept
@@ -5166,7 +6571,7 @@ void RackRenderer::applyLiveControl (const RackState& state, const NoteEvent& e)
         if (const auto& ch = state.song.channels; (std::size_t) e.channel < ch.size())
         {
             const auto& c = ch[(std::size_t) e.channel];
-            instrument->setChannelPitchNow (c.sampler.pitch * 100.0f, c.misc.fineTune + (c.misc.mainPitch ? state.song.masterPitch : 0.0f) + instrument->wheelCents());
+            instrument->setChannelPitchNow (channelKnobCents (state, e.channel), c.misc.fineTune + (c.misc.mainPitch ? state.song.masterPitch : 0.0f) + instrument->wheelCents());
         }
     }
     else if (e.key < 128)
@@ -5381,8 +6786,15 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
 {
     chunkTick = startTick;
     chunkPlaying = playing;
+    if (const auto sleeping = sleepNow(); sleeping != sleptLast) // (round 190ts: a stop starts the slots' stopped-sleep counts again)
+    {
+        stopSerial += sleeping ? 1u : 0u;
+        sleptLast = sleeping;
+    }
+    latencyTransport = playing && latencytransport::enabled(); // (issue #356; stopped: nothing to shift)
+    const auto playedBefore = releaseWasPlaying; // (issue #356: this renderer's own last chunk played)
     // FL: playback starting puts every control the user moved back under its automation (issue #125)
-    if (playing && ! releaseWasPlaying && anyReleased.load (std::memory_order_relaxed))
+    if (playing && ! releaseWasPlaying && anyReleased.load (std::memory_order_relaxed) && ! keepReleasedOnPlay.load (std::memory_order_relaxed))
     {
         for (auto& w : released)
             w.store (0, std::memory_order_relaxed);
@@ -5411,13 +6823,31 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
     // hosted plugins read the transport from here (PluginHost's play head)
     {
         auto& timeline = hostTimeline();
-        timeline.tick.store (hostPositionTick (song, startTick, state.schedule.songLength), std::memory_order_relaxed);
+        // (round 190us: live playback tells them how its transport runs: on past the song's end with nothing arranged
+        // — round 190uq —, in the Clip-launch layout, while recording linearly or bouncing; an export as always)
+        HostRun run;
+        if (liveInput != nullptr && song.mode == PlayMode::song)
+        {
+            run.live = true;
+            run.noLoopRegion = liveInput->noLoopRegion.load (std::memory_order_relaxed);
+            run.runsOn = liveInput->linearSong.load (std::memory_order_relaxed) || (! song.loopPlays() && ! songwrap::arranged (song));
+        }
+        const auto position = hostPositionTick (song, startTick, state.schedule.songLength, run);
+        // (issue #356: the position went back since this renderer's playback started, a wrap; HostTimeline::tickLate. Not
+        // the timeline's own "playing": another renderer, an export's, may have left it set)
+        timeline.passedWrap.store (playing && playedBefore
+                                       && (timeline.passedWrap.load (std::memory_order_relaxed) || position < timeline.tick.load (std::memory_order_relaxed)),
+                                   std::memory_order_relaxed);
+        timeline.tick.store (position, std::memory_order_relaxed);
+        const auto wrap = playing ? hostPositionWrap (song, state.schedule.songLength, run) : HostPositionWrap {}; // (issue #199)
+        timeline.wrapAt.store (wrap.at, std::memory_order_relaxed);
+        timeline.wrapTo.store (wrap.to, std::memory_order_relaxed);
         timeline.bpm.store (bpm, std::memory_order_relaxed);
         timeline.sampleRate.store (sampleRate, std::memory_order_relaxed);
         timeline.beatsPerBar.store (std::max (1, song.beatsPerBar), std::memory_order_relaxed);
         timeline.beatUnit.store (meterUnit (song.beatUnit), std::memory_order_relaxed);
         timeline.playing.store (playing, std::memory_order_relaxed);
-        timeline.looping.store (song.hasLoop(), std::memory_order_relaxed);
+        timeline.looping.store (hostLooping (song, run), std::memory_order_relaxed);
         timeline.loopStart.store ((double) song.loopStart, std::memory_order_relaxed);
         timeline.loopEnd.store ((double) song.loopEnd, std::memory_order_relaxed);
         timeline.ticksPerSample.store (playing ? chunkTps : 0.0, std::memory_order_relaxed);
@@ -5436,6 +6866,8 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
     events.clear();
 
     const auto songPlaying = playing && song.mode == PlayMode::song;
+    // round 190pm (P19): Fill for the notes' Conditions — live playback only (renders and exports play with it off)
+    const auto fill = liveInput != nullptr && chance::fillSwitch().load (std::memory_order_relaxed);
     // The launchers: Performance mode's clips (round 165m) and the clip grid (round 181a). Without either, this is the
     // one test a block makes for them, the one Performance mode always made.
     if (songPlaying && (state.launchers || launchersRunning))
@@ -5449,7 +6881,10 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
                 state.clipLauncher->clock = startTick;
             runningLauncher = state.clipLauncher;
             launcher::playBlock (*state.clipLauncher, song, *song.clipGrid, state.gridIndex, startTick, numSamples, tps, events, resumeAudio,
-                                 &state.schedule, wrap, chaseNotes, *scheduledNotes);
+                                 &state.schedule, wrap, chaseNotes, *scheduledNotes, fill);
+            if (resumeRestretched && ! resumeAudio) // (round 190un: a channel built anew from its new stretch while its clips play)
+                launcher::resumeAudio (*state.clipLauncher, song, state.restretched, state.clipLauncher->clock - numSamples * tps, startTick, numSamples,
+                                       tps, events, &state.schedule, wrap);
         }
         else
         {
@@ -5458,7 +6893,9 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
                 runningLauncher->player.stopAll (runningLauncher);
                 runningLauncher = nullptr;
             }
-            scheduleSong (song, startTick, numSamples, tps, events, resumeAudio, &state.schedule, wrap, chaseNotes);
+            scheduleSong (song, startTick, numSamples, tps, events, resumeAudio, &state.schedule, wrap, chaseNotes, fill);
+            if (resumeRestretched && ! resumeAudio) // (round 190un)
+                scheduleResumedAudio (song, state.restretched, startTick, numSamples, tps, events, &state.schedule, wrap);
         }
         // Performance mode (round 165m): the launched clips, on the Player's steady clock (the transport's ticks from
         // where playback started, never wrapping with the song loop)
@@ -5468,7 +6905,7 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
                 perfClock = startTick;
             perfRunning = true;
             perfPlayer.process (song, state.performanceZone, perfLive, perfClock, startTick, numSamples * tps, true);
-            schedulePerformance (song, perfPlayer, perfClock, numSamples, tps, events, &state.schedule);
+            schedulePerformance (song, perfPlayer, perfClock, numSamples, tps, events, &state.schedule, fill);
             perfClock += numSamples * tps;
         }
         else if (perfLive != nullptr)
@@ -5480,8 +6917,12 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
     else
     {
         if (songPlaying)
-            scheduleSong (song, startTick, numSamples, ticksPerSample (bpm, sampleRate), events, resumeAudio, &state.schedule,
-                          liveInput == nullptr || ! liveInput->linearSong.load (std::memory_order_relaxed), chaseNotes);
+        {
+            const auto wrap = liveInput == nullptr || ! liveInput->linearSong.load (std::memory_order_relaxed);
+            scheduleSong (song, startTick, numSamples, ticksPerSample (bpm, sampleRate), events, resumeAudio, &state.schedule, wrap, chaseNotes, fill);
+            if (resumeRestretched && ! resumeAudio) // (round 190un: a channel built anew from its new stretch while its clips play)
+                scheduleResumedAudio (song, state.restretched, startTick, numSamples, ticksPerSample (bpm, sampleRate), events, &state.schedule, wrap);
+        }
         if (launchersRunning || (perfLive != nullptr && perfLive->anyPlaying.load (std::memory_order_relaxed)))
         {
             perfPlayer.process (song, state.performanceZone, perfLive, perfClock, startTick, 0.0, false);
@@ -5507,8 +6948,8 @@ void RackRenderer::chunkPrelude (const RackState& state, bool playing, double st
         const auto patternIndex = std::clamp (song.currentPattern, 0, (int) song.patterns.size() - 1);
         const auto& pattern = song.patterns[(std::size_t) patternIndex];
         schedulePatternLoop (pattern, pattern.effectiveLength (song.meter()), startTick, numSamples,
-                             ticksPerSample (bpm, sampleRate), events, song.swing, &song.channels, chaseNotes,
-                             liveInput != nullptr ? liveInput->patternOrigin.load (std::memory_order_relaxed) : -1.0, song.chanceSeed);
+                             ticksPerSample (bpm, sampleRate), events, song.swing, &song.channels.vec(), chaseNotes,
+                             liveInput != nullptr ? liveInput->patternOrigin.load (std::memory_order_relaxed) : -1.0, song.chanceSeed, fill);
     }
 
     const auto wrapSong = liveInput == nullptr || ! liveInput->linearSong.load (std::memory_order_relaxed);
@@ -5742,7 +7183,7 @@ void RackRenderer::chunkUnits (const RackState& state, bool playing, int numSamp
         renderChannel (state, c, numSamples);
         const auto spent = ProcessTimes::now() - before;
         if (timed)
-            times->channelNs[(std::size_t) c].fetch_add (spent, std::memory_order_relaxed);
+            times->addCall (true, (std::size_t) c, spent, audioNsOf (numSamples));
         if (measureUnits)
             channelCostNs[(std::size_t) c] = (std::uint32_t) std::min<std::uint64_t> (spent, 0xffffffffu);
     };
@@ -5902,14 +7343,24 @@ void RackRenderer::chunkMaster (const RackState& state, int numSamples, float* l
     if (renderTaps != nullptr) // round 190gj: what the Master holds before its routes (its own channels)
         copyToRenderTap (0, trackBuffer (0, 0), trackBuffer (0, 1), numSamples);
     pullInputs (state, 0, numSamples);
+    // round 190to (FL 2026 live check, raw a09: the Master has FL's "Arm disk recording" too, "Record to: <project>_<date>_Master.wav"):
+    // the Master's recording taps, at the same "Record" positions as an insert's (processTrack)
+    const auto masterTaps = liveInput != nullptr ? liveInput->tappedPoints (0) : 0u;
+    auto tapMaster = [&] (RecordSource point, const float* l, const float* r) {
+        if ((masterTaps & (1u << (unsigned) point)) != 0)
+            liveInput->tap (0, point, l, r, liveInputOffset, numSamples);
+    };
+    tapMaster (RecordSource::externalAndMixer, trackBuffer (0, 0), trackBuffer (0, 1));
     if (meters != nullptr)
         meters->rollingLog.push (RollingAudioLog::Position::preEffects, trackBuffer (0, 0), trackBuffer (0, 1), numSamples);
     runEffects (state, 0, numSamples);
+    tapMaster (RecordSource::postEffects, trackBuffer (0, 0), trackBuffer (0, 1));
 
     if (! song.mixer.empty())
     {
         applyTrackEq (song.mixer[0], 0, song.cleanMixer, trackBuffer (0, 0), trackBuffer (0, 1), numSamples);
     }
+    tapMaster (RecordSource::postEq, trackBuffer (0, 0), trackBuffer (0, 1));
     if (meters != nullptr)
         meters->rollingLog.push (RollingAudioLog::Position::postEffects, trackBuffer (0, 0), trackBuffer (0, 1), numSamples);
 
@@ -5927,6 +7378,10 @@ void RackRenderer::chunkMaster (const RackState& state, int numSamples, float* l
         target = master.muted ? MixerMatrix { 0.0f, 0.0f, 0.0f, 0.0f } : level;
         if (master.muted && meters != nullptr && ! song.mutedInsertsSkip)
             mutedLevel = level;
+        // (round 190to) the Master's "Post level and panning" tap: the fader, pan and separation without the mute
+        if ((masterTaps & (1u << (unsigned) RecordSource::postLevel)) != 0)
+            if (const auto dest = liveInput->tapDestination (0, RecordSource::postLevel, liveInputOffset, numSamples); dest.first != nullptr)
+                (void) applyMatrix (trackBuffer (0, 0), trackBuffer (0, 1), dest.first, dest.second, numSamples, level, level);
     }
 
     if (mutedLevel) // (read before the buffers are scaled; nothing is written)
@@ -5944,6 +7399,7 @@ void RackRenderer::chunkMaster (const RackState& state, int numSamples, float* l
     }
 
     lastTrackGain[0] = applyMatrix (trackBuffer (0, 0), trackBuffer (0, 1), left, right, numSamples, lastTrackGain[0], target);
+    tapMaster (RecordSource::postTrack, left, right); // (round 190to: what leaves the Master)
 
     if (meters != nullptr)
     {
@@ -6003,6 +7459,17 @@ void RackRenderer::mixHardwareOutputs (const RackState& state, int n) noexcept
 
         if (l == nullptr)
             continue;
+        if (route.cue) // round 190nc: the Cue Volume
+            if (const auto g = hwOut->cueGain.load (std::memory_order_relaxed); g != 1.0f)
+            {
+                for (int i = 0; i < n; ++i) // (in place when the delay already wrote them)
+                {
+                    sl[i] = l[i] * g;
+                    sr[i] = r[i] * g;
+                }
+                l = sl;
+                r = sr;
+            }
 
         const auto [first, count] = outputChannelsOf (route.channel, route.mode);
         auto* a = hwOut->bus (first, liveInputOffset, n);
@@ -6215,7 +7682,7 @@ bool RackRenderer::runTaskGraph (const RackState& state, bool playing, int chann
             renderChannel (state, at, n);
             const auto spent = ProcessTimes::now() - before;
             if (timing && at < ProcessTimes::channels)
-                times->channelNs[(std::size_t) at].fetch_add (spent, std::memory_order_relaxed);
+                times->addCall (true, (std::size_t) at, spent, audioNsOf (n));
             if (measureUnits)
                 channelCostNs[(std::size_t) at] = (std::uint32_t) std::min<std::uint64_t> (spent, 0xffffffffu);
         }
@@ -6306,6 +7773,9 @@ void copyTimeline (const HostTimeline& from, HostTimeline& to) noexcept
     to.beatsPerBar.store (from.beatsPerBar.load (r), r);
     to.beatUnit.store (from.beatUnit.load (r), r);
     to.ticksPerSample.store (from.ticksPerSample.load (r), r);
+    to.wrapAt.store (from.wrapAt.load (r), r);
+    to.wrapTo.store (from.wrapTo.load (r), r);
+    to.passedWrap.store (from.passedWrap.load (r), r);
     to.chunk.store (from.chunk.load (r), r);
 }
 } // namespace
@@ -6432,7 +7902,7 @@ bool RackRenderer::buildLivePlan (const RackState& state) noexcept
     // modulators, pattern events; the tempo, VCAs, the crossfader (their readers are not one unit)
     for (const auto a : state.liveAutomations)
     {
-        if (((std::size_t) a < state.automationClips.size() && ! state.automationClips[(std::size_t) a].empty())
+        if (state.positional (a)
             || ((std::size_t) a < state.zoneAutomations.size() && state.zoneAutomations[(std::size_t) a] != 0)
             || a == state.tempoAutomation || a == state.crossfaderAutomation)
             return no ("clips, zone, tempo or crossfader on a live automation");
@@ -6545,6 +8015,7 @@ bool RackRenderer::buildLivePlan (const RackState& state) noexcept
         const auto at = (std::size_t) c;
         if ((at < state.channelVolumeAuto.size() && ! readOk (c, state.channelVolumeAuto[at]))
             || (at < state.channelPanAuto.size() && ! readOk (c, state.channelPanAuto[at]))
+            || (at < state.channelPitchAuto.size() && ! readOk (c, state.channelPitchAuto[at]))
             || (at < state.channelAdjustAuto.size() && (! readOk (c, state.channelAdjustAuto[at][0]) || ! readOk (c, state.channelAdjustAuto[at][1]))))
             return lateRead (c);
     }
@@ -6624,8 +8095,17 @@ void RackRenderer::writeLiveValue (const RackState& state, int automation, int s
         return;
     const auto& a = state.song.automations[(std::size_t) automation];
     const auto& src = a.source;
-    value = src.channel >= 0 ? a.mapLive (state.instruments[(std::size_t) src.channel]->controlOutput (src.output))
-                             : a.mapLive (state.effects[(std::size_t) src.track][(std::size_t) src.slot]->controlOutput (src.output));
+    // (round 190qz: nothing sent yet = NaN, the target's own value)
+    if (src.channel >= 0)
+    {
+        const auto& source = *state.instruments[(std::size_t) src.channel];
+        value = source.controlSent (src.output) ? a.mapLive (source.controlOutput (src.output)) : std::numeric_limits<float>::quiet_NaN();
+    }
+    else
+    {
+        const auto& source = *state.effects[(std::size_t) src.track][(std::size_t) src.slot];
+        value = source.controlSent (src.output) ? a.mapLive (source.controlOutput (src.output)) : std::numeric_limits<float>::quiet_NaN();
+    }
 }
 
 bool RackRenderer::batchable (const RackState& state, int numSamples) noexcept
@@ -6698,6 +8178,8 @@ bool RackRenderer::planPieces (const RackState& state, bool playing, double star
 {
     // (process()'s loop, without rendering: the same pieces, the same moves of pieceStart; undone when not batched)
     constexpr int piece = 128, exportBlock = 512;
+    const auto flT = grid ? state.flTick : 0.0; // (round 190tk)
+    const auto flCuts = flT > 0.0 ? flAutomationCuts() : 0;
     const auto pieceStartBefore = pieceStart;
     pieceCount = 0;
     for (int done = 0; done < numSamples;)
@@ -6714,13 +8196,24 @@ bool RackRenderer::planPieces (const RackState& state, bool playing, double star
         if (grid)
         {
             const auto blockEnd = (pos / exportBlock + 1) * exportBlock;
-            auto pieceEnd = std::min<std::int64_t> (pieceStart + piece, blockEnd);
+            // (round 190tk: with FL's timing, a piece that starts in an FL change range runs to the next FL cut, not 128 samples)
+            const auto pieceLength = [&] (std::int64_t from) {
+                return flCuts != 0 && flTicksGrid() && flInRange (state, startTick + (double) (done - (pos - from)) * tps, from, tps) ? exportBlock : piece;
+            };
+            auto pieceEnd = std::min<std::int64_t> (pieceStart + pieceLength (pieceStart), blockEnd);
             if (pos >= pieceEnd)
             {
                 pieceStart = pos;
-                pieceEnd = std::min<std::int64_t> (pos + piece, blockEnd);
+                pieceEnd = std::min<std::int64_t> (pos + pieceLength (pos), blockEnd);
             }
             continuing = pos > pieceStart;
+            // (round 190tk: a block that starts on the first sample of an FL tick where a value changes starts a piece)
+            if (continuing && flCuts != 0 && flCutStartsAt (state, startTick + done * tps, pos, tps, flCuts))
+            {
+                pieceStart = pos;
+                pieceEnd = std::min<std::int64_t> (pos + pieceLength (pos), blockEnd);
+                continuing = false;
+            }
             n = (int) std::min<std::int64_t> (std::min (blockCapacity, numSamples - done), pieceEnd - pos);
         }
         auto atEvent = false;
@@ -6733,6 +8226,12 @@ bool RackRenderer::planPieces (const RackState& state, bool playing, double star
                 atEvent = true;
             }
         }
+        if (flCuts != 0) // (round 190tk: as process())
+            if (const auto b = samplesToFlCut (state, startTick + done * tps, grid ? pos : -1, tps, flCuts); b < n)
+            {
+                n = b;
+                atEvent = true;
+            }
         auto& p = pieces[(std::size_t) pieceCount++];
         p = Piece {};
         p.samples = n;
@@ -6784,6 +8283,7 @@ void RackRenderer::carryPieceState (int from, int to) noexcept
     liveInputOffset.carry (from, to);
     chunkTick.carry (from, to);
     chunkPlaying.carry (from, to);
+    latencyTransport.carry (from, to);
     pdcBypassNow.carry (from, to);
     compensateTick.carry (from, to);
     compensateTicksPerSample.carry (from, to);
@@ -6817,6 +8317,7 @@ void RackRenderer::processBatched (const RackState& state, bool playing, int num
         piece.live = liveInput != nullptr && liveInput->numChannels > 0;
         piece.recording = piece.live && liveInput->recording.load (std::memory_order_relaxed);
         resumeAudio = false;
+        resumeRestretched = false;
         chaseNotes = false;
         snapshotChanged = false; // (the live edits were synced in the block's first piece, syncLiveEdits)
     }
@@ -6929,6 +8430,9 @@ bool RackRenderer::runGraphRound (const RackState& state, bool playing, int chan
     const auto waitMode = WorkerPool::tuning().waitMode.load (std::memory_order_relaxed);
     const auto handOffSpin = std::chrono::microseconds (WorkerPool::tuning().waitSpinMicros.load (std::memory_order_relaxed));
     const auto count = (std::uint64_t) pieceCount;
+    auto roundSamples = 0; // (round 190of: the audio all the pieces of a unit cover, for the monitor's spikes)
+    for (int k = 0; k < pieceCount; ++k)
+        roundSamples += pieces[(std::size_t) k].samples;
     auto task = [&] (int position) {
         int id = 0;
         auto& slot = graphSlots[(std::size_t) position];
@@ -7002,7 +8506,7 @@ bool RackRenderer::runGraphRound (const RackState& state, bool playing, int chan
                 if (at < channels)
                 {
                     if (timing && at < ProcessTimes::channels)
-                        times->channelNs[(std::size_t) at].fetch_add (spent, std::memory_order_relaxed);
+                        times->addCall (true, (std::size_t) at, spent, audioNsOf (roundSamples));
                     if (measureUnits)
                         channelCostNs[(std::size_t) at] = (std::uint32_t) std::min<std::uint64_t> (spent / count, 0xffffffffu);
                 }
@@ -7141,7 +8645,8 @@ void RackRenderer::pullInputs (const RackState& state, int t, int n) noexcept
 
 namespace
 {
-bool isSilentBlock (const float* l, const float* r, int n) noexcept
+// (round 190sp: always inlined, see liveLevel)
+[[gnu::always_inline]] inline bool isSilentBlock (const float* l, const float* r, int n) noexcept
 {
     int i = 0;
 #if defined(LYNX_X86)
@@ -7218,6 +8723,10 @@ void RackRenderer::runSilencedTrack (const RackState& state, int t, int n, const
 
 void RackRenderer::processTrack (const RackState& state, int t, int n, MeterBank* meters) noexcept
 {
+    // round 190ox: an envelope follower's insert: its level after the fader (silence unless set below)
+    const auto followed = (std::size_t) t < state.followedTracks.size() && state.followedTracks[(std::size_t) t] != 0 && t < maxMixerTracks;
+    if (followed)
+        followPeak[(std::size_t) t] = 0.0f;
     if (foreignTrack (t)) // (render-ahead: the other renderer runs it, and its inputs; the boundary brings its output here)
     {
         importTrack (state, t, n);
@@ -7430,6 +8939,8 @@ void RackRenderer::processTrack (const RackState& state, int t, int n, MeterBank
         last = applyMatrix (l, r, l, r, n, from, target);
     }
     tap (RecordSource::postTrack, l, r);
+    if (followed && ! trackZeros (t))
+        followPeak[(std::size_t) t] = std::max (peakOf (l, n), peakOf (r, n));
 
     trackActive[(std::size_t) t] = silentOut ? 2 : 1;
     // round 190gj: the single-pass stems' tap (what this insert sends on). Rollup 0.1.28: through trackInput, as 190gp's
@@ -7623,6 +9134,7 @@ void RackRenderer::adoptGlobals (const RackRenderer& from) noexcept
     wasPlaying = from.wasPlaying;
     expectedTick = from.expectedTick;
     resumeAudio = from.resumeAudio;
+    resumeRestretched = from.resumeRestretched;
     chaseNotes = from.chaseNotes;
     playTruncatedOnTransport = from.playTruncatedOnTransport;
     resetPluginsOnTransport = from.resetPluginsOnTransport;
@@ -7649,6 +9161,7 @@ void RackRenderer::adoptGlobals (const RackRenderer& from) noexcept
     }
     anyOverridden.store (from.anyOverridden.load (std::memory_order_relaxed), std::memory_order_relaxed);
     anyReleased.store (from.anyReleased.load (std::memory_order_relaxed), std::memory_order_relaxed);
+    keepReleasedOnPlay.store (from.keepReleasedOnPlay.load (std::memory_order_relaxed), std::memory_order_relaxed);
     releaseWasPlaying = from.releaseWasPlaying;
     modSeconds = from.modSeconds;
     compensateTick = from.compensateTick;
@@ -7660,6 +9173,7 @@ void RackRenderer::adoptGlobals (const RackRenderer& from) noexcept
     layerRandom = from.layerRandom;
     chunkTick = from.chunkTick;
     chunkPlaying = from.chunkPlaying;
+    latencyTransport = from.latencyTransport;
     pdcBypassNow = from.pdcBypassNow;
     pdcBypassBefore = from.pdcBypassBefore;
     *scheduledNotes = *from.scheduledNotes;
@@ -7671,6 +9185,7 @@ void RackRenderer::adoptGlobals (const RackRenderer& from) noexcept
     gridSample = from.gridSample;
     pieceStart = from.pieceStart;
     gridNextTick = from.gridNextTick;
+    flClock = from.flClock; // (round 190tk: FL's tick clock goes on from the same origin)
 }
 
 void RackRenderer::adoptAutomationValues (const RackRenderer& from, const int* automations, int count) noexcept
@@ -7687,6 +9202,9 @@ void RackRenderer::adoptAutomationValues (const RackRenderer& from, const int* a
 
 void RackRenderer::adoptUnits (const RackRenderer& from, const char* channels, const char* tracks) noexcept
 {
+    // issue #399 (round 190vd): the notes the other renderer started on these channels end here now
+    if (channels != nullptr)
+        scheduledNotes->adoptChannels (*from.scheduledNotes, channels, maxChannels);
     if (channels != nullptr)
         for (std::size_t c = 0; c < (std::size_t) maxChannels; ++c)
         {
@@ -7699,6 +9217,9 @@ void RackRenderer::adoptUnits (const RackRenderer& from, const char* channels, c
             layerTurn[c] = from.layerTurn[c];
             if (c < polyLayers.size() && c < from.polyLayers.size())
                 polyLayers[c] = from.polyLayers[c];
+            slideTicks[c] = from.slideTicks[c]; // (issue #236: a slide in progress goes on where the channel renders now)
+            if (auto* mine = propsOf (c), * theirs = from.propsOf (c); mine != nullptr && theirs != nullptr)
+                *mine = *theirs; // (the slide in progress and the keys' properties)
             if ((c + 1) * 128 <= layerPick.size() && (c + 1) * 128 <= from.layerPick.size())
                 std::copy (from.layerPick.begin() + (std::ptrdiff_t) (c * 128), from.layerPick.begin() + (std::ptrdiff_t) ((c + 1) * 128),
                            layerPick.begin() + (std::ptrdiff_t) (c * 128));
@@ -7719,6 +9240,8 @@ void RackRenderer::adoptUnits (const RackRenderer& from, const char* channels, c
                 const auto key = t * maxEffectSlots + s;
                 if (key < smartDisable.size() && key < from.smartDisable.size())
                     smartDisable[key] = from.smartDisable[key];
+                if (key < slotFades.size() && key < from.slotFades.size())
+                    slotFades[key] = from.slotFades[key];
                 if (key < goalGlideAmount.size() && key < from.goalGlideAmount.size())
                     goalGlideAmount[key] = from.goalGlideAmount[key];
                 if (key < goalGlideEffect.size() && key < from.goalGlideEffect.size())
@@ -7731,6 +9254,7 @@ void RackRenderer::adoptUnits (const RackRenderer& from, const char* channels, c
 
 void RackRenderer::silenceChannels (const RackState& state, const char* channels) noexcept
 {
+    scheduledNotes->forgetChannels (channels, maxChannels); // (round 190vd: their notes were ended here)
     for (std::size_t c = 0; c < state.instruments.size() && c < (std::size_t) maxChannels; ++c)
     {
         if (channels[c] == 0 || foreignChannel ((int) c))
@@ -7742,6 +9266,8 @@ void RackRenderer::silenceChannels (const RackState& state, const char* channels
         voiceOrders[c].clear();
         if (c < polyLayers.size())
             polyLayers[c].clear();
+        if (auto* block = propsOf (c))
+            block->slide.count = 0; // (issue #236)
         if ((c + 1) * 128 <= layerPick.size())
             std::fill (layerPick.begin() + (std::ptrdiff_t) (c * 128), layerPick.begin() + (std::ptrdiff_t) ((c + 1) * 128), (std::int16_t) -1);
         if (c < state.arpeggiators.size() && state.arpeggiators[c] != nullptr)
@@ -7860,8 +9386,28 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
         }
     }
 
+    // What the launchers play now (the clip grid, Performance mode's zone) is not among the Playlist's clips below: an edit
+    // leaves it alone. The launchers' players leave out a clip that was muted or removed, so that one still stops here.
+    const auto forLaunched = [this] (auto&& fn) {
+        if (runningLauncher != nullptr)
+            for (int i = 0; i < runningLauncher->player.virtualCount(); ++i)
+                fn (runningLauncher->player.virtualClip (i).clip, launcher::slotKeyBase + (std::size_t) runningLauncher->player.virtualClip (i).slot);
+        if (perfRunning)
+            for (int i = 0; i < perfPlayer.virtualCount(); ++i)
+                fn (perfPlayer.virtualClip (i).clip, perfPlayer.virtualClip (i).playlistIndex);
+    };
+    int launchedPatterns = 0;
+    forLaunched ([&] (const Clip& clip, std::size_t) {
+        if (clip.kind == ClipKind::pattern && launchedPatterns < (int) launchedPatternClips.size())
+            launchedPatternClips[(std::size_t) launchedPatterns++] = &clip;
+    });
+    // a track a launched clip has taken: its Playlist clips are silent until it is given back (which starts them itself)
+    const auto holds = [] (const auto& mask, int track) { return track >= 0 && (std::size_t) track < mask.size() && mask[(std::size_t) track]; };
+    const auto taken = [&] (int track) { return runningLauncher != nullptr && holds (runningLauncher->player.taken(), track); };
+    const auto givenBack = [&] (int track) { return runningLauncher != nullptr && holds (runningLauncher->player.givenBack(), track); };
+
     // 4. Shorten any ScheduledNotes entries whose track, clip, or channel became inactive/muted
-    scheduledNotes->shortenInactiveSongNotes (song, loopStart, 0.0);
+    scheduledNotes->shortenInactiveSongNotes (song, loopStart, 0.0, launchedPatternClips.data(), launchedPatterns);
 
     // 5. Audio clips: reconcile active audio clips crossing loopStart with each audioClip channel's voices
     for (int ch = 0; ch < numCh && ch < numInst; ++ch)
@@ -7882,7 +9428,7 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
             const auto& clip = song.playlist[i];
             if (clip.kind != ClipKind::audio || clip.channel != ch || clip.length <= 0)
                 continue;
-            if (clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd)
+            if (clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd || taken (clip.track))
                 continue;
             if (loopStart > (double) clip.start && loopStart < (double) clip.end())
             {
@@ -7892,8 +9438,12 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
                 auto on = audioClipNote (song, clip, i, tps);
                 const auto key = on.key;
                 const auto clipRem = (float) (((double) clip.end() - loopStart) / tps);
+                // (round 190un: a channel built anew from its new stretch has no voices yet; scheduleResumedAudio starts its
+                // clips in this block, a second start here would double them)
+                const auto startedAnew = resumeRestretched && (std::size_t) ch < state.restretched.size() && state.restretched[(std::size_t) ch] != 0;
                 if (! inst.rekeyAndSyncClipVoice (key, clip.uid, clip.track, clip.gain, clipRem, on.fadeIn, on.fadeOut, on.fadeShape,
-                                                  on.fadeInTension, on.fadeOutTension))
+                                                  on.fadeInTension, on.fadeOutTension)
+                    && ! startedAnew && ! givenBack (clip.track)) // (givenBack: the launcher starts it in this block)
                 {
                     // (a clip that starts sounding mid-way)
                     on.type = NoteEvent::Type::on;
@@ -7915,6 +9465,10 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
                     activeKeys[(std::size_t) activeKeyCount++] = audioClipKey (i);
             }
         }
+        forLaunched ([&] (const Clip& clip, std::size_t index) {
+            if (clip.kind == ClipKind::audio && clip.channel == ch && activeKeyCount < (int) activeKeys.size())
+                activeKeys[(std::size_t) activeKeyCount++] = audioClipKey (index);
+        });
         inst.stopClipVoicesExcept (activeKeys.data(), activeKeyCount);
     }
 
@@ -7957,7 +9511,11 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
                     }
             }
         }
-        if (! stillActive)
+        // (a launched clip that shares the id or holds the track keeps its voices)
+        auto launchedToo = prev.uid == 0 && taken (prev.track);
+        for (int i = 0; i < launchedPatterns && ! launchedToo; ++i)
+            launchedToo = prev.uid != 0 && launchedPatternClips[(std::size_t) i]->uid == prev.uid;
+        if (! stillActive && ! launchedToo)
         {
             for (int ch = 0; ch < numCh && ch < numInst; ++ch)
                 if (state.instruments[(std::size_t) ch] != nullptr && ! foreignChannel (ch)) // (audio clip channels: their notes, as in step 3)
@@ -7975,7 +9533,8 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
         for (std::size_t clipIdx = 0; clipIdx < song.playlist.size(); ++clipIdx)
         {
             const auto& clip = song.playlist[clipIdx];
-            if (clip.kind != ClipKind::pattern || clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd || clip.length <= 0)
+            if (clip.kind != ClipKind::pattern || clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd || clip.length <= 0
+                || taken (clip.track) || givenBack (clip.track))
                 continue;
             if (! (loopStart > (double) clip.start && loopStart < (double) clip.end()))
                 continue;
@@ -8054,5 +9613,61 @@ void RackRenderer::updateActiveTracking (const RackState& state, bool playing, d
                 activePatternClips[(std::size_t) activePatternClipCount++] = { clip.uid, clip.pattern, clip.track, clip.start, clip.end() };
         }
     }
+}
+
+// --- round 190un (issue #381): the live engine's deferred stretch renders (core/StretchDefer.h) ------------------------------
+
+std::shared_ptr<const SampleData> playedSample (const ChannelDef& channel, double bpm, const RackState::Factories& factories,
+                                               std::vector<std::shared_ptr<const SampleData>>* keep)
+{
+    return playedSampleOf (channel, bpm, factories, keep);
+}
+
+std::string stretchRequestKey (const ChannelDef& channel, double bpm)
+{
+    const auto& s = channel.sampler;
+    std::string key = channel.samplePath;
+    char text[48];
+    const auto add = [&] (double v) {
+        std::snprintf (text, sizeof text, "|%.17g", v);
+        key += text;
+    };
+    add ((double) channel.instrument);
+    add (bpm);
+    add ((double) s.stretchBeats);
+    add ((double) s.stretchMethod);
+    add ((double) s.stretchPitch);
+    add ((double) s.warp.size());
+    for (const auto& w : s.warp)
+    {
+        add (w.seconds);
+        add (w.beats);
+    }
+    key += stretchOptionsKey (stretchOptionsOf (s), s.stretchMethod);
+    // (the warp modes' every setting, not only those stretchOptionsKey keeps: a key a little too fine only costs a render)
+    const auto& m = s.warpModes;
+    for (const auto v : { (double) m.warpLaw, (double) m.beatsLaw, (double) m.beatsPreserve, (double) m.beatsLoop, (double) m.beatsEnvelope,
+                          (double) m.tonesGrain, (double) m.textureGrain, (double) m.textureFlux, (double) m.complexPro, (double) m.proFormants,
+                          (double) m.proEnvelope })
+        add (v);
+    auto span = s;
+    if (channel.instrument == InstrumentKind::audioClip)
+        span.regionStart = 0.0f, span.regionEnd = 1.0f;
+    key += "|" + precompute::variantKey (span, channel.instrument == InstrumentKind::audioClip);
+    if (channel.instrument == InstrumentKind::audioClip)
+        key += "|" + polyedit::stateKey (channel.polyEdit);
+    return key;
+}
+
+bool stretchDeferrable (const ChannelDef& before, const ChannelDef& now) noexcept
+{
+    const auto sampleLike = [] (const ChannelDef& c) {
+        return (c.instrument == InstrumentKind::sampler || c.instrument == InstrumentKind::audioClip) && c.zones.empty() && ! c.samplePath.empty()
+               && ! flmslicer::isChannel (c) && ! flmdw::isChannel (c);
+    };
+    // (before: its own stretch, or none — keep pitch turned on by Auto-warp or a stretch mode; now: a stretch to render)
+    return sampleLike (before) && sampleLike (now) && now.sampler.keepPitch && now.sampler.stretchBeats > 0.0f
+           && (! before.sampler.keepPitch || before.sampler.stretchBeats > 0.0f) && before.instrument == now.instrument
+           && before.samplePath == now.samplePath;
 }
 } // namespace lynx

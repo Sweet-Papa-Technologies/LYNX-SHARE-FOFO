@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "core/FmSynth.h"
+#include "core/PluginLayout.h"
 #include "engine/AudioEngine.h"
 #include "ui/HintBar.h"
 #include "ui/I18n.h"
@@ -69,7 +70,7 @@ struct Page
 
     const ChannelDef* def() const
     {
-        const auto* c = locate ? locate (const_cast<Song&> (engine.getSong())) : nullptr;
+        const auto* c = locate ? cowRead ([&] { return locate (const_cast<Song&> (engine.getSong())); }) : nullptr;
         return c != nullptr && c->instrument == InstrumentKind::tetra ? c : nullptr;
     }
     double value (int index) const
@@ -162,10 +163,10 @@ public:
         skin::knob (g, juce::Rectangle<float> (size, size).withCentre (area.getCentre()), look);
         g.setFont (theme::font (9.5f));
         g.setColour (skin::valueColour (isMouseOverOrDragging()));
-        g.drawFittedText (spec().text (position()), valueArea.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+        g.drawFittedText (spec().text (position()), valueArea.toNearestInt(), juce::Justification::centred, 1, 1.0f);
         g.setColour (skin::captionColour());
         g.setFont (theme::font (9.0f, true));
-        g.drawFittedText (theme::caps (label), caption.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+        g.drawFittedText (theme::caps (label), caption.toNearestInt(), juce::Justification::centred, 1, 1.0f);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -235,7 +236,7 @@ public:
         r.removeFromLeft (4.0f);
         g.setColour (on ? theme::colour::textPrimary : theme::colour::textSecondary);
         g.setFont (theme::font (10.5f));
-        g.drawFittedText (label, r.toNearestInt(), juce::Justification::centredLeft, 1, 0.6f);
+        g.drawFittedText (label, r.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
     }
     void mouseDown (const juce::MouseEvent&) override
     {
@@ -265,13 +266,13 @@ public:
             const auto cap = r.removeFromTop (11.0f);
             g.setColour (skin::captionColour());
             g.setFont (theme::font (9.0f, true));
-            g.drawFittedText (theme::caps (label), cap.toNearestInt(), juce::Justification::centredLeft, 1, 0.6f);
+            g.drawFittedText (theme::caps (label), cap.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
         }
         skin::selector (g, r.reduced (0.0f, 1.0f), isMouseOver());
         g.setColour (theme::colour::textPrimary);
         g.setFont (theme::font (10.5f));
         g.drawFittedText (text ((int) std::lround (page.value (index))) + juce::String::fromUTF8 (" \xe2\x96\xbe"), r.reduced (5.0f, 0.0f).toNearestInt(),
-                          juce::Justification::centredLeft, 1, 0.6f);
+                          juce::Justification::centredLeft, 1, 1.0f);
     }
     void mouseDown (const juce::MouseEvent&) override
     {
@@ -568,7 +569,13 @@ public:
         g.fillRect (top);
         g.setColour (theme::colour::textPrimary);
         g.setFont (theme::font (24.0f, true));
-        g.drawText ("TETRA", juce::Rectangle<float> (14.0f, 8.0f, 120.0f, 28.0f), juce::Justification::centredLeft, false);
+        // (round 190pq: as a plugin in another host the title is the plugin's name, "LYNX Fourfold" -> FOURFOLD: Tetra is
+        // another maker's product name)
+        auto title = juce::String ("TETRA");
+        if (plugui::hostedElsewhere)
+            if (const auto* c = page.def(); c != nullptr && ! c->name.empty())
+                title = u8 (c->name).fromFirstOccurrenceOf ("LYNX ", false, false).toUpperCase();
+        g.drawFittedText (title, juce::Rectangle<float> (14.0f, 8.0f, 150.0f, 28.0f).toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
         g.setColour (theme::colour::accent);
         g.fillRect (juce::Rectangle<float> (14.0f, 38.0f, 26.0f, 2.0f));
         g.setColour (theme::colour::textSecondary);

@@ -1,4 +1,6 @@
+#include "core/SampleFiles.h"
 #include "ui/DirectWaveEditor.h"
+#include "engine/SafeWrite.h"
 #include "ui/FileChoosers.h"
 
 #include <algorithm>
@@ -9,10 +11,12 @@
 #include "core/DirectWaveZoneDrag.h"
 #include "core/FlpImport.h"
 #include "core/Instruments.h"
+#include "core/SamplerImport.h"
 #include "core/Song.h"
 #include "engine/AudioEngine.h"
 #include "engine/SampleLibrary.h"
 #include "ui/I18n.h"
+#include "ui/SamplerImportUi.h"
 #include "ui/Theme.h"
 #include "ui/ValueControl.h"
 
@@ -409,6 +413,17 @@ public:
             selectZone (arg.getIntValue(), false, false);
             return "OK";
         }
+        if (word == "key") // round 190vt: "key up|down [shift]" as the zone grid gets it; answers "<current> <selected rows>"
+        {
+            const auto shift = arg.contains ("shift");
+            grid.keyPressed (juce::KeyPress (arg.startsWith ("up") ? juce::KeyPress::upKey : juce::KeyPress::downKey,
+                                             shift ? juce::ModifierKeys::shiftModifier : 0, 0));
+            juce::String rows;
+            for (int z = 0; z < (int) selected.size(); ++z)
+                if (selected[(std::size_t) z])
+                    rows << (rows.isEmpty() ? "" : ",") << z;
+            return juce::String (currentZone) + " " + rows;
+        }
         if (word == "add")
         {
             addSamples ({ arg }, false);
@@ -478,7 +493,7 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
     void filesDropped (const juce::StringArray& files, int, int) override
     {
-        if (files.size() == 1 && (files[0].endsWithIgnoreCase (".dwp") || files[0].endsWithIgnoreCase (".dwb") || files[0].endsWithIgnoreCase (".sfz")))
+        if (files.size() == 1 && isProgramFile (juce::File (files[0])))
             openFile (juce::File (files[0]));
         else
             addSamples (files, false);
@@ -638,6 +653,7 @@ private:
     {
         addAndMakeVisible (grid);
         grid.owner = this;
+        grid.setWantsKeyboardFocus (true); // (round 190vt: Up / Down pick the zone)
         addAndMakeVisible (keyMap);
         keyMap.owner = this;
         ui::setHint (keyMap, tr ("Zone map: drag a zone to move its keys and velocities (Alt: the root too), its corner squares to resize it"));
@@ -1136,7 +1152,7 @@ private:
     }
 
     // ============================================================================================ state
-    const ChannelDef* def() const { return locate ? locate (const_cast<Song&> (engine.getSong())) : nullptr; }
+    const ChannelDef* def() const { return locate ? cowRead ([&] { return locate (const_cast<Song&> (engine.getSong())); }) : nullptr; }
 
     void reload()
     {
@@ -1171,7 +1187,7 @@ private:
     {
         if (flPath.empty())
             return {};
-        static const auto roots = findFlStudioRoots();
+        const auto& roots = flStudioAccess().roots;
         auto path = resolveFlPath (flPath, roots);
         path = existingPathIgnoringCase (path);
         return juce::File::isAbsolutePath (juce::String::fromUTF8 (path.c_str())) && juce::File (juce::String::fromUTF8 (path.c_str())).existsAsFile()
@@ -1472,7 +1488,7 @@ private:
     // ============================================================================================ files
     juce::File homeFolder() const
     {
-        static const auto roots = findFlStudioRoots();
+        const auto& roots = flStudioAccess().roots;
         const juce::File packs (juce::String::fromUTF8 (resolveFlPath ("%FLStudioFactoryData%\\Data\\Patches\\Packs", roots).c_str()));
         if (juce::File::isAbsolutePath (packs.getFullPathName()) && packs.isDirectory())
             return packs;
@@ -1484,7 +1500,7 @@ private:
         dw::setProgram (doc, shown, prog);
         auto program = dw::program (doc, shown);
         const auto bytes = dw::writeProgramFile (doc, shown);
-        const auto ok = file.replaceWithData (bytes.data(), bytes.size());
+        const auto ok = safewrite::replaceWithData (file, bytes.data(), bytes.size());
         if (ok && program.file != file.getFileName().toStdString())
         {
             prog.file = file.getFileName().toStdString();
@@ -1497,14 +1513,24 @@ private:
     bool saveBankTo (const juce::File& file)
     {
         const auto bytes = dw::writeBankFile (doc);
-        return file.replaceWithData (bytes.data(), bytes.size());
+        return safewrite::replaceWithData (file, bytes.data(), bytes.size());
     }
 
-    // Open program / bank...: a .dwp into the shown program, a .dwb as the whole bank, an .sfz as a program (LYNX's mapping)
+    // what "Open program / bank..." takes: FL's DirectWave opens .dwp, .dwb, .sf2, .sfz, .gig and .nki (its loader
+    // DirectWave_x64.dll 0x18001e960, REA_rodada190sx.md §1); LYNX adds .sf3
+    static constexpr const char* programPatterns = "*.dwp;*.dwb;*.sfz;*.sf2;*.sf3;*.gig;*.nki";
+    static bool isProgramFile (const juce::File& f) { return f.hasFileExtension ("dwp;dwb;sfz;sf2;sf3;gig;nki"); }
+
+    // Open program / bank...: a .dwp into the shown program, a .dwb as the whole bank, an .sfz as a program (LYNX's
+    // mapping); a SoundFont preset, a .gig instrument or an unprotected .nki into the shown program (round 190sx,
+    // core/SamplerImport.h: a file with several asks which one, the import runs off the message thread and reports what
+    // it left out)
     bool openFile (const juce::File& file)
     {
         if (file.hasFileExtension ("sfz"))
             return openSfz (file);
+        if (file.hasFileExtension ("sf2;sf3;gig;nki"))
+            return openInstrument (file);
         juce::MemoryBlock data;
         if (! file.loadFileAsData (data))
             return false;
@@ -1547,6 +1573,58 @@ private:
             return true;
         }
         return false;
+    }
+
+    bool openInstrument (const juce::File& file)
+    {
+        const auto path = file.getFullPathName().toStdString();
+        const auto names = msimport::instrumentNames (path, samplerImportAccess (file));
+        juce::Component::SafePointer<DirectWaveEditor> self (this);
+        auto run = [self, file, path] (int instrument) {
+            auto access = samplerImportAccess (file);
+            juce::Thread::launch ([self, file, path, access, instrument] {
+                msimport::Report report;
+                std::optional<std::vector<std::uint8_t>> state;
+                if (auto program = msimport::readProgram (path, access, report, instrument))
+                    state = msimport::programState (std::move (*program), access, report);
+                juce::MessageManager::callAsync ([self, file, report, state = std::move (state)] {
+                    if (self != nullptr && state)
+                        self->loadImported (*state);
+                    showSamplerImportReport (file, report, state.has_value());
+                });
+            });
+        };
+        if (names.size() <= 1)
+        {
+            run (0);
+            return true;
+        }
+        juce::PopupMenu menu;
+        menu.addSectionHeader (file.getFileName());
+        for (std::size_t i = 0; i < names.size() && i < 500; ++i)
+            menu.addItem ((int) i + 1, text (names[i]));
+        menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [run] (int chosen) {
+            if (chosen > 0)
+                run (chosen - 1);
+        });
+        return true;
+    }
+
+    // an imported program (a one-program state, msimport::programState) into the shown program
+    void loadImported (const std::vector<std::uint8_t>& state)
+    {
+        const auto imported = dw::readDoc (state);
+        if (! imported || dw::programCount (*imported) < 1)
+            return;
+        auto program = dw::program (*imported, 0);
+        std::vector<std::string> f;
+        for (const auto& z : program.zones)
+            f.push_back (z.path);
+        dw::loadProgram (doc, shown, program);
+        programFiles[(std::size_t) shown] = f;
+        currentZone = 0;
+        loadShown();
+        commit();
     }
 
     bool openSfz (const juce::File& file)
@@ -1614,7 +1692,7 @@ private:
             if (self == nullptr || r == 0)
                 return;
             if (r == 1)
-                self->choose (tr ("Open program / bank..."), "*.dwp;*.dwb;*.sfz", false, [self] (const juce::File& f) { if (self != nullptr) self->openFile (f); });
+                self->choose (tr ("Open program / bank..."), programPatterns, false, [self] (const juce::File& f) { if (self != nullptr) self->openFile (f); });
             else if (r == 2)
                 self->saveProgramTo (self->lastSaved);
             else if (r == 3)
@@ -1653,7 +1731,7 @@ private:
 
     void chooseSamples (bool replace)
     {
-        chooser = lynx::ui::makeFileChooser (replace ? tr ("Replace sample(s)...") : tr ("Add sample(s)..."), folder, "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+        chooser = lynx::ui::makeFileChooser (replace ? tr ("Replace sample(s)...") : tr ("Add sample(s)..."), folder, lynx::sampleFileWildcard());
         juce::Component::SafePointer<DirectWaveEditor> self (this);
         lynx::ui::launchChooser (chooser, juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
                                  [self, replace] (const juce::FileChooser& fc) {
@@ -1974,7 +2052,7 @@ private:
         std::sort (files.entries.begin(), files.entries.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
         std::vector<juce::File> list;
         for (const auto& c : folder.findChildFiles (juce::File::findFiles, false))
-            if (c.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3;dwp;dwb;sfz"))
+            if (c.hasFileExtension (lynx::sampleFileExtensionList().c_str()) || c.hasFileExtension ("dwp;dwb;sfz;sf2;sf3;gig;nki"))
                 list.push_back (c);
         std::sort (list.begin(), list.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
         files.entries.insert (files.entries.end(), list.begin(), list.end());
@@ -1988,7 +2066,7 @@ private:
     {
         if (f.isDirectory())
             browseTo (f);
-        else if (f.hasFileExtension ("dwp;dwb;sfz"))
+        else if (isProgramFile (f))
             openFile (f);
         else
             addSamples ({ f.getFullPathName() }, false);
@@ -2156,8 +2234,30 @@ private:
             return y < head ? -1 : scroll + (y - head) / head;
         }
 
+        // FL 2026 26.1 (#21913, round 190vt QW-F6): Up / Down select the previous / next zone and make it the zone the
+        // pages edit, as a click on its row (Shift extends the selection as Shift+click); the row scrolls into view
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            const auto up = key.isKeyCode (juce::KeyPress::upKey), down = key.isKeyCode (juce::KeyPress::downKey);
+            const auto mods = key.getModifiers();
+            if ((! up && ! down) || mods.isCommandDown() || mods.isAltDown() || owner->prog.zones.empty())
+                return false;
+            const auto count = (int) owner->prog.zones.size();
+            const auto to = std::clamp (owner->currentZone + (up ? -1 : 1), 0, count - 1);
+            owner->selectZone (to, false, mods.isShiftDown());
+            const auto head = juce::roundToInt (rowHeight * scale);
+            const auto visible = juce::jmax (1, (getHeight() - head) / juce::jmax (1, head));
+            if (to < scroll)
+                scroll = to;
+            else if (to >= scroll + visible)
+                scroll = to - visible + 1;
+            repaint();
+            return true;
+        }
+
         void mouseDown (const juce::MouseEvent& e) override
         {
+            grabKeyboardFocus(); // (round 190vt: the arrow keys then walk the zones)
             const auto row = rowAt (e.y);
             if (row >= 0 && row < (int) owner->prog.zones.size())
             {
@@ -2457,7 +2557,7 @@ private:
                     g.setColour (theme::colour::accentMuted);
                     g.fillRect (r);
                 }
-                g.setColour (f.isDirectory() ? theme::colour::warning : f.hasFileExtension ("dwp;dwb") ? theme::colour::info : theme::colour::textPrimary);
+                g.setColour (f.isDirectory() ? theme::colour::warning : isProgramFile (f) ? theme::colour::info : theme::colour::textPrimary);
                 g.drawText ((f.isDirectory() ? juce::String::fromUTF8 ("\xe2\x96\xb8 ") : juce::String ("  ")) + f.getFileName(), r.reduced (4, 0), juce::Justification::centredLeft, true);
             }
         }
@@ -2485,7 +2585,7 @@ private:
                 });
                 return;
             }
-            if (owner->previewOn && ! f.isDirectory() && ! f.hasFileExtension ("dwp;dwb"))
+            if (owner->previewOn && ! f.isDirectory() && ! isProgramFile (f))
                 if (auto s = owner->engine.getSampleLibrary().load (f.getFullPathName()))
                     owner->engine.previewSample (std::move (s));
         }

@@ -81,6 +81,13 @@ FollowOutcome followTarget (const ClipGrid& grid, int track, int scene, FollowKi
 FollowOutcome sceneFollowTarget (const ClipGrid& grid, int scene, FollowKind kind, int jump, std::uint32_t random) noexcept;
 // Whether scene `scene` has a follow action that will act (its own switch and the grid's "Enable Follow Actions")
 bool sceneFollows (const ClipGrid& grid, int scene) noexcept;
+// Round 190ug (coverage session-048): Live 12's "Create Follow Action Chain" (the clip menu with several clips selected,
+// Ctrl+Shift+Enter) on the clips of tracks t0…t1, scenes s0…s1, each track's clips on their own [LIVE 12.4.16, the round's
+// probe set s1 saved before and after it: s1-live / s1-chain2 / s1-chain3]: every clip gets Follow Action on, Linked,
+// 1 pass, Action A Next at 100 %, Action B No Action at 0 %; the last clip of the track's run gets Jump to the first
+// clip's scene instead of Next. Launch modes, quantisation and the rest stay. Returns how many clips it set (a track
+// with one clip in the range is left alone: no chain).
+int createFollowChain (ClipGrid& grid, int t0, int s0, int t1, int s1) noexcept;
 
 // A pass the recorder turns into a Playlist clip: the clip in `slot`, played from song tick `songTick` for `length`
 // ticks, starting `offset` ticks into the clip (its own offset not included).
@@ -136,6 +143,7 @@ struct VirtualClip
 {
     Clip clip;
     int slot = -1;
+    std::int64_t pass = 0; // round 190pm: the clip's loops played before this one since it was launched (notes' Conditions)
 };
 
 class Runtime;
@@ -300,5 +308,11 @@ public:
 // One block of the song while the project has a grid: the commands, then what the Playlist plays around the taken tracks,
 // then the grid's passes; ends what was cut. `clock` advances. Audio thread; `index` the song's schedule index.
 void playBlock (Runtime& runtime, const Song& song, const ClipGrid& grid, const GridIndex& gridIndex, double startTick, int numSamples,
-                double tps, EventBuffer& out, bool resume, const ScheduleIndex* index, bool wrap, bool chase, ScheduledNotes& notes) noexcept;
+                double tps, EventBuffer& out, bool resume, const ScheduleIndex* index, bool wrap, bool chase, ScheduledNotes& notes,
+                bool fill = false) noexcept;
+// Round 190un (issue #381): after playBlock, the grid's audio clips of the channels marked in `channels` that are in progress
+// at `clock` (this block's start on the runtime's clock) start there, in the middle — their channel's instrument was just
+// built anew (its new stretch), the old one's voices are gone; and the Playlist's, on the tracks the grid did not take.
+void resumeAudio (const Runtime& runtime, const Song& song, const std::vector<std::uint8_t>& channels, double clock, double startTick, int numSamples,
+                  double tps, EventBuffer& out, const ScheduleIndex* index, bool wrap) noexcept;
 } // namespace lynx::launcher

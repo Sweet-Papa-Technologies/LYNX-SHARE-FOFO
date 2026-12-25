@@ -142,9 +142,13 @@ bool isAllowed (const std::string& effect, const std::string& control, const std
 // controls whose material only FL's installation has: without FL's Data they have nothing to switch (CI)
 bool needsFlFiles (const std::string& effect, const std::string& control)
 {
-    // Hardcore's cabinet impulses are read from FL's Plugins\Fruity\Effects\Hardcore\Imp (natives::newEffect, never
-    // bundled): without them every Cabinet choice is the bypass
-    return realFlpDir.empty() && effect == "Hardcore" && control == "Cabinet";
+    // Round 190sn: Hardcore's cabinets and Distructor's impulses are LYNX's own without FL (core/NativeCabinets.h), and
+    // Vocodex's own state has a contour source ("To mod" acts): nothing of these needs FL's files any more.
+    // Round 190ti (QUEUE 0.1.33 item 43): EQUO's and Love Philter's own starts have FL's Default settings (core/NativeSlots.cpp:
+    // EQUO's send levels, Love Philter's units, shaper mix, envelopes and maps), so every control acts without FL too (the
+    // no-FL audit: 36 / 45 dead before, 0 after)
+    (void) effect, (void) control;
+    return false;
 }
 
 void auditRange (int from, int to)

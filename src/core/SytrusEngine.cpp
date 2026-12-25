@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cctype>
 #include <atomic>
 #include <cmath>
@@ -167,13 +168,19 @@ bool readEnv (Reader& r, EnvRaw& e)
     if (! r.ok || n < 0 || n >= 5000 || e.ver < 0 || e.ver > 3)
         return r.ok = false;
     e.pts.resize ((std::size_t) n);
+    float prevY = 0.0f; // the plugin's reader (REA_rodada190su §2): a NaN level takes the previous point's (0 at the first)
     for (auto& p : e.pts)
     {
         if (e.ver < 2)
         {
+            // point records of versions 0 and 1 (states of Sytrus versions 5–16): f32 time (f64 for kind 6), f32 level,
+            // f32 tension, and — version 1 only — the 4 flag bytes (mode, arpeggio, …); version 0 leaves the flags 0
             p.dt = e.kind == 6 ? r.f64() : (double) r.f32();
             p.y = r.f32();
-            r.raw (8 - (e.ver < 1 ? 4 : 0));
+            p.t = r.f32();
+            if (e.ver >= 1)
+                for (auto& f : p.fl)
+                    f = r.u8();
         }
         else
         {
@@ -183,6 +190,9 @@ bool readEnv (Reader& r, EnvRaw& e)
             for (auto& f : p.fl)
                 f = r.u8();
         }
+        if (std::isnan ((float) p.y))
+            p.y = prevY;
+        prevY = (float) p.y;
     }
     e.flags = r.i32();
     e.on = r.i32();
@@ -231,6 +241,9 @@ struct StateRaw
     std::vector<std::array<int, 4>> eq;
     std::array<UnitRaw, 10> units;
     int b5f18 = 0;
+    int b500 = 1;                     // the byte at plugin +0x500 (stored from version 24; a new instance has 1)
+    std::vector<std::uint16_t> text;  // the info text (UTF-16; an old state's RTF as the plugin shows it)
+    int fileVersion = 0;              // the version the state was saved with (S.ver: the same)
 
     int mget (int i) const noexcept
     {
@@ -258,6 +271,187 @@ int opInt (const UnitRaw& u, int off) noexcept
     return v;
 }
 
+// The plain text of an old state's info text (RTF, versions < 23), as the plugin shows it after loading such a state:
+// paragraph marks become CR, tabs four spaces, \'hh Windows-1252 characters; font / colour tables and other
+// destinations are skipped; the last paragraph mark is dropped (REA_rodada190su §1.4, checked on FL's 412 old presets)
+std::vector<std::uint16_t> rtfPlainText (const std::vector<std::uint8_t>& raw)
+{
+    static const std::uint16_t cp1252[32] = { 0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039,
+                                              0x152, 0x8d, 0x17d, 0x8f, 0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+                                              0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178 };
+    const auto ansi = [] (unsigned c) { return (std::uint16_t) (c >= 0x80 && c < 0xa0 ? cp1252[c - 0x80] : c); };
+    std::string t (raw.begin(), std::find (raw.begin(), raw.end(), (std::uint8_t) 0));
+    std::vector<std::uint16_t> out;
+    std::vector<int> skip; // group depths whose text is not shown
+    int depth = 0, uc = 1, pending = 0;
+    std::size_t i = 0;
+    const auto skipping = [&skip] { return ! skip.empty(); };
+    const auto skipGroup = [&skip, &depth] {
+        if (skip.empty() || skip.back() != depth)
+            skip.push_back (depth);
+    };
+    while (i < t.size())
+    {
+        const auto ch = (unsigned char) t[i];
+        if (ch == '{')
+        {
+            ++depth, ++i;
+            continue;
+        }
+        if (ch == '}')
+        {
+            if (! skip.empty() && skip.back() == depth)
+                skip.pop_back();
+            --depth, ++i;
+            continue;
+        }
+        if (ch == '\r' || ch == '\n')
+        {
+            ++i;
+            continue;
+        }
+        if (ch == '\\')
+        {
+            if (++i >= t.size())
+                break;
+            const auto c = t[i];
+            if (c == '\\' || c == '{' || c == '}')
+            {
+                if (! skipping())
+                    out.push_back ((std::uint16_t) c);
+                ++i;
+                continue;
+            }
+            if (c == '\'')
+            {
+                const auto hex = t.substr (i + 1, 2);
+                i += 3;
+                if (! skipping() && hex.size() == 2 && std::isxdigit ((unsigned char) hex[0]) && std::isxdigit ((unsigned char) hex[1]))
+                    out.push_back (ansi ((unsigned) std::stoi (hex, nullptr, 16)));
+                continue;
+            }
+            if (c == '*')
+            {
+                skipGroup();
+                ++i;
+                continue;
+            }
+            auto j = i;
+            while (j < t.size() && std::isalpha ((unsigned char) t[j]))
+                ++j;
+            const auto word = t.substr (i, j - i);
+            auto k = j;
+            if (k < t.size() && (t[k] == '-' || std::isdigit ((unsigned char) t[k])))
+                for (++k; k < t.size() && std::isdigit ((unsigned char) t[k]); ++k) {}
+            const auto arg = t.substr (j, k - j);
+            if (k < t.size() && t[k] == ' ')
+                ++k;
+            i = k;
+            if (word == "fonttbl" || word == "colortbl" || word == "stylesheet" || word == "info" || word == "pict")
+            {
+                skipGroup();
+                continue;
+            }
+            if (skipping())
+                continue;
+            if (word == "par" || word == "line")
+                out.push_back ('\r');
+            else if (word == "tab")
+                out.insert (out.end(), 4, (std::uint16_t) ' ');
+            else if (word == "u" && ! arg.empty() && arg != "-")
+            {
+                const auto n = std::atoi (arg.c_str());
+                out.push_back ((std::uint16_t) (n < 0 ? n + 65536 : n));
+                pending = uc;
+            }
+            else if (word == "uc" && ! arg.empty() && arg != "-")
+                uc = std::atoi (arg.c_str());
+            continue;
+        }
+        ++i;
+        if (skipping())
+            continue;
+        if (pending > 0)
+        {
+            --pending;
+            continue;
+        }
+        out.push_back (ansi (ch));
+    }
+    if (! out.empty() && out.back() == '\r')
+        out.pop_back();
+    return out;
+}
+
+// A map or waveshaper curve of an old state takes the plugin's length normalisation at load (total time 1: every
+// time × 1/total, rounded to float32; a negative time then reads 0), as the plugin re-saves it
+void normaliseLength (EnvRaw& e)
+{
+    double total = 0.0;
+    for (const auto& p : e.pts)
+        total += p.dt;
+    if (total > 0.0 && total != 1.0)
+    {
+        const auto scale = 1.0 / total;
+        for (auto& p : e.pts)
+            p.dt = (double) F (p.dt * scale);
+    }
+    for (auto& p : e.pts)
+        p.dt = std::max (p.dt, 0.0);
+}
+
+// FL 2026's factory presets of versions 5–16 whose sound LYNX's engine does not match yet (round 190su's per-preset gate:
+// C5 against the installation's DLL, residual above −60 dB, or the DLL itself faults on the state). Their states are
+// read exactly — the result equals FL's own re-save — but the engine differs on these patches, so they stay unreadable
+// ("This preset could not be read") until the engine follow-up; FNV-1a 64 of the whole state.
+bool knownEngineMismatch (const std::vector<std::uint8_t>& blob) noexcept
+{
+    static constexpr std::uint64_t hashes[] {
+        0xc57c01e292612364ull, // v5 Brass/Greasy (engine -38.5 dB)
+        0x7d80b3a26d198866ull, // v5 Brass/Smooth 3 (engine -25.8 dB)
+        0x06b3d7c8b994d841ull, // v5 Brass/Smooth (engine -31.8 dB)
+        0xdb1b729a22559b22ull, // v5 Guitar/Electric 2 (engine -52.6 dB)
+        0xc2f02b76eeebaa10ull, // v5 Guitar/Electric (engine -45.5 dB)
+        0xda3ac398cc0675eaull, // v5 Orchestral/Orchestral 2 (engine -19.2 dB)
+        0xe8f835fe78857035ull, // v5 Pad/Atlan (engine -27.3 dB)
+        0x279ca8b341ce30faull, // v5 Pad/Gandalf the white (engine 1.4 dB)
+        0x80e63583cb555513ull, // v5 Pad/Icaria (engine 0.0 dB)
+        0xb52b196b2c11c333ull, // v5 Pad/Lemuria (engine -14.5 dB)
+        0x4a54286aae4da89bull, // v5 Sequence/2-steppa (engine -52.2 dB)
+        0x4f8dd68663cff5a0ull, // v5 Short synth/Basic subtracting 5 (engine -12.6 dB)
+        0xe8d76e20077cb699ull, // v5 Short synth/Trance pluck 2 (engine -21.8 dB)
+        0xeb4520361ddf221cull, // v5 Synth string/Classic sweeper (FL's DLL faults on it)
+        0xfb1279046e9bcb47ull, // v5 Synth string/Sweeper (engine 1.8 dB)
+        0x850d3e0854244fc7ull, // v6 Brass/Majesty (engine -4.4 dB)
+        0x41c9ff0983fd4449ull, // v6 Brass/Smooth 4 (engine -29.7 dB)
+        0x25444a30a4d935faull, // v6 Sequence/Grinder (engine -27.6 dB)
+        0xb803ece639951fedull, // v6 Sequence/Power (engine -2.5 dB)
+        0x68b51f66eb74f7d7ull, // v6 Sequence/Pulstar 2 (engine -24.4 dB)
+        0xb9fc0641c8290b62ull, // v7 Pad/Synth 3 (engine -3.3 dB)
+        0x0746df3739b4f7e9ull, // v7 Sequence/Big layer (engine -8.3 dB)
+        0xb0623792673c45e5ull, // v7 Short synth/Hyper resonant (engine -13.3 dB)
+        0x8a986fde18ca9cfdull, // v7 Short synth/Popcorn (engine -1.7 dB)
+        0x7ebf368662c62895ull, // v7 Synth string/Bee drone (engine -14.8 dB)
+        0x724be018a207145full, // v7 Synth string/Saw to square (engine -46.1 dB)
+        0x827ab8c62dd3879eull, // v13 Arp/Countdown 2 (engine -47.9 dB)
+        0xb1ee057f0e7c2f5eull, // v13 Arp/Echoes (engine -56.1 dB)
+        0x68147b627090351full, // v13 Arp/Trance pluck (engine -20.0 dB)
+        0xa7bf3e677081c59eull, // v13 Sequence/Hydronium (engine -9.8 dB)
+        0x508230e7530392c2ull, // v14 Arp/Echoes 2 (engine -29.0 dB)
+        0x1fa07b325b733c9aull, // v14 Orchestral/Pizzicato (engine 6.9 dB)
+        0xa97230875802ceedull, // v14 Pad/CRT display (engine -38.7 dB)
+        0x1f6d5cb62caa0761ull, // v15 Arp/Stairs (engine -2.0 dB)
+    };
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    for (const auto x : blob)
+        h = (h ^ x) * 0x100000001b3ull;
+    return std::find (std::begin (hashes), std::end (hashes), h) != std::end (hashes);
+}
+
+// Reads a Sytrus state into today's model (REA_rodada11 §1, REA_rodada190su for versions 5–16). An old state is read
+// the way the plugin's own loader reads it: what the version did not store takes the values the loader sets (flag
+// block, reverb, EQ band types, filter type) or a new instance's (+0x500), and the operator / filter blocks, point
+// records and info text are moved to today's layout — S then holds exactly what the plugin would save again.
 bool parseState (const std::vector<std::uint8_t>& blob, StateRaw& S)
 {
     if (blob.size() < 8)
@@ -265,7 +459,10 @@ bool parseState (const std::vector<std::uint8_t>& blob, StateRaw& S)
     std::memcpy (&S.v0, blob.data(), 4);
     const auto v = (int) (S.v0 > 0xffff ? S.v0 >> 16 : S.v0);
     S.ver = v;
-    if (v < 0x11 || v > 64) // operator block layout of version ≥ 17 (all FL 20+ states)
+    S.fileVersion = v;
+    if (v < 5 || v > 64) // below 5 the stream is not compressed (no such state in FL's data)
+        return false;
+    if (v < 0x11 && knownEngineMismatch (blob))
         return false;
     auto body = inflateZlib (blob.data() + 4, blob.size() - 4);
     if (! body)
@@ -273,13 +470,31 @@ bool parseState (const std::vector<std::uint8_t>& blob, StateRaw& S)
     Reader r { body->data(), body->size() };
     S.main = r.raw (962);
     S.p4f0 = r.i32();
-    S.b4f4 = r.u8();
-    S.b4f5 = r.u8();
+    S.b4f4 = v > 5 ? r.u8() : 0;
+    S.b4f5 = v > 6 ? r.u8() : 0;
     S.b4f6 = v > 12 ? r.u8() : 0;
-    S.b4f7 = r.raw (1 + (v > 14 ? 4 : 0) + (v > 17 ? 3 : 0) + (v > 18 ? 1 : 0));
+    // the flag block at +0x4F7: the loader's values, then the bytes the version stored (1 / 5 / 8 / 9 from 14 / 15 / 18 / 19)
+    S.b4f7 = { 0, 0, 1, 0, 0, 1, 0, 1, 0 };
+    if (v > 13)
+    {
+        const auto stored = r.raw ((std::size_t) (1 + (v > 14 ? 4 : 0) + (v > 17 ? 3 : 0) + (v > 18 ? 1 : 0)));
+        std::copy (stored.begin(), stored.end(), S.b4f7.begin());
+    }
     for (auto& d : S.delay)
         d = r.raw (23);
-    S.rev = r.raw (0x25 + (v > 10 ? 1 : 0));
+    if (v < 10)
+    {
+        // no reverb before version 10: the loader's (lowcut 75, highcut 40, predelay 0, room 40, diffusion 100, decay 15,
+        // damping 40, colour 2, wet 25; off)
+        const std::int32_t rv[9] { 75, 40, 0, 40, 100, 15, 40, 2, 25 };
+        S.rev.assign (38, 0);
+        std::memcpy (S.rev.data(), rv, sizeof (rv));
+    }
+    else
+    {
+        S.rev = r.raw (0x25 + (v > 10 ? 1 : 0));
+        S.rev.resize (38, 0);
+    }
     S.eqmode = r.i32();
     for (int k = 0; k < 3; ++k)
     {
@@ -289,13 +504,15 @@ bool parseState (const std::vector<std::uint8_t>& blob, StateRaw& S)
         S.eq.push_back (e);
     }
     if (v < 0x17)
-        r.raw ((std::size_t) std::max (0, r.i32()));
+        S.text = rtfPlainText (r.raw ((std::size_t) std::max (0, r.i32())));
     else
     {
         std::size_t nn = r.u8();
         if (nn == 255)
             nn = (std::size_t) std::max (0, r.i32());
-        r.raw (2 * nn);
+        const auto t = r.raw (2 * nn);
+        for (std::size_t k = 0; k + 1 < t.size(); k += 2)
+            S.text.push_back ((std::uint16_t) (t[k] | (t[k + 1] << 8)));
     }
     if (! r.ok)
         return false;
@@ -305,23 +522,150 @@ bool parseState (const std::vector<std::uint8_t>& blob, StateRaw& S)
         for (auto& p : U.p)
             p = r.i32();
         if (u < 6)
-            U.op = r.raw (0x828);
+        {
+            if (v >= 0x11)
+                U.op = r.raw (0x828);
+            else
+            {
+                // today's operator block: ratio, offset, i32, 256 harmonic levels, 256 phases, 5 shape ints, 8 flags
+                const auto old = r.raw (v < 8 ? 0xe7 : 0x428);
+                if (! r.ok)
+                    return false;
+                U.op.assign (0x828, 0);
+                const auto move = [&U, &old] (std::size_t from, std::size_t to, std::size_t count) {
+                    std::copy (old.begin() + (std::ptrdiff_t) from, old.begin() + (std::ptrdiff_t) (from + count), U.op.begin() + (std::ptrdiff_t) to);
+                };
+                if (v < 8)
+                {
+                    // versions 5–7: 24 harmonics; the i32 at +8 and the flags sit at the end of the record (7 flag bytes)
+                    move (0, 0, 8);
+                    move (0xdc, 8, 4);
+                    move (8, 0xc, 0x60);
+                    move (0x68, 0x40c, 0x60);
+                    move (0xc8, 0x80c, 0x14);
+                    move (0xe0, 0x820, 7);
+                }
+                else
+                {
+                    // versions 8–16: 128 harmonics
+                    move (0, 0, 0xc);
+                    move (0xc, 0xc, 0x200);
+                    move (0x20c, 0x40c, 0x200);
+                    move (0x40c, 0x80c, 0x1c);
+                }
+            }
+        }
         else if (u < 9)
         {
-            U.f = r.raw (0x30);
+            // before version 9 the filter record is 0x29 bytes (no filter type: Chocolate, 0)
+            U.f = r.raw (v < 9 ? 0x29 : 0x30);
+            U.f.resize (0x30, 0);
             if (! readEnv (r, U.shape))
                 return false;
-            U.fbits = r.u8();
+            if (v < 0x11)
+                normaliseLength (U.shape);
+            U.fbits = v < 12 ? 0 : r.u8();
         }
         U.art.resize ((std::size_t) kArts[u]);
         for (auto& a : U.art)
+        {
             if (! readArt (r, a))
                 return false;
+            if (v < 0x11)
+                for (auto& m : a.maps)
+                    normaliseLength (m);
+        }
     }
-    if (v > 0x17)
-        r.u8();
+    S.b500 = v > 0x17 ? r.u8() : 1;
     S.b5f18 = v > 0x18 ? r.u8() : 0;
     return r.ok;
+}
+
+// The state in today's layout (version 25, the one FL 2026 writes), stored zlib blocks
+std::vector<std::uint8_t> writeState (const StateRaw& S)
+{
+    std::vector<std::uint8_t> b;
+    const auto put = [&b] (const void* p, std::size_t n) { b.insert (b.end(), (const std::uint8_t*) p, (const std::uint8_t*) p + n); };
+    const auto i32 = [&put] (std::int32_t x) { put (&x, 4); };
+    const auto f32 = [&put] (float x) { put (&x, 4); };
+    const auto f64 = [&put] (double x) { put (&x, 8); };
+    const auto u8 = [&b] (int x) { b.push_back ((std::uint8_t) x); };
+    const auto bytes = [&b] (const std::vector<std::uint8_t>& v, std::size_t n) {
+        for (std::size_t k = 0; k < n; ++k)
+            b.push_back (k < v.size() ? v[k] : 0);
+    };
+    const auto env = [&] (const EnvRaw& e) {
+        i32 (e.kind);
+        i32 (3);
+        i32 ((std::int32_t) e.pts.size());
+        for (const auto& p : e.pts)
+        {
+            f64 (p.dt);
+            f64 (p.y);
+            f32 (p.t);
+            put (p.fl, 4);
+        }
+        i32 (e.flags);
+        i32 (e.on);
+        i32 (e.decay);
+        i32 (e.loop);
+        i32 (e.sus);
+    };
+    bytes (S.main, 962);
+    i32 (S.p4f0);
+    u8 (S.b4f4);
+    u8 (S.b4f5);
+    u8 (S.b4f6);
+    bytes (S.b4f7, 9);
+    for (const auto& d : S.delay)
+        bytes (d, 23);
+    bytes (S.rev, 38);
+    i32 (S.eqmode);
+    for (int k = 0; k < 3; ++k)
+        for (int j = 0; j < 4; ++j)
+            i32 (k < (int) S.eq.size() ? S.eq[(std::size_t) k][(std::size_t) j] : 0);
+    if (S.text.size() < 255)
+        u8 ((int) S.text.size());
+    else
+        u8 (255), i32 ((std::int32_t) S.text.size());
+    for (const auto c : S.text)
+        u8 (c & 0xff), u8 (c >> 8);
+    for (int u = 0; u < 10; ++u)
+    {
+        const auto& U = S.units[(std::size_t) u];
+        for (const auto p : U.p)
+            i32 (p);
+        if (u < 6)
+            bytes (U.op, 0x828);
+        else if (u < 9)
+        {
+            bytes (U.f, 0x30);
+            env (U.shape);
+            u8 (U.fbits);
+        }
+        for (const auto& a : U.art)
+        {
+            i32 (3);
+            i32 (a.fl);
+            f32 (a.envdepth);
+            f32 (a.lfodepth);
+            env (a.env);
+            for (const auto k : a.knobs)
+                i32 (k);
+            env (a.lfo);
+            for (const auto k : a.lfoP)
+                i32 (k);
+            i32 (a.lfo5);
+            for (const auto& m : a.maps)
+                env (m);
+        }
+    }
+    u8 (S.b500);
+    u8 (S.b5f18);
+    std::vector<std::uint8_t> out { 0x03, 0x00, 0x19, 0x00 };
+    const auto z = zlibStored (b);
+    out.insert (out.end(), z.begin(), z.end());
+    return out;
 }
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -703,6 +1047,34 @@ struct LfoWave
 // FFT (radix 2, double): real forward / inverse with numpy's conventions (irfft ignores the imaginary parts of the DC
 // and Nyquist bins and divides by N)
 
+// the FFT's twiddles for one size and direction: cos / sin of 2πk/n (round 190pz: the two sizes Sytrus uses, 4 096 and
+// 16 384, are made once per process — Engine::Impl's constructor asks for them off the audio thread — instead of a
+// thread_local cache that each thread, the audio thread and the workers included, filled on its first note; the values
+// are the same)
+std::vector<cd> makeTwiddles (std::size_t n, bool inverse)
+{
+    std::vector<cd> w (n / 2);
+    for (std::size_t k = 0; k < n / 2; ++k)
+    {
+        const auto ang = 2.0 * kPi * (double) k / (double) n * (inverse ? 1.0 : -1.0);
+        w[k] = cd (std::cos (ang), std::sin (ang));
+    }
+    return w;
+}
+
+const std::vector<cd>& twiddles (std::size_t n, bool inverse)
+{
+    static const std::array<std::vector<cd>, 4> common { makeTwiddles (4096, false), makeTwiddles (4096, true), makeTwiddles (16384, false),
+                                                         makeTwiddles (16384, true) };
+    if (n == 4096 || n == 16384)
+        return common[(n == 16384 ? 2u : 0u) + (inverse ? 1u : 0u)];
+    thread_local std::map<std::pair<std::size_t, bool>, std::vector<cd>> other; // (no other size is used)
+    auto& w = other[{ n, inverse }];
+    if (w.size() != n / 2)
+        w = makeTwiddles (n, inverse);
+    return w;
+}
+
 void fft (std::vector<cd>& a, bool inverse)
 {
     const auto n = a.size();
@@ -715,18 +1087,7 @@ void fft (std::vector<cd>& a, bool inverse)
         if (i < j)
             std::swap (a[i], a[j]);
     }
-    // twiddles cached per size and direction (FFT lengths are 4 096 and 16 384 only)
-    thread_local std::map<std::pair<std::size_t, bool>, std::vector<cd>> cache;
-    auto& w = cache[{ n, inverse }];
-    if (w.size() != n / 2)
-    {
-        w.resize (n / 2);
-        for (std::size_t k = 0; k < n / 2; ++k)
-        {
-            const auto ang = 2.0 * kPi * (double) k / (double) n * (inverse ? 1.0 : -1.0);
-            w[k] = cd (std::cos (ang), std::sin (ang));
-        }
-    }
+    const auto& w = twiddles (n, inverse);
     for (std::size_t len = 2; len <= n; len <<= 1)
     {
         const auto step = n / len;
@@ -751,9 +1112,10 @@ std::vector<cd> rfft (const double* x, std::size_t n)
     return a;
 }
 
-std::vector<double> irfft (const std::vector<cd>& X, std::size_t n)
+// irfft into the caller's buffers (round 190pz: the audio thread's band-limited tables, no allocation once they hold n)
+void irfftInto (const std::vector<cd>& X, std::size_t n, std::vector<cd>& a, std::vector<double>& y)
 {
-    std::vector<cd> a (n);
+    a.assign (n, cd());
     a[0] = cd (X[0].real(), 0.0);
     for (std::size_t k = 1; k < n / 2; ++k)
     {
@@ -762,9 +1124,16 @@ std::vector<double> irfft (const std::vector<cd>& X, std::size_t n)
     }
     a[n / 2] = cd (X[n / 2].real(), 0.0);
     fft (a, true);
-    std::vector<double> y (n);
+    y.resize (n);
     for (std::size_t i = 0; i < n; ++i)
         y[i] = a[i].real() / (double) n;
+}
+
+std::vector<double> irfft (const std::vector<cd>& X, std::size_t n)
+{
+    std::vector<cd> a;
+    std::vector<double> y;
+    irfftInto (X, n, a, y);
     return y;
 }
 
@@ -2914,6 +3283,7 @@ struct Voice
     bool isSlave = false;
     double fs = 44100;
     float vel = 0.78125f, relvel = 1.0f, fvol = 1, fpan = 0, notePan = 0, initVol = 1;
+    double fcut = 0.0, fres = 0.0; // FL's Final.FCut / FRes (the note's Mod X / Y, −1…1; round 190pr)
     float pitch = 0, master = 1, base = 0, rampMax = 0, panMax = 0;
     float uvol = 1, upan = 0.5f, uphase = 0, udet = 1, envvar = 1.0f / 128, fxpan = 0, w34 = 1;
     double unisonX = 0.5;
@@ -3043,6 +3413,15 @@ struct BandTable
 struct Engine::Impl
 {
     float nextLiveRef = NAN; // (round 167a)
+    // automated main-page values (round 190pi, Engine::setMainValue): master level / LFO / pitch (main ints 0…2) and
+    // Mod X / Y (190 / 191); INT_MIN = the patch's own
+    int ov[5] { INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN };
+    static int ovSlot (int i) noexcept { return i >= 0 && i <= 2 ? i : i == 190 ? 3 : i == 191 ? 4 : -1; }
+    int mval (int i) const noexcept
+    {
+        const auto k = ovSlot (i);
+        return k >= 0 && ov[k] != INT_MIN ? ov[k] : P->S.mget (i);
+    }
     std::shared_ptr<const Patch> keep;
     const Patch* P = nullptr;
     double fs = 44100.0;
@@ -3071,6 +3450,8 @@ struct Engine::Impl
     std::vector<double> Mdl, Mdr, Fdl, Fdr;
     std::vector<BandTable> bands;
     std::uint64_t bandStamp = 0;
+    std::vector<cd> bandX, bandA; // (round 190pz) bandLimited's scratch, sized in configure
+    std::vector<double> bandG, bandY;
     Post post;
     long long fxTail = 0, tailLen = 0, silentOut = 0;
     bool runningTime = false;
@@ -3157,6 +3538,17 @@ struct Engine::Impl
         act.reserve (poolSize);
         bands.clear();
         bands.reserve (32);
+        (void) twiddles (16384, true), (void) twiddles (4096, true); // (round 190pz: made here, off the audio thread)
+        bandX.reserve (16384 / 2 + 1), bandG.reserve (16384 / 2 + 1), bandA.reserve (16384), bandY.reserve (16384);
+        // (round 190pz) bandLimited's table slots made here with their room, empty, so it does not allocate on the audio
+        // thread: an empty slot never matches and has the oldest stamp (0), so it is taken first. The slots are a cache
+        // of pure functions of (operator, band, size): which one is kept or rebuilt never changes a sample. 64: a chord
+        // and a line with their release tails held up to ~45 at once (24 used to be filled before reusing; past them
+        // every table in use got a new slot, allocated); more than 64 at once still adds slots as before
+        bands.reserve (64);
+        bands.resize (64);
+        for (auto& b : bands)
+            b.t.reserve ((std::size_t) (renderMode ? 16384 : 4096) + 1);
         counter = 0;
         noise = 0;
         hasLastPitch = false;
@@ -3229,11 +3621,14 @@ struct Engine::Impl
         auto& b = bands[(std::size_t) pick];
         b.op = u, b.lo = (int) lo, b.hi = (int) hi, b.M = Nb, b.users = 1, b.stamp = ++bandStamp;
         const auto& full = spectrum (u);
-        std::vector<cd> X ((std::size_t) Nb / 2 + 1);
+        // (round 190pz: the scratch buffers below hold the largest size from configure on: no allocation here)
+        auto& X = bandX;
+        X.resize ((std::size_t) Nb / 2 + 1);
         const auto scale = (double) Nb / 16384.0;
         for (int k = 0; k <= Nb / 2; ++k)
             X[(std::size_t) k] = full[(std::size_t) k] * scale;
-        std::vector<double> g ((std::size_t) Nb / 2 + 1, 0.0);
+        auto& g = bandG;
+        g.assign ((std::size_t) Nb / 2 + 1, 0.0);
         for (long long k = 0; k < lo && k <= Nb / 2; ++k)
             g[(std::size_t) k] = 1.0;
         if (lo <= hi)
@@ -3248,7 +3643,8 @@ struct Engine::Impl
                 g[(std::size_t) k] *= ((double) hi * 0.3183098861837907) * std::sin ((double) k * (kPi / (double) hi)) / (double) k;
         for (int k = 0; k <= Nb / 2; ++k)
             X[(std::size_t) k] *= g[(std::size_t) k];
-        const auto y = irfft (X, (std::size_t) Nb);
+        irfftInto (X, (std::size_t) Nb, bandA, bandY);
+        const auto& y = bandY;
         b.t.resize ((std::size_t) Nb + 1);
         for (int i = 0; i < Nb; ++i)
         {
@@ -3274,7 +3670,7 @@ struct Engine::Impl
     void artsInit (Voice& v)
     {
         const auto& S = P->S;
-        const auto ml = gCurve (S.mget (1), 128);
+        const auto ml = gCurve (mval (1), 128);
         for (int i = 0; i < kNumArts; ++i)
         {
             const auto& d = P->arts[(std::size_t) i];
@@ -3312,14 +3708,7 @@ struct Engine::Impl
         if (hasRand && ! d.mapDefault[4])
             a.stat = a.combine (a.stat, m[4].mapValue (rand));
         a.stat = a.combine (a.stat, m[5].mapValue (unisonX));
-        a.ntabs = 0;
-        const int mxy[2] { S.mget (190), S.mget (191) };
-        for (int j = 0; j < 2; ++j)
-            if (! d.mapDefault[(std::size_t) (2 + j)])
-            {
-                const auto ix = std::clamp<long long> (rnd (mxy[j] + 0.0 * 256.0), 0, 512); // Final.FCut/FRes = 0 in LYNX
-                a.tabs[a.ntabs++] = m[(std::size_t) (2 + j)].mapValue ((double) ix / 512.0);
-            }
+        artTabs (a, v.fcut, v.fres);
         auto& e = a.env;
         e.init();
         a.lfo.env.init();
@@ -3360,6 +3749,22 @@ struct Engine::Impl
         noteOnValue (a, on, pre);
         a.first = true;
         (void) v;
+    }
+
+    // the Mod X / Y map values of an articulator (its X / Y tables at the main page's Mod X / Y)
+    void artTabs (ArtSt& a, double fcut, double fres) const noexcept
+    {
+        const auto& d = *a.d;
+        const auto& m = d.maps;
+        a.ntabs = 0;
+        const int mxy[2] { mval (190), mval (191) };
+        const double fl[2] { fcut, fres }; // (round 190pr: the voice's Final.FCut / FRes; 0 before)
+        for (int j = 0; j < 2; ++j)
+            if (! d.mapDefault[(std::size_t) (2 + j)])
+            {
+                const auto ix = std::clamp<long long> (rnd (mxy[j] + fl[j] * 256.0), 0, 512);
+                a.tabs[a.ntabs++] = m[(std::size_t) (2 + j)].mapValue ((double) ix / 512.0);
+            }
     }
 
     // the articulator's value at note-on: base + first envelope level (pre) × depth, LFO, maps
@@ -3566,10 +3971,10 @@ struct Engine::Impl
         v.fs = fsv;
         v.vel = nt.vel, v.relvel = nt.relvel;
         v.fvol = nt.fvol, v.fpan = nt.fpan;
-        v.pitch = F (100.0 * nt.key + nt.cents - 6000.0) + F (S.mget (2) * 100);
+        v.pitch = F (100.0 * nt.key + nt.cents - 6000.0) + F (mval (2) * 100);
         v.notePitch = v.pitch, v.noteFinal = 100.0 * nt.key + nt.cents - 6000.0, v.slide = {};
         v.slide.anchor (nextLiveRef);
-        v.master = gCurve (S.mget (0), 128);
+        v.master = gCurve (mval (0), 128);
         v.tick = tick;
         v.base = F (523.251130601197 / fsv);
         v.rampMax = F (0.01 * 44100 / fsv);
@@ -4532,7 +4937,7 @@ struct Engine::Impl
         if (countFree() < nu)
             return;
         const bool grouped = S.b4f4 != 0 && (S.mget (173) >= 2 || S.mget (177) > 0);
-        const auto curPitch = F (100.0 * note.key + note.cents - 6000.0) + F (S.mget (2) * 100);
+        const auto curPitch = F (100.0 * note.key + note.cents - 6000.0) + F (mval (2) * 100);
         const auto pflag = S.b4f7at (1);
         const bool porta = hasLastPitch && ((pflag != 0) != (note.colour == 14));
         NoteCtx nt { note.key, note.cents, note.velocity, note.releaseVelocity, 1.0f, note.pan,
@@ -4557,6 +4962,7 @@ struct Engine::Impl
             v->key = (int) std::lround (note.key);
             v->isSlave = false;
             v->notePan = note.pan;
+            v->fcut = note.fcut, v->fres = note.fres;
             // FL velocity → Init.Vol = (11^(vel/100) − 1)/10 (REA_rodada28 §4.1, inference), used only with link velocity
             v->initVol = (float) ((std::pow (11.0, 1.28 * std::clamp ((double) note.velocity, 0.0, 1.0)) - 1.0) / 10.0);
             setupVoice (*v, nt, u);
@@ -4752,6 +5158,14 @@ bool stateUsable (const std::vector<std::uint8_t>& state)
     return parseState (state, S);
 }
 
+std::optional<std::vector<std::uint8_t>> upgradeState (const std::vector<std::uint8_t>& state)
+{
+    StateRaw S;
+    if (! parseState (state, S) || S.fileVersion >= 0x11)
+        return std::nullopt;
+    return writeState (S);
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // the main settings page (REA_rodada74 §3): controls of Sytrus's "Main settings" tab (names and ranges from the
 // plugin's form), each an int of the main block (index = offset / 4) or, for PORTA, a byte of the flag block
@@ -4825,6 +5239,11 @@ std::optional<std::vector<std::uint8_t>> settingsBody (const std::vector<std::ui
     StateRaw S;
     if (! parseState (state, S))
         return std::nullopt;
+    if (S.fileVersion < 0x11) // an old layout: its values in today's
+    {
+        const auto current = writeState (S);
+        return inflateZlib (current.data() + 4, current.size() - 4);
+    }
     auto body = inflateZlib (state.data() + 4, state.size() - 4);
     if (! body || body->size() < 962 + 4 + 3 + 2)
         return std::nullopt;
@@ -4863,6 +5282,8 @@ bool setSetting (std::vector<std::uint8_t>& state, int setting, int value)
     const auto& t = allSettings();
     if (setting < 0 || setting >= (int) t.size())
         return false;
+    if (auto current = upgradeState (state)) // an edited old state is stored in today's layout
+        state = std::move (*current);
     auto body = settingsBody (state);
     if (! body)
         return false;
@@ -4942,7 +5363,58 @@ void Engine::slideTo (double toCents, float samples) noexcept
         }
 }
 
+// FL's host moves InitLevels.Vol / Pan of the sounding voices during a slide note (FL 2026 renders of Sytrus, round 190pi):
+// with link velocity Sytrus' Final.Vol = Init.Vol · channel volume follows it at the next block (renderBlock), and
+// Final.Pan always does; the velocity Sytrus read at note on (velocity map, options) stays
+void Engine::setNoteLevels (int key, float velocity, float pan) noexcept
+{
+    const auto vol = velocity >= 0.0f ? (float) ((std::pow (11.0, 1.28 * std::clamp ((double) velocity, 0.0, 1.0)) - 1.0) / 10.0) : -1.0f;
+    for (auto* v : impl->act)
+        if (v->key == key && v->state < 5)
+        {
+            if (vol >= 0.0f)
+                v->initVol = vol;
+            if (! std::isnan (pan))
+                v->notePan = pan;
+        }
+}
+
 void Engine::setNextLiveRef (float ref) noexcept { impl->nextLiveRef = ref; }
+
+// FL's automation of the main page (round 190pi, Overcome's intro: its "Cut" / "Res" / "Vol" clips on Sytrus' parameters 18 /
+// 19 / 0 [EXEC: FL 2026 renders of the intro's Sytrus channels with each clip, within 0.2 dB per 2 s]): the next notes start
+// with it, the sounding voices take the master level, the LFO level and the Mod X / Y map positions at once
+void Engine::setMainValue (int mainIndex, int value) noexcept
+{
+    const auto k = Impl::ovSlot (mainIndex);
+    if (k < 0 || impl->P == nullptr)
+        return;
+    if (impl->ov[k] == value)
+        return;
+    impl->ov[k] = value;
+    for (auto* v : impl->act)
+    {
+        if (mainIndex == 0)
+        {
+            v->master = gCurve (value, 128);
+            for (int s = 0; s < v->nslaves; ++s)
+                v->slaves[s]->master = v->master;
+        }
+        else if (mainIndex == 1)
+            for (auto& a : v->arts)
+                a.lfodepth = (double) gCurve (value, 128);
+        else if (mainIndex == 190 || mainIndex == 191) // (FL's renders of Overcome's intro: the sounding voices follow)
+        {
+            for (auto& a : v->arts)
+                if (a.d != nullptr)
+                    impl->artTabs (a, v->fcut, v->fres);
+            for (int s = 0; s < v->nslaves; ++s)
+                for (auto& a : v->slaves[s]->arts)
+                    if (a.d != nullptr)
+                        impl->artTabs (a, v->slaves[s]->fcut, v->slaves[s]->fres);
+        }
+    }
+}
 
 void Engine::followPitch (float now) noexcept
 {
@@ -5057,6 +5529,7 @@ public:
         tempo.store (bpm > 0 ? bpm : 120.0);
         channelCents.store (channel.sampler.pitch * 100.0f);
         mono.store (channel.maxPolyphony == 1); // FL tells the generator its Max polyphony, never the Mono box (round 168l: 0xf6f240 → 0xfed7c0)
+        engineRev.store (channel.engineRev);
         const bool render = offlineRendering();
         if (channel.pluginState == loadedState && loadedRate == rate.load() && loadedMode == render)
             return;
@@ -5080,6 +5553,14 @@ public:
         nextPorta = porta;
     }
 
+    // the note's Mod X / Y (0…1, 0.5 = none) are FL's Final.FCut / FRes (−1…1) of its voices (round 190pr, engine revision 3
+    // on: Overcome's "Vinyl Click" plays 1111 four-tick notes whose Mod Y sets each click's level)
+    void setNextNoteModulation (float modX, float modY) noexcept override
+    {
+        nextFcut = std::clamp (2.0 * (double) modX - 1.0, -1.0, 1.0);
+        nextFres = std::clamp (2.0 * (double) modY - 1.0, -1.0, 1.0);
+    }
+
     void noteOn (int key, float velocity) noexcept override
     {
         take();
@@ -5094,6 +5575,9 @@ public:
         p.pan = nextPan;
         // LYNX's per-note porta flag inverts the patch's PORTA button, as FL's note colour 14 does (§6.4; inference)
         p.colour = nextPorta ? 14 : 0;
+        if (engineRev.load() >= 3)
+            p.fcut = nextFcut, p.fres = nextFres;
+        nextFcut = 0.0, nextFres = 0.0;
         p.id = ++serial;
         // (round 190ej: a scheduled note's voices carry its note id, so its end releases only them, as FL's Voice_Release)
         if (const auto note = startingNoteId(); note != 0)
@@ -5117,6 +5601,36 @@ public:
         take();
         if (engine != nullptr)
             engine->slideTo (100.0 * std::clamp (key, 0, 127) - 6000.0 + (double) channelCents.load() + (double) cents, samples);
+    }
+
+    // FL's automation clips on Sytrus' own parameters (round 190pi; Overcome's intro "Cut" / "Res" / "Vol" clips): the
+    // main page's master level (0), master LFO (1), master pitch (2), Mod X (18) and Mod Y (19), from 0…1 to the
+    // control's range (sytrus::settings) as FL's host turns a clip's value into the parameter's
+    void setParameter (int index, float value) noexcept override
+    {
+        if (! std::isfinite (value))
+            return;
+        const auto slot = ! sytrus::automatable (index) ? -1 : index <= 2 ? index : index - 15;
+        if (slot < 0)
+            return;
+        static constexpr int mainIndex[5] { 0, 1, 2, 190, 191 }, low[5] { 0, -128, -24, 0, 0 }, high[5] { 160, 128, 24, 512, 512 };
+        const auto v = (double) std::clamp (value, 0.0f, 1.0f);
+        automated[(std::size_t) slot] = low[slot] + (int) std::lround (v * (double) (high[slot] - low[slot]));
+        take();
+        if (engine != nullptr)
+            engine->setMainValue (mainIndex[slot], automated[(std::size_t) slot]);
+    }
+
+    // FL's slide notes move the sounding notes' velocity (as Init.Vol) and pan (issue #236; FL 2026 renders of Sytrus,
+    // round 190pi: Overcome's Flute starts at velocity 0 and its slide notes bring it up)
+    void voiceProperty (int key, int prop, float value) noexcept override
+    {
+        if (! std::isfinite (value) || (prop != 0 /* vfx::Prop::velocity */ && prop != 2 /* vfx::Prop::pan */))
+            return;
+        take();
+        if (engine != nullptr)
+            engine->setNoteLevels (key, prop == 0 ? std::clamp (value, 0.0f, 1.0f) : -1.0f,
+                                   prop == 2 ? std::clamp (value, -1.0f, 1.0f) : std::nanf (""));
     }
 
     void noteOff (int key) noexcept override
@@ -5177,6 +5691,10 @@ private:
             delete retired.exchange (engine.release());
             engine.reset (e);
             quiet = 1 << 30;
+            static constexpr int mainIndex[5] { 0, 1, 2, 190, 191 };
+            for (int k = 0; k < 5; ++k) // (automated values outlive a rebuilt engine)
+                if (automated[(std::size_t) k] != INT_MIN)
+                    engine->setMainValue (mainIndex[k], automated[(std::size_t) k]);
         }
     }
 
@@ -5193,8 +5711,11 @@ private:
     std::atomic<bool> mode { false };
     float nextPan = 0.0f, nextCents = 0.0f;
     bool nextPorta = false;
+    double nextFcut = 0.0, nextFres = 0.0;   // (round 190pr: the next note's Final.FCut / FRes)
+    std::atomic<int> engineRev { 2 };       // ChannelDef::engineRev (3: the notes' Mod X / Y reach the voices)
     std::int64_t serial = 0;
     long long quiet = 1 << 30;
+    std::array<int, 5> automated { INT_MIN, INT_MIN, INT_MIN, INT_MIN, INT_MIN }; // (round 190pi, audio thread)
 };
 } // namespace
 

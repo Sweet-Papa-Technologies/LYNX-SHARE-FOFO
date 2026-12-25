@@ -70,7 +70,11 @@ enum class Channels : int
     stereo,
     monoMerged,
     monoLeft,
-    monoRight
+    monoRight,
+    // Issue #289 (round 190sw, a LYNX extra; FL Studio renders stereo only): one file with a channel per device output, as
+    // the inserts' hardware output targets (Mixer › output box) and the Master's own target fill them; WAV, FLAC or AIFF
+    // (core/HardwareOutput.h hardwareExportLayout). Stems stay stereo.
+    hardwareOutputs
 };
 
 struct Options
@@ -91,6 +95,11 @@ struct Options
     int loops = 1;                 // how many times the range plays (1..16)
     Stems stems = Stems::none;
     bool stemsIncludeMaster = false; // with stems: also the full mix
+    // FL 2026 26.1.6 (#22573, round 190vt QW-F10): "Split mixer tracks" › Current — also the stem of FL's Current track (what
+    // the track it takes in gives after its effects); off by default. Saved ("stemsCurrent"). `currentSource`: that track (the
+    // Mixer's, AudioEngine::getCurrentTrackSource; −1 / 0 = the Master), set by the export, not saved.
+    bool stemsIncludeCurrent = false;
+    int currentSource = -1;
     bool normalize = false;          // peak to 0 dBFS
     bool masterEffects = true;       // the Master insert's effects
     // FL's "Enable insert effects" (on by default; WAVRenderForm InputFXBox, REA round 167j §4): off = the inserts'
@@ -127,6 +136,9 @@ struct Options
     // markers and each section becomes a file named after its marker ("<name> - 02 Verse"); with stems, each section
     // gets its stems. Song range only (markerSections).
     bool sections = false;
+    // Round 190ol (LYNX's own, off by default): "One file per section" — the same, cut at the Sections lane's sections
+    // (core/Sections.h) instead of the markers; each file is named after its section. Wins over `sections` when both are on.
+    bool songSections = false;
     // Issue #215 (round 190ng): the file name's template with wildcards (core/ExportNaming.h; "$project" = as before)
     std::string nameTemplate = "$project";
 
@@ -207,6 +219,12 @@ Song makeRenderSong (const Song& song, const Options& o, std::int64_t tailTicks,
 
 // The selection exists (loop region set and inside the song).
 bool hasSelection (const Song& song) noexcept;
+// Round 190pr: the spans [from, to) of the song an export of it plays, in order. Song::exportMarkers on (FL 2026's
+// render): from the first Start marker (else bar 1) to the song's end, over every Marker skip's section; Marker pauses
+// and marker loops are not followed. Off: the whole song, { 0, end }
+std::vector<std::pair<std::int64_t, std::int64_t>> exportSpans (const Song& song);
+// (round 190sv) the spans of FL's actions alone, before exportSpans cuts them to the LYNX =START / =END markers (issue #304)
+std::vector<std::pair<std::int64_t, std::int64_t>> exportSpansFlActions (const Song& song);
 
 // Inserts that get sound: a channel goes to them or another insert sends to them (Master excluded). Round 190gh (B7):
 // also the inserts fed only by extra outputs — a hosted multi-output instrument's Connections (as the engine plays
@@ -296,10 +314,21 @@ Song makeSectionSong (const Song& song, const Section& section);
 Options sectionOptions (Options o);
 // Whether an export with `o` is split by sections: the option is on, the range is the song and it has markers.
 bool exportsSections (const Song& song, const Options& o);
+// Round 190ol: the Sections lane's sections as export sections (in song order; a gap between two is not exported)
+std::vector<Section> laneSections (const Song& song);
+// The sections an export with `o` writes: the lane's with "One file per section", else the markers' (empty: one file)
+std::vector<Section> exportSections (const Song& song, const Options& o);
 
 // "<base> - <NN> <name>" (no extension: the stems of a section add theirs): the number is the section's place, two
 // digits (three from 100 sections on) so the files sort in song order; illegal file name characters replaced.
 std::string sectionBaseName (const std::string& base, int number, int count, const std::string& name);
+
+// Round 190vt (QW-F10, FL 26.1.6 #22573): "Split mixer tracks" › Current — true when the export writes the Current track's
+// stem (asked, mixer-track stems, and the song has FL's Current track). Its song: the Current track's source alone
+// (`source`, the Mixer's selected track; the Master — the full mix — for 0, −1 or the Current track itself) with the Current
+// track's effects after its own (as many as fit in the slots); the Current track's EQ is not applied.
+bool includesCurrentStem (const Song& song, const Options& o);
+Song currentStemSong (const Song& song, int source);
 
 // How many files an export writes with `o`: one per format, times the stems (and the full mix), times the sections.
 int fileCount (const Song& song, const Options& o, const std::vector<int>& onlyTracks = {});
@@ -321,6 +350,9 @@ std::vector<Preset> presetsFromText (const std::string& text);
 // by name.
 std::vector<Preset> withPreset (std::vector<Preset> presets, Preset preset);
 std::vector<Preset> withoutPreset (std::vector<Preset> presets, const std::string& name);
+// Issue #355 (round 190td): the preset named `from` named `to` (cleaned) with its choices; another preset already named
+// `to` is replaced, as Save as replaces it. Unchanged when `from` is not there or `to` is no name.
+std::vector<Preset> withPresetRenamed (std::vector<Preset> presets, const std::string& from, const std::string& to);
 
 // "Same as last time": what the last export was made with and where it went (the full path of the file chosen then,
 // extension included). `file` empty = nothing was exported yet.
@@ -347,7 +379,7 @@ float normalizeGain (float peak) noexcept;
 
 // Mono choices: the result goes to `left` (right is left untouched for stereo).
 void toChannels (float* left, const float* right, int n, Channels mode) noexcept;
-inline int channelCount (Channels mode) noexcept { return mode == Channels::stereo ? 2 : 1; }
+inline int channelCount (Channels mode) noexcept { return mode == Channels::stereo || mode == Channels::hardwareOutputs ? 2 : 1; }
 
 // "m:ss" (or "h:mm:ss") for the total time line.
 std::string formatDuration (double seconds);

@@ -1,11 +1,15 @@
 #include "core/Templates.h"
+#include "core/Utf8Path.h"
 
 #include "core/Effects.h"
 #include "core/PlaylistOps.h"
 #include "core/SynthPresets.h"
 
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
 #include <optional>
+#include <system_error>
 
 namespace lynx
 {
@@ -55,6 +59,16 @@ void notes (Pattern& p, int channel, std::initializer_list<std::array<int, 3>> l
         p.notes.push_back (n);
     }
 }
+
+// The "Default" new project (the New project window's first entry, and a File > New that follows LYNX's default): the
+// channel set with its inserts and the Master limiter, and EMPTY steps (round 170h2: the four-on-the-floor is the "Basic
+// beat" template). The "Empty" template is FL's: one Sampler channel on the Master, added below.
+Song defaultChannelsProject()
+{
+    auto s = Song::makeDefault();
+    s.patterns[0].notes.clear();
+    return s;
+}
 } // namespace
 
 std::vector<std::string> templateNames()
@@ -69,8 +83,19 @@ Song makeTemplate (int index)
 
     if (index == 0)
     {
+        // FL's Empty template (Data/Templates/Empty/Empty.flp, checked in FL 2026 in round 190qj): one Sampler channel with
+        // no sample (a sample dropped on it fills it) on the Master ("---", no insert), an empty pattern, empty inserts,
+        // nothing on the Master (no limiter: that is the "Basic with limiter" template's), 140 BPM
         auto s = Song::makeDefault();
+        s.channels.clear();
+        ChannelDef sampler;
+        sampler.name = "Sampler";
+        sampler.instrument = InstrumentKind::sampler;
+        sampler.mixerTrack = 0;
+        s.channels.push_back (sampler);
         s.patterns[0].notes.clear();
+        s.mixer[0].effects.clear();
+        s.bpm = 140.0;
         return s;
     }
 
@@ -129,7 +154,17 @@ std::string legalProjectName (const std::string& name)
     out.erase (0, first);
     while (! out.empty() && (out.back() == ' ' || out.back() == '.'))
         out.pop_back();
-    return out.empty() ? "Untitled" : out;
+    if (out.empty())
+        return "Untitled";
+    // round 190ue (PR #373): the names Windows keeps for its devices ("CON", "nul.backup", "COM1"...) can't be a file or a
+    // folder there, also with an extension; they get a '_' so a project saved on Linux or macOS opens on Windows too
+    auto stem = out.substr (0, out.find ('.'));
+    for (auto& c : stem)
+        c = (char) std::toupper ((unsigned char) c);
+    const auto numbered = stem.size() == 4 && (stem.compare (0, 3, "COM") == 0 || stem.compare (0, 3, "LPT") == 0) && stem[3] >= '1' && stem[3] <= '9';
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || numbered)
+        out.insert (stem.size(), "_");
+    return out;
 }
 
 std::string newProjectPath (const NewProjectSetup& setup, const char* extension)
@@ -141,6 +176,59 @@ std::string newProjectPath (const NewProjectSetup& setup, const char* extension)
         folder.pop_back();
     const auto name = legalProjectName (setup.name);
     return folder + "/" + (setup.ownFolder ? name + "/" : std::string()) + name + extension;
+}
+
+std::string projectFolderSavePath (const std::string& chosenFile, const char* extension)
+{
+    const auto slash = chosenFile.find_last_of ("/\\");
+    auto dir = slash == std::string::npos ? std::string() : slash == 0 ? std::string ("/") : chosenFile.substr (0, slash);
+    auto name = slash == std::string::npos ? chosenFile : chosenFile.substr (slash + 1);
+    const std::string ext (extension);
+    const auto lower = [] (std::string t) {
+        for (auto& c : t)
+            c = (char) std::tolower ((unsigned char) c);
+        return t;
+    };
+    if (name.size() > ext.size() && lower (name.substr (name.size() - ext.size())) == lower (ext))
+        name.erase (name.size() - ext.size());
+    name = legalProjectName (name);
+    for (auto& c : dir)
+        if (c == '\\')
+            c = '/';
+    while (dir.size() > 1 && dir.back() == '/')
+        dir.pop_back();
+    const auto last = dir.find_last_of ('/');
+    const auto dirName = last == std::string::npos ? dir : dir.substr (last + 1);
+    const auto prefix = dir.empty() ? std::string() : dir == "/" ? dir : dir + "/";
+    return prefix + (dirName == name ? std::string() : name + "/") + name + ext;
+}
+
+std::string freeProjectName (const std::string& folder, const std::string& base, bool ownFolder, const char* extension)
+{
+    // FL 2026's "Save as" window for a new project (TNewProjForm, seen in round 190qj): the name is filled in as
+    // "Project_1", "Project_2"... (the first whose project folder is not there yet); a name of the user's that is taken
+    // gets FL's "_2", "_3"... (as File › Save new version: "Song" -> "Song_2")
+    const auto series = base.find_first_not_of (" \t") == std::string::npos;
+    const auto stem = series ? std::string ("Project") : legalProjectName (base);
+    const auto candidate = [&] (int n) { return n == 0 ? stem : stem + "_" + std::to_string (series ? n : n + 1); };
+    NewProjectSetup setup;
+    setup.folder = folder;
+    setup.ownFolder = ownFolder;
+    std::error_code ec;
+    for (int n = series ? 1 : 0; n < 10000; ++n)
+    {
+        setup.name = candidate (n);
+        const auto path = newProjectPath (setup, extension);
+        if (path.empty())
+            return setup.name; // (not saved yet: no folder to clash with)
+        const auto file = upath::fromUtf8 (path);
+        if (std::filesystem::exists (file, ec))
+            continue;
+        if (ownFolder && std::filesystem::exists (file.parent_path(), ec)) // (an empty or older folder there too)
+            continue;
+        return setup.name;
+    }
+    return candidate (series ? 1 : 0);
 }
 
 void applySetup (Song& song, const NewProjectSetup& setup)
@@ -232,13 +320,13 @@ std::string NewProjectDefaults::toText() const
     const char* chain = master == MasterChain::empty ? "empty" : master == MasterChain::clipper ? "clipper" : "default";
     return "newInserts=" + std::to_string (inserts) + "\nnewMasterChain=" + chain + "\nnewCleanMixer=" + (cleanMixer ? "1" : "0")
            + "\nplaylistTracks=" + std::to_string (playlistTracks) + "\nnewAutoCrossfades=" + (autoCrossfades ? "1" : "0")
-           + "\nnewLinkTracks=" + (linkTracks ? "1" : "0") + "\n";
+           + "\nnewLinkTracks=" + (linkTracks ? "1" : "0") + "\nnewClipLaunchStrips=" + (clipLaunchStrips ? "1" : "0") + "\n";
 }
 
 bool NewProjectDefaults::ownsKey (const std::string& key)
 {
     return key == "newInserts" || key == "newMasterChain" || key == "newCleanMixer" || key == "playlistTracks" || key == "newAutoCrossfades"
-           || key == "newLinkTracks";
+           || key == "newLinkTracks" || key == "newClipLaunchStrips";
 }
 
 void NewProjectDefaults::readKey (const std::string& key, const std::string& value)
@@ -266,6 +354,8 @@ void NewProjectDefaults::readKey (const std::string& key, const std::string& val
         autoCrossfades = value != "0";
     else if (key == "newLinkTracks")
         linkTracks = value == "1";
+    else if (key == "newClipLaunchStrips") // (round 190oo CS O-2)
+        clipLaunchStrips = value == "1";
 }
 
 void applyNewProjectDefaults (Song& song, const NewProjectDefaults& defaults)
@@ -312,6 +402,30 @@ void applyNewProjectDefaults (Song& song, const NewProjectDefaults& defaults)
     song.playTruncatedNotes = true; // (on in FL's Empty template and new projects)
     song.muteRunsEffects = true;    // (FL's muted insert, round 190y)
     song.patternClipTakeover = true; // (FL's pattern clip takeover, issue #158)
+    song.slideNoteProps = true;      // (FL's slide notes move velocity, pan and Mod X / Y too, issue #236)
+    song.exportMarkers = true;       // (FL's export follows the Start and skip markers, round 190pr)
+}
+
+int linkClipLaunchStrips (Song& song, int tracks)
+{
+    autolink::setOn (song, true);
+    int linked = 0;
+    const auto last = std::min (tracks, (int) song.mixer.size() - 1);
+    for (int t = 0; t < last; ++t)
+    {
+        const auto mixer = t + 1;
+        if (t < (int) song.playlistTracks.size() && song.playlistTracks[(std::size_t) t].mode != PlaylistTrackMode::unassigned)
+            continue;
+        if (t < (int) song.channels.size() && song.channels[(std::size_t) t].mixerTrack == mixer
+            && trackmodes::makeInstrumentTrack (song, t, t))
+        {
+            ++linked;
+            continue;
+        }
+        if (trackmodes::canLinkToMixerTrack (song, t, mixer) && trackmodes::linkToMixerTrack (song, t, mixer))
+            ++linked;
+    }
+    return linked;
 }
 
 NewProjectDefaults& newProjectDefaults()
@@ -323,8 +437,9 @@ NewProjectDefaults& newProjectDefaults()
 Song makeNewProject (int templateIndex)
 {
     // round 170h2 (user decision): the default new project is FL's way — the channels, their inserts and the Master
-    // limiter, with EMPTY steps (the four-on-the-floor stays in the "Basic beat" template)
-    auto song = makeTemplate (templateIndex < 0 ? 0 : templateIndex);
+    // limiter, with EMPTY steps (the four-on-the-floor stays in the "Basic beat" template). The built-in "Empty" template
+    // (index 0) is a single Sampler instead, as FL's.
+    auto song = templateIndex < 0 ? defaultChannelsProject() : makeTemplate (templateIndex);
     applyNewProjectDefaults (song, newProjectDefaults());
     adoptFlPluginLevels (song); // (the built-in templates hold no hosted plugin: every new project gets FL's levels)
     return song;

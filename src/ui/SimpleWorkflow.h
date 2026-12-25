@@ -32,6 +32,7 @@ public:
         std::function<void (juce::Component*, int)> setTitleAccessory; // the Playlist title bar's accessory (nullptr: none)
         std::function<void()> showLoops;                   // the sample browser, to drag loops onto the timeline
         std::function<void()> toggleLoops;                 // round 190lx (DS-42): the Loops dock shown / hidden
+        std::function<void()> toggleSections;              // round 190ol (P1): the Sections lane (adds the first section)
         // round 190ch: the Lyrics / Notes panel (the main window's, the same in every layout), Reference match, and a
         // new project from the "Start from" list
         std::function<void()> toggleLyrics;
@@ -87,6 +88,11 @@ public:
     void lookChanged();
 
     void showChooser();
+    // Round 190uq (Discord 12-03, sidthenugget: "the Add button in the main menu doesnt add a new track, but it is added to
+    // the channel rack"): the main menu's Add › in the Simple layout, where a track is its instrument. "Add track..." (the
+    // New-track chooser, as the round + and + Add track) and the Channel rack's sound list, each sound picked making a new
+    // Instrument (a sample: Sampler) track, as the chooser's Instrument tile does.
+    void addTrackMenuItems (juce::PopupMenu& menu);
     void hideChooser();
     bool isChooserShowing() const noexcept;
     // "Start from" (round 190ch, ui/StartFromPanel.h): LYNX's demo song and the templates, with a preview, over the
@@ -101,6 +107,9 @@ public:
     bool add (simpletracks::Request request);
     // Files dropped on the timeline below the tracks (slice S4): one new track each (MIDI: one per MIDI track), from `tick`.
     void dropFiles (const juce::StringArray& files, std::int64_t tick);
+    // round 190sa (BandLab): a sound dropped on the timeline: a new instrument track named `name` (else the kind's
+    // default name), its four-bar clip at `tick`, as the New track chooser's instrument; false when refused (said why)
+    bool dropSound (ChannelDef channel, const juce::String& name, std::int64_t tick);
 
     // The Finish dock (slice S8, ui/FinishDock.h): the Master looks, on the right of the Playlist
     void showFinish();
@@ -120,6 +129,10 @@ public:
     // timeline. Made the first time it shows.
     void trackSelected (int track);      // a click on a track header
     void showEffectsOfInsert (int insert); // "+FX" on a header: the dock, on its Effects tab, for the track of `insert`
+    // round 190qp: a double-clicked clip of an instrument track: the dock, on its Editor tab, for that track (the clip's
+    // pattern is the current one, so the tab shows it). False when the dock can't show it (not a Simple instrument /
+    // sampler track).
+    bool openNotesOf (int track);
     void toggleDock();                   // Ctrl+Alt+L
     void cycleDockTab();                 // Shift+Tab
     bool isDockShowing() const noexcept;
@@ -188,6 +201,7 @@ private:
     std::unique_ptr<juce::Component> startFrom, lyricsButton; // round 190ch
     std::unique_ptr<juce::Component> automationButton;        // round 190jr
     std::unique_ptr<juce::Component> loopsButton;             // round 190lx (DS-42)
+    std::unique_ptr<juce::Component> sectionsButton;          // round 190ol (P1)
     std::unique_ptr<juce::Button> tunerButton;                // round 190ke
     juce::Component::SafePointer<juce::Component> tunerBox;   // the open tuner's call-out (null: closed)
     std::unique_ptr<Chooser> chooser;

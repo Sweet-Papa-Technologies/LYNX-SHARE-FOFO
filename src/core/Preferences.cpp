@@ -64,6 +64,19 @@ std::map<std::string, std::string> parseKeyValues (const std::string& text)
     return out;
 }
 
+std::string encodeSettingsPath (const std::string& path)
+{
+    // (a trailing separator keeps the spaces before it: parseKeyValues only trims the end of the value)
+    return ! path.empty() && (path.back() == ' ' || path.back() == '\t') ? path + "/" : path;
+}
+
+std::string decodeSettingsPath (const std::string& value)
+{
+    if (value.size() > 1 && value.back() == '/' && (value[value.size() - 2] == ' ' || value[value.size() - 2] == '\t'))
+        return value.substr (0, value.size() - 1);
+    return value;
+}
+
 // --- autosave ---------------------------------------------------------------------------------------------------
 
 const std::vector<int>& autosaveIntervals()
@@ -709,8 +722,10 @@ MidiPrefs MidiPrefs::fromText (const std::string& text)
             m.port = std::clamp (toInt (trim (parts[3]), -1), -1, 255);
             m.scene = std::max (-1, toInt (trim (parts[4]), -1));
             // the actions a mapping for every project may have (RemoteAction: sceneLaunch 2, stopAllClips 4, play 5 ...
-            // metronome 9), a controller 0..127 or a key 256..383
-            const auto action = m.action == 2 || (m.action >= 4 && m.action <= 9);
+            // metronome 9; round gap190og: also those remotemap::canBeGlobal took since — round 190kc's crossfader
+            // positions and relative strip 10 ... 16, and overdub, loop, punch-in, punch-out 18 ... 21), a controller
+            // 0..127 or a key 256..383
+            const auto action = m.action == 2 || (m.action >= 4 && m.action <= 16) || (m.action >= 18 && m.action <= 21);
             const auto number = (m.number >= 0 && m.number < 128) || (m.number >= 256 && m.number < 384);
             if (action && number && (m.action != 2 || m.scene >= 0)
                 && std::find (p.globalMappings.begin(), p.globalMappings.end(), m) == p.globalMappings.end())
@@ -765,6 +780,7 @@ std::vector<int> visiblePlugins (const std::vector<PluginRow>& rows, const std::
             case PluginFilter::effects: if (r.instrument || r.status == PluginStatus::failed) continue; break;
             case PluginFilter::favourites: if (! r.favourite) continue; break;
             case PluginFilter::failed: if (r.status == PluginStatus::ok) continue; break;
+            case PluginFilter::hidden: if (! r.hidden) continue; break;
             case PluginFilter::all: break;
         }
 

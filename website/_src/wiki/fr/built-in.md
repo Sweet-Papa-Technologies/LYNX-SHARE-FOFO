@@ -1,5 +1,5 @@
 ---
-source: 7ca5e689db
+source: 37d38b692d
 ---
 ![La palette d'ajout rapide : les instruments à gauche, les effets à droite, chacun marqué intégré ou moteur FL intégré](/assets/img/wiki/quickadd.webp)
 
@@ -56,14 +56,14 @@ La fidélité de chaque moteur à l'original est indiquée moteur par moteur, d'
 
 ## Moteurs qui demandent votre installation de FL Studio
 
-LYNX SHARE ne contient ni code, ni audio, ni données d'onde d'Image-Line. Certains moteurs ont besoin des ondes, samples, impulsions ou tables qui appartiennent au plugin original, et les lisent dans votre propre installation de FL Studio pendant qu'ils tournent.
+LYNX SHARE ne contient ni code, ni audio, ni données d'onde d'Image-Line. Certains moteurs ont besoin des ondes, samples, impulsions ou tables qui appartiennent au plugin original, et les lisent dans votre propre installation de FL Studio pendant qu'ils tournent. Sans FL Studio, ils jouent des jeux de données propres à LYNX SHARE : ils fonctionnent donc sur n'importe quel ordinateur, mais ne sonnent pas exactement comme l'original. FL Keys joue alors ses propres « Rhodes », « Grand Piano » et « Roto Organ » ; son « mda Piano » a besoin de FL Studio.
 
 | Type | Moteurs |
 |---|---|
 | Instruments | FL Keys, DirectWave, BassDrum, Toxic Biohazard, FL Slayer, MiniSynth, Kepler, Transistor Bass, Sawer, Autogun, Fruity DrumSynth Live, BooBass, Harmor, Harmless, GMS, Morphine |
 | Effets | Hardcore, Maximus, Soundgoodizer, Fruity Convolver, Distructor, Vocodex |
 
-Si les fichiers sont introuvables, l'ajout d'un tel moteur peut échouer avec un message indiquant que les fichiers de données d'une installation de FL Studio sont introuvables ou illisibles.
+Le menu de la fenêtre du canal fait passer un canal de l'un à l'autre avec `Utiliser les données de FL Studio` et `Utiliser les données propres à LYNX SHARE`. Les presets d'usine de FL Studio, les types de compresseur rack de Harmless et Harmor et les presets A à D de Soundgoodizer ont besoin de l'installation.
 
 ## Remplaçants des plugins tiers
 
@@ -81,7 +81,7 @@ L'interrupteur est `Remplacer les plugins manquants par des équivalents LYNX SH
 - Les instruments manquants ne sont pas encore remplacés. Un plugin d'instrument manquant devient un synthé intégré choisi d'après le nom du canal.
 - L'automation des paramètres du plugin d'origine est conservée mais ne pilote pas le remplaçant.
 - Les packs FLEX sont chiffrés et ne sont jamais ouverts. Un canal FLEX reçoit un patch de synthé choisi d'après le nom de son preset.
-- Un insert a 10 slots d'effet.
+- Un insert a jusqu'à 25 slots d'effet (dix sont affichés, la liste défile).
 
 ## Voir aussi
 

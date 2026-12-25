@@ -1,4 +1,5 @@
 #include "core/EscClose.h"
+#include "engine/SafeWrite.h"
 #include "ui/WindowOwner.h"
 #include "core/HostKeyGate.h"
 #include "ui/NativeChild.h"
@@ -162,6 +163,62 @@ std::vector<ThreadCpu> threadCpuList()
     CloseHandle (snapshot);
    #endif
     return out;
+}
+
+int setThreadPriorities (const std::vector<std::string>& nameParts, bool messageThread, int priority)
+{
+    int changed = 0;
+   #if JUCE_WINDOWS
+    using GetDescription = HRESULT (WINAPI*) (HANDLE, PWSTR*);
+    static const auto getDescription = (GetDescription) (void*) GetProcAddress (GetModuleHandleW (L"kernel32.dll"), "GetThreadDescription");
+    const auto snapshot = CreateToolhelp32Snapshot (TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return 0;
+    THREADENTRY32 entry {};
+    entry.dwSize = sizeof (entry);
+    const auto self = GetCurrentProcessId(), me = GetCurrentThreadId();
+    for (auto ok = Thread32First (snapshot, &entry); ok; ok = Thread32Next (snapshot, &entry))
+    {
+        if (entry.th32OwnerProcessID != self)
+            continue;
+        const auto thread = OpenThread (THREAD_QUERY_INFORMATION | THREAD_SET_LIMITED_INFORMATION, FALSE, entry.th32ThreadID);
+        if (thread == nullptr)
+            continue;
+        auto wanted = messageThread && entry.th32ThreadID == me;
+        // ("module:<name>": a thread that starts in that module, e.g. a graphics driver's own threads)
+        for (const auto& part : nameParts)
+            if (! wanted && part.rfind ("module:", 0) == 0)
+            {
+                using Query = LONG (WINAPI*) (HANDLE, int, void*, ULONG, ULONG*);
+                static const auto query = reinterpret_cast<Query> (reinterpret_cast<void*> (GetProcAddress (GetModuleHandleW (L"ntdll.dll"), "NtQueryInformationThread")));
+                void* start = nullptr;
+                HMODULE module = nullptr;
+                wchar_t path[MAX_PATH] = {};
+                if (query != nullptr && query (thread, 9 /* ThreadQuerySetWin32StartAddress */, &start, sizeof (start), nullptr) >= 0
+                    && GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR) start, &module)
+                    && GetModuleFileNameW (module, path, MAX_PATH) > 0)
+                    wanted = juce::File (juce::String (path)).getFileName().containsIgnoreCase (juce::String (part.substr (7)));
+            }
+        if (! wanted && getDescription != nullptr)
+        {
+            PWSTR text = nullptr;
+            if (SUCCEEDED (getDescription (thread, &text)) && text != nullptr)
+            {
+                const auto name = juce::String (text);
+                LocalFree (text);
+                for (const auto& part : nameParts)
+                    wanted = wanted || name.contains (juce::String (part));
+            }
+        }
+        if (wanted && SetThreadPriority (thread, priority))
+            ++changed;
+        CloseHandle (thread);
+    }
+    CloseHandle (snapshot);
+   #else
+    juce::ignoreUnused (nameParts, messageThread, priority);
+   #endif
+    return changed;
 }
 
 std::uint64_t processCpuCycles()
@@ -362,7 +419,22 @@ void applyOwnership (juce::Component& window)
 
     if (auto* top = dynamic_cast<juce::TopLevelWindow*> (&window))
         if (auto* peer = top->getPeer())
+        {
+           #if JUCE_LINUX || JUCE_BSD
+            // Round 190rd (perf 9, plugin / editor window open time): JUCE's X11 setIcon reads the icon pixel by pixel
+            // (Image::getPixelAt, then a colour and a mask pixmap) and sends it as _NET_WM_ICON: the 512 px logo cost ~90 M
+            // instructions (~25 ms) on every editor window opened, 90 % of a native editor's open. A 128 px icon (what a
+            // task bar or a window switcher shows) is 16 times less, and a window keeps the one its native window got.
+            const auto stamp = (juce::int64) (juce::pointer_sized_int) peer;
+            if ((juce::int64) window.getProperties().getWithDefault ("lynxIconPeer", 0) != stamp)
+            {
+                peer->setIcon (logoAt (128));
+                window.getProperties().set ("lynxIconPeer", stamp);
+            }
+           #else
             peer->setIcon (logoImage());
+           #endif
+        }
    #if JUCE_WINDOWS
     auto* owner = mainWindow().getComponent();
     if (owner == nullptr || owner == &window || window.getWindowHandle() == nullptr || owner->getWindowHandle() == nullptr)
@@ -692,7 +764,7 @@ bool gpuRenderingEnabled()
 void setGpuRenderingEnabled (bool on)
 {
     gpuSetting = on ? 1 : 0;
-    platform::settingsFile ("gpu-rendering.txt").replaceWithText (on ? "1" : "0");
+    safewrite::replaceWithText (platform::settingsFile ("gpu-rendering.txt"), on ? "1" : "0");
     for (int i = juce::ComponentPeer::getNumPeers(); --i >= 0;)
         if (auto* peer = juce::ComponentPeer::getPeer (i))
         {
@@ -823,8 +895,10 @@ int juceKeyCodeOf (WPARAM vk)
 
 // The window holding the focus when it is in a hosted plugin's view inside one of LYNX's secondary windows (not the
 // main window); nullptr otherwise
-juce::Component* windowOfFocusedPluginView()
+juce::Component* windowOfFocusedPluginView (bool* throughHostingWindow = nullptr)
 {
+    if (throughHostingWindow != nullptr)
+        *throughHostingWindow = false;
     const auto focus = GetFocus();
     if (focus == nullptr)
         return nullptr;
@@ -844,8 +918,29 @@ juce::Component* windowOfFocusedPluginView()
         return nullptr; // (not a LYNX window)
     if (window == main)
         return nullptr;
+    const auto isPluginWindow = [] (const juce::Component& c) { return (bool) c.getProperties().getWithDefault ("lynxPluginWindow", false); };
+    // Hotfix 0.1.31.2 (round 190ra): JUCE hosts a VST / VST3 view in a window of its own (the hosting component's
+    // "Inner", a native child of the plugin window: LYNX's first window up from the plugin's view). The plugin window is
+    // the nearest one above it that is a plugin window; a key a plugin window's option gives to the host first goes there.
+    // Before, the hosting window stopped the search, so "LYNX first" never took a key from a VST / VST3 view.
+    if (GetAncestor (root, GA_ROOT) != root && ! isPluginWindow (*window))
+    {
+        juce::Component* above = nullptr;
+        for (auto h = GetAncestor (root, GA_PARENT); h != nullptr && h != GetDesktopWindow() && above == nullptr; h = GetAncestor (h, GA_PARENT))
+            for (int i = 0; i < juce::ComponentPeer::getNumPeers(); ++i)
+                if (auto* peer = juce::ComponentPeer::getPeer (i); peer != nullptr && peer->getNativeHandle() == (void*) h)
+                    above = &peer->getComponent();
+        if (above != nullptr && above != main && isPluginWindow (*above))
+        {
+            if (throughHostingWindow != nullptr)
+                *throughHostingWindow = true;
+            wchar_t cls[64] = {};
+            GetClassNameW (focus, cls, 63);
+            return juce::String (cls).containsIgnoreCase ("edit") ? nullptr : above;
+        }
+    }
     // a native child panel (the Channel rack, issue #116) is LYNX's own, not a plugin's view
-    if (GetAncestor (root, GA_ROOT) != root && ! (bool) window->getProperties().getWithDefault ("lynxPluginWindow", false))
+    if (GetAncestor (root, GA_ROOT) != root && ! isPluginWindow (*window))
         return nullptr;
     if (focus != root)
     {
@@ -920,11 +1015,14 @@ std::bitset<256> takenAsPlainKey;
 
 bool hostTakesKey (WPARAM vk)
 {
-    auto* window = windowOfFocusedPluginView();
+    bool hosted = false;
+    auto* window = windowOfFocusedPluginView (&hosted);
     if (window == nullptr || vk >= 256)
         return false;
     takenAsPlainKey[vk] = hostTakesPlainKey (vk, *window);
-    return takenAsPlainKey[vk] || hostTakesShortcut (vk);
+    // (round 190ra: in a view JUCE hosts, only the plain keys the window's option gives to the host; shortcuts keep going
+    // to the plugin first, as in 0.1.31.1, and come back to LYNX when it leaves them unused)
+    return takenAsPlainKey[vk] || (! hosted && hostTakesShortcut (vk));
 }
 
 void hostKeyRepeats (WPARAM vk)
@@ -966,6 +1064,8 @@ LRESULT CALLBACK pluginKeyProc (int code, WPARAM removal, LPARAM data)
 } // namespace
 #endif
 
+void closeModalWindows() { juce::ModalComponentManager::deleteInstance(); }
+
 bool modalDialogOpen()
 {
     return juce::ModalComponentManager::getInstance()->getNumModalComponents() > 0;
@@ -996,6 +1096,51 @@ void setPluginViewPlainKeyHandler (std::function<bool (juce::Component&)> allows
     plainKeysAllowed = std::move (allows);
     plainKeyHandler = std::move (first);
     plainKeyLeftHandler = std::move (left);
+}
+
+bool postKeyToPluginViewForTest (juce::Component& window, int vk)
+{
+   #if JUCE_WINDOWS
+    auto view = static_cast<HWND> (window.getWindowHandle());
+    if (view == nullptr)
+        return false;
+    for (auto child = GetWindow (view, GW_CHILD); child != nullptr;)
+    {
+        while (child != nullptr && ! IsWindowVisible (child))
+            child = GetWindow (child, GW_HWNDNEXT);
+        if (child == nullptr)
+            break;
+        view = child;
+        child = GetWindow (child, GW_CHILD);
+    }
+    SetFocus (view);
+    const auto scan = (LPARAM) (MapVirtualKeyW ((UINT) vk, MAPVK_VK_TO_VSC) << 16);
+    PostMessageW (view, WM_KEYDOWN, (WPARAM) vk, 1 | scan);
+    PostMessageW (view, WM_KEYUP, (WPARAM) vk, 1 | scan | (1u << 30) | (1u << 31));
+    return true;
+   #else
+    juce::ignoreUnused (window, vk);
+    return false;
+   #endif
+}
+
+bool systemFocusInPluginView()
+{
+   #if JUCE_WINDOWS
+    return windowOfFocusedPluginView() != nullptr;
+   #else
+    return false;
+   #endif
+}
+
+juce::String focusedPluginViewForTest()
+{
+   #if JUCE_WINDOWS
+    auto* w = windowOfFocusedPluginView();
+    return w == nullptr ? juce::String ("none") : w->getName() + " [" + juce::String (typeid (*w).name()) + "]";
+   #else
+    return {};
+   #endif
 }
 
 void listenForKeysPluginLeaves (juce::Component& pluginEditor)
@@ -1056,6 +1201,11 @@ void linkedWindowFocused (juce::Component& window)
         return;
     listener.last = &window;
     linkedFocusHandler ((int) window.getProperties()["lynxLinkChannel"], (int) window.getProperties()["lynxLinkInsert"]);
+}
+
+void forwardUnusedPluginKeys (juce::Component& window)
+{
+    window.addKeyListener (&keyForwarder()); // (JUCE adds it once)
 }
 
 void keepAboveMainWindow (juce::Component& window)
@@ -1491,6 +1641,11 @@ void listenAsDocked (juce::DocumentWindow& window)
 void setEditorDock (Workspace* workspace)
 {
     editorDock = workspace;
+}
+
+juce::Component* editorDockArea()
+{
+    return editorDock;
 }
 
 void setEditorsDetached (bool detached)

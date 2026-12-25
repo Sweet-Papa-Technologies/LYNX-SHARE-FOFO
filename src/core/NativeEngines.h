@@ -10,6 +10,9 @@
 // start from LYNX's own defaults; the others say "requires FL Studio" in the menus when FL is not installed.
 
 #include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -59,6 +62,15 @@ struct FlAccess
     std::function<std::vector<std::uint8_t> (const std::string&)> readFile;
     std::function<std::vector<std::string> (const std::string& folder)> listPresets; // the preset files under a folder, sorted
     std::function<std::string (const std::vector<std::uint8_t>& wav, const std::string& name)> saveEmbedded; // (FL Keys' raw tables)
+    // Round 190ry (Q3 fluidity): set, available() answers each engine once and keeps the answer (the app's access, whose
+    // FL folders are fixed for the session: whether an engine can start from FL's files changes only with the install).
+    // Unset (the tests' accesses), every call looks again.
+    struct AvailabilityMemo
+    {
+        std::mutex lock;
+        std::map<std::pair<int, int>, bool> known; // (0 instrument / 1 effect, kind) -> available
+    };
+    std::shared_ptr<AvailabilityMemo> availability;
 };
 
 // A file of that installation by its path relative to %FLStudioFactoryData%; empty = not available
@@ -69,15 +81,31 @@ FlDataReader flDataReader (const FlAccess& fl);
 // read every version of their plugin's state); empty = FL not installed, or no preset for this plugin
 std::vector<std::string> presetCandidates (const std::string& presetFolder, bool generator, const FlAccess& fl);
 std::string defaultPresetPath (const std::string& presetFolder, bool generator, const FlAccess& fl);
+// whether presetCandidates would find any (round 190ry: no folder listing when a Default preset is there)
+bool hasPresetCandidate (const std::string& presetFolder, bool generator, const FlAccess& fl);
 
 // A channel of engine `kind` from one of its plugin's preset files (.fst, or Toxic's .tbio, GMS' .gmsynth, Morphine's
 // .mrp), named after the engine; nullopt when the file is not for this engine or LYNX can't read it (the preset arrows
 // of a channel window, round 167o).
 std::optional<ChannelDef> channelFromPresetFile (InstrumentKind kind, const std::string& path, const FlAccess& fl);
 
+// Issue #288 (round 190rc): the generator a preset file of FL's belongs to, whatever the folder it sits in: the plugin
+// an .fst names (event 0xC9: Sytrus, Harmor, 3x Osc, MIDI Out...; a channel preset of "Channel presets\3x Osc" too), or
+// Toxic's .tbio, GMS' .gmsynth, Morphine's .mrp. nullopt when it is not a generator LYNX plays natively (a hosted
+// plugin's .fst, an effect's, a damaged file).
+std::optional<InstrumentKind> presetKind (const std::string& path, const FlAccess& fl);
+// A new channel of that generator with the preset loaded and named after it (`presetName`; FL names the channel after
+// the preset), as FL's Browser opens a generator preset in a new channel. The mixer insert is left to the caller.
+std::optional<ChannelDef> channelFromAnyPreset (const std::string& path, const std::string& presetName, const FlAccess& fl);
+
 // The folder under Plugin presets\Generators that holds a channel kind's presets ("" = none): the engines above and
 // MIDI Out (the ◀ ▶ arrows of a channel window, round 167o).
 std::string presetFolderOf (InstrumentKind kind);
+
+// The file type of a kind's presets in its folder (issue #288, round 190rc): Toxic Biohazard's ".tbio", GMS' ".gmsynth",
+// Morphine's ".mrp", the others FL's ".fst". The channel window's preset list showed only .fst files, so these three
+// engines' menus held none of FL's presets.
+std::string presetExtensionOf (InstrumentKind kind);
 
 // Channel `current` with preset file `path` loaded, as FL does it from the ◀ ▶ arrows: the instrument's state comes
 // from the preset (MIDI Out keeps its channel and port), the channel keeps its own settings (mixer insert, volume, pan,
@@ -87,6 +115,30 @@ std::optional<ChannelDef> withPreset (const ChannelDef& current, const std::stri
 // Whether a new instance can be made on this PC
 bool available (const InstrumentEngine& e, const FlAccess& fl);
 bool available (const EffectEngine& e, const FlAccess& fl);
+
+// Round 190rh (core/NativeData.h): which data a channel's engine plays
+enum class DataSource
+{
+    notNeeded, // the engine reads no data file
+    fl,        // FL's, from this computer's installation
+    own,       // LYNX's own set, saved in the project as such
+    ownForFl,  // LYNX's own set in place of FL's, which is not on this computer (the project keeps FL's path)
+    missing    // FL's is not here and LYNX has no set of its own: silent
+};
+DataSource dataSource (const ChannelDef& channel);
+// The file (or folder) of this computer's FL installation the engine would read, when it is there and usable; "" otherwise
+std::string flDataPath (InstrumentKind kind, const FlAccess& fl);
+// Settings › Files › FL Studio folder: the engines that read data of FL's, and whether an installation has data this LYNX can
+// read for them (engine DLLs are checked as the engines check them: a build LYNX does not know counts as not readable)
+struct FlDataLine
+{
+    const char* name;
+    bool there = false, readable = false;
+};
+std::vector<FlDataLine> flDataReport (const FlAccess& fl);
+// Why an engine is not available here, for the menus ("needs FL Studio 2025 or 2026 for its samples"): English, "" when
+// it is available or the reason is only "FL Studio"
+std::string needsText (InstrumentKind kind);
 
 // A new channel / slot of that engine, or nullopt when it can't be made here (FL not installed, preset unreadable,
 // the engine's data files missing). The channel keeps its default name; mixerTrack is left to the caller.

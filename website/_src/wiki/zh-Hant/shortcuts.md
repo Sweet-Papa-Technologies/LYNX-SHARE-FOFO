@@ -1,11 +1,11 @@
 ---
-source: 98cfcfdbfe
+source: 45d25cc16d
 ---
 ![「管理快速鍵」視窗：可搜尋的動作清單，以及每個動作的按鍵](/assets/img/wiki/shortcuts.webp)
 
-這裡列的是 0.1.26 alpha 的預設按鍵。`說明 › 快速鍵`（`F1`）會在程式內顯示快速鍵一覽。`選項 › 管理快速鍵...` 會開啟圖中的編輯器，你可以在那裡更改它們。
+這裡列的是 0.1.33 alpha 的預設按鍵。`說明 › 快速鍵`（`F1`）會在程式內顯示快速鍵一覽。`選項 › 管理快速鍵...` 會開啟圖中的編輯器，你可以在那裡更改它們。
 
-> 在 macOS 上，程式會用 Mac 的名稱顯示按鍵：Ctrl 顯示為 ⌘，Alt 顯示為 ⌥。
+> 在 macOS 上，程式會用 Mac 的名稱顯示按鍵：在選單、提示、工具提示和搜尋框中都一樣，Ctrl 顯示為 ⌘，Alt 顯示為 ⌥。提到快速鍵的文字會顯示你自己設定的按鍵。
 
 ## 更改快速鍵
 
@@ -16,6 +16,16 @@ source: 98cfcfdbfe
 5. 如果這些按鍵在同一處已被使用，會出現一則訊息，指出另一個動作的名稱，並讓你把按鍵移過來。
 
 `移除` 會清除該動作的按鍵。`重設為預設` 會還原單一動作，`全部重設...` 則還原全部。你的更改儲存在設定資料夾的 `keys.json` 中（Windows 上是 `%APPDATA%\LYNX`，macOS 上是 `~/Library/Application Support/LYNX`，Linux 上是 `~/.config/LYNX`）。`開啟keys.json` 會開啟該檔案。
+
+## 系統保留的按鍵
+
+LYNX SHARE 把 macOS、GNOME 和 KDE Plasma 的按鍵留給系統。當系統佔用了 FL Studio 的某個按鍵時，該動作會改用另一個鍵；如果 Mac 版 FL Studio 有自己的按鍵，就用那個。Windows 保留 FL Studio 的全部按鍵。你自己設定的按鍵維持不變，而在你把系統保留的按鍵指定給某個動作之前，`管理快速鍵` 會發出警告。
+
+| 系統 | 變化 |
+|---|---|
+| macOS | 快速量化 `⌥⌘Q`（鋼琴捲軸和播放清單）、停止聲音 `⇧⌘H`、播放或暫停 `⇧⌘Space`、復原記錄 `⌥⇧⌘H`、匯出 › Master `⌥⇧⌘M`。節拍器和鋼琴捲軸的匯入 MIDI 沒有按鍵。`⌘Q`、`⌘H`、`⌘M`、`⌘W`、`⌘Space` 和 `⌃⌘F` 執行 macOS 的功能 |
+| GNOME | 瀏覽器 `Shift+Alt+F8`，觸控鍵盤 `Shift+Alt+F7`。擷取 MIDI 沒有按鍵 |
+| KDE Plasma | `Ctrl+Shift+F4`（下一個空樣式，不命名）、`Ctrl+Shift+F12`（關閉除取得焦點的視窗以外的所有視窗）和 `Ctrl+Shift+Alt+L`（詳細檢視）取代 `Ctrl+F4`、`Ctrl+F12` 和 `Ctrl+Alt+L` |
 
 ## 走帶控制與錄音
 
@@ -42,11 +52,11 @@ source: 98cfcfdbfe
 
 | 按鍵 | 作用 |
 |---|---|
-| `Ctrl+N` | 新增專案 |
+| `Ctrl+N` | 在模式版面中為儲存新版本（和 FL Studio 一樣）；在片段啟動和簡易版面中為新增專案 |
 | `Ctrl+O` | 開啟專案 |
 | `Ctrl+S` | 儲存 |
 | `Ctrl+Shift+S` | 儲存為 |
-| `Ctrl+Alt+S` | 儲存新版本 |
+| `Ctrl+Alt+S` | 儲存新版本（所有版面） |
 | `Ctrl+R` | 匯出音訊 |
 | `Ctrl+Shift+R` | 匯出 MP3 檔案 |
 | `Ctrl+Shift+M` | 匯出 MIDI 檔案 |
@@ -55,6 +65,7 @@ source: 98cfcfdbfe
 | `Ctrl+Y` 或 `Ctrl+Shift+Z` | 重做 |
 | `Ctrl+Alt+H` | 復原記錄 |
 | `Ctrl+F` | 搜尋瀏覽器 |
+| `Alt+F4` | 結束，並先詢問是否儲存變更（FL Studio 的 Close FL Studio）。在外掛或工具視窗中則關閉該視窗 |
 
 ## 視窗
 
@@ -118,7 +129,7 @@ source: 98cfcfdbfe
 | `Alt+C` | 再製所選通道 |
 | `Alt+Del` | 刪除所選通道 |
 | `Alt+G` | 將所選通道編組 |
-| `Ctrl+L` | 把所選通道送到空閒的混音插入軌 |
+| `Ctrl+L` | 路由到空閒混音軌道（所選通道取得空閒的混音插入軌） |
 | `Ctrl+K` | 開啟或關閉步的圖形欄 |
 | `1` 到 `0` | 將通道 1 到 10 靜音或取消靜音 |
 | `Ctrl+1` 到 `Ctrl+0` | 獨奏通道 1 到 10 |
@@ -136,17 +147,18 @@ source: 98cfcfdbfe
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | 複製、剪下、貼上 |
 | `Ctrl+B` | 複製一份 |
 | `Del` | 刪除選取內容 |
-| `Up` / `Down` | 將選取內容移動一個半音 |
+| `Shift+Up` / `Shift+Down` | 將選取內容移動一個半音 |
 | `Ctrl+Up` / `Ctrl+Down` | 將選取內容移動一個八度 |
-| `Left` / `Right` | 將選取內容移動一個網格步 |
+| `Shift+Left` / `Shift+Right` | 將選取內容移動一個網格步 |
+| `Up` / `Down` / `Left` / `Right` | 捲動檢視。開啟 LYNX 附加功能 `方向鍵不按 Shift 也移動所選內容 (LYNX)` 時，以及在片段啟動版面和簡易版面中，則移動選取內容 |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | 在小節內輪轉音符 |
 | `Backspace` | 關閉或開啟貼齊 |
-| `Ctrl+Q` | 快速量化（起點和長度） |
+| `Ctrl+Q` | 快速量化（起點和長度）。macOS 上為 `⌥⌘Q` |
 | `Shift+Q` | 量化起點 |
 | `Ctrl+U` | 按網格切碎 |
 | `Ctrl+G` | 合併相接的音符 |
 | `Ctrl+L` | 連奏 |
-| `Shift+D` | 把音符收縮到網格 |
+| `Shift+D` | 捨棄長度：音符失去長度（FL 的步進音符，畫成藥丸形） |
 | `Ctrl+P` | 對選取內容開啟或關閉滑奏 |
 | `Alt+M` / `Shift+Alt+M` | 將選取內容靜音、取消靜音 |
 | `Alt+V` | 開啟或關閉幽靈音符 |
@@ -198,6 +210,8 @@ source: 98cfcfdbfe
 | `Shift+Del` | 刪除所選片段並閉合間隙 |
 | `Shift+Left` / `Shift+Right` | 把所選片段向左、向右移動一個貼齊步長 |
 | `Shift+Up` / `Shift+Down` | 把所選片段向上、向下移動一條軌道 |
+| `Up` / `Down` | 將檢視向上、向下捲動一條音軌 |
+| `Alt+Up` / `Alt+Down` | 將所選音軌向上、向下移動（沒有選取音軌時捲動檢視） |
 | `Alt+Left` / `Alt+Right` | 以細微步長把所選片段向左、向右微調，不貼齊。`Shift+Alt` 的作用相同 |
 | `Ctrl+D` | 取消選取片段和時間 |
 | `Shift+I` | 反轉選取範圍 |
@@ -211,11 +225,12 @@ source: 98cfcfdbfe
 | `Ctrl+Shift+G` | 合併相似的樣式片段 |
 | `Ctrl+Alt+G` | 合併自動化片段 |
 | `Ctrl+Shift+B` | 再製所選的播放清單軌道 |
-| `Ctrl+Q` | 量化片段的起點 |
+| `Ctrl+Q` | 量化片段的起點。macOS 上為 `⌥⌘Q` |
 | `7` / `8` | 將所選音訊片段降低、升高一個半音 |
 | `9` | 倒放所選音訊片段 |
 | `Ctrl+Ins` / `Ctrl+Del` | 在所有軌道上插入、移除與時間選取範圍等長的空白 |
 | `Ctrl+Alt+Ins` | 切開片段並插入空白 |
+| `Ins` | 在最近的網格線處切開滑鼠下方的片段 |
 | `Ctrl+Alt+Home` | 從左邊調整片段大小，開或關 |
 | `Ctrl+Left` / `Ctrl+Right` | 選取上一段、下一段時間 |
 | `Ctrl+Enter` | 選取所選內容周圍的時間 |
@@ -239,12 +254,13 @@ source: 98cfcfdbfe
 | `F2` | 重新命名所選插入軌並設定顏色 |
 | `S` | 獨奏所選插入軌 |
 | `Alt+S` | 獨奏所選插入軌及輸入給它們的插入軌 |
-| `Ctrl+L` | 將所選通道關聯到所選插入軌 |
-| `Ctrl+Shift+L` | 從所選插入軌開始依次關聯所選通道 |
+| `Ctrl+L` | 將所選通道路由到此軌道（所選插入軌） |
+| `Ctrl+Shift+L` | 從此軌道開始依次路由所選通道（所選插入軌） |
 | `Alt+L` | 選取關聯到所選插入軌的通道 |
 | `Del` | 刪除所選的插入軌。LYNX SHARE 會先詢問 |
 | `Ctrl+E` | 開啟音訊編輯器 |
 | `Shift+E` | 開啟音訊編輯器並錄製 |
+| `Ctrl+Shift+S` | 將所選插入軌的狀態儲存為……（混音器軌道的狀態；在混音器之外是儲存為） |
 | `Alt+R` | 把已預備的插入軌渲染為 wave 檔案 |
 | `Shift+Alt+R` | 把所選插入軌渲染為 wave 檔案 |
 
@@ -257,7 +273,9 @@ source: 98cfcfdbfe
 | `Enter` | 把檔案載入所選通道 |
 | `Left` | 關閉資料夾，或回到上層資料夾 |
 | `Right` | 開啟資料夾 |
-| `F2` | 重新命名所選外掛（外掛資料庫） |
+| `F2` / `Shift+F3` | 上一個搜尋相符項目 |
+| `F3` | 下一個搜尋相符項目 |
+| `Ctrl+Up` | 關閉所有資料夾 |
 
 ## 須知
 

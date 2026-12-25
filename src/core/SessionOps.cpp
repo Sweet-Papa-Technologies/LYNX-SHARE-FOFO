@@ -1,4 +1,6 @@
 #include "core/SessionOps.h"
+#include "core/TrackClips.h"
+#include "core/PlaylistTrackOps.h"
 
 #include <algorithm>
 #include <cmath>
@@ -171,6 +173,7 @@ int placeRecordedPattern (Song& song, int track, int scene, std::vector<Note> no
     p.name = name.empty() ? newPatternName (song) : name;
     p.notes = std::move (notes);
     p.lengthTicks = length;
+    p.trackClip = true; // round 190ne: a slot's own clip (core/TrackClips.h): out of the pattern list, gone with its clip
     p.sortNotes();
     song.patterns.push_back (std::move (p));
     const auto pattern = (int) song.patterns.size() - 1;
@@ -233,13 +236,24 @@ std::optional<SlotClip> copyOf (const Song& song, int track, int scene)
     const auto* clip = launcher::clipAt (*song.clipGrid, track, scene);
     if (clip == nullptr)
         return std::nullopt;
-    return SlotClip { *clip, song.clipGrid->slots[(std::size_t) clip->gridSlot] };
+    SlotClip content { *clip, song.clipGrid->slots[(std::size_t) clip->gridSlot], std::nullopt };
+    if (clip->kind == ClipKind::pattern && trackclips::isTrackClip (song, clip->pattern))
+        content.trackClip = song.patterns[(std::size_t) clip->pattern];
+    return content;
 }
 
 bool paste (Song& song, int track, int scene, const SlotClip& content)
 {
     auto clip = content.clip;
     clip.uid = 0; // (a copy is a clip of its own)
+    if (content.trackClip && clip.kind == ClipKind::pattern) // round 190ne: a track clip's copy is unique (Live)
+    {
+        trackclips::Carried carried;
+        carried.patterns.emplace_back (clip.pattern, *content.trackClip);
+        std::vector<Clip> one { clip };
+        trackclips::materialize (song, one, carried);
+        clip = one.front();
+    }
     const auto slot = launcher::setClip (song, track, scene, clip);
     if (slot < 0)
         return false;
@@ -251,6 +265,75 @@ bool paste (Song& song, int track, int scene, const SlotClip& content)
         settings.groove = 0; // (copied from a project state whose groove is gone)
     song.clipGrid->slots[(std::size_t) slot] = std::move (settings);
     return true;
+}
+
+int duplicateTrack (Song& song, int track)
+{
+    if (track < 0)
+        return -1;
+    const auto oldChannel = track < (int) song.playlistTracks.size() && song.playlistTracks[(std::size_t) track].mode == PlaylistTrackMode::instrument
+                                ? song.playlistTracks[(std::size_t) track].channel
+                                : -1;
+    pltracks::CloneOptions options;
+    options.routing = true; // (Live's copy keeps the track's output and sends)
+    const auto at = pltracks::cloneTracks (song, { track }, options);
+    if (at < 0 || ! song.clipGrid)
+        return at;
+    const auto newChannel = at < (int) song.playlistTracks.size() && song.playlistTracks[(std::size_t) at].mode == PlaylistTrackMode::instrument
+                                ? song.playlistTracks[(std::size_t) at].channel
+                                : -1;
+    int scenes = (int) song.clipGrid->scenes.size();
+    for (const auto& slot : song.clipGrid->slots)
+        scenes = std::max (scenes, slot.scene + 1);
+    std::map<int, int> patternFor;
+    const auto moveNotes = [oldChannel, newChannel] (Pattern& p) {
+        for (auto& n : p.notes)
+            if (n.channel == oldChannel)
+                n.channel = newChannel;
+    };
+    for (int s = 0; s < scenes; ++s)
+    {
+        auto content = copyOf (song, track, s);
+        if (! content)
+            continue;
+        if (oldChannel >= 0 && newChannel >= 0 && oldChannel != newChannel && content->clip.kind == ClipKind::pattern)
+        {
+            if (content->trackClip)
+                moveNotes (*content->trackClip); // (the paste makes the track clip's own copy)
+            else if (const auto p = content->clip.pattern; p >= 0 && p < (int) song.patterns.size())
+            {
+                if (! patternFor.count (p))
+                {
+                    auto copy = song.patterns[(std::size_t) p];
+                    moveNotes (copy);
+                    song.patterns.push_back (std::move (copy));
+                    patternFor[p] = (int) song.patterns.size() - 1;
+                }
+                content->clip.pattern = patternFor[p];
+            }
+        }
+        paste (song, at, s, *content);
+    }
+    return at;
+}
+
+int assignTrackColourToClips (Song& song, int track)
+{
+    if (! song.clipGrid || track < 0)
+        return 0;
+    const auto colour = track < (int) song.playlistTracks.size() ? song.playlistTracks[(std::size_t) track].colour : 0u;
+    int scenes = (int) song.clipGrid->scenes.size();
+    for (const auto& slot : song.clipGrid->slots)
+        scenes = std::max (scenes, slot.scene + 1);
+    int changed = 0;
+    for (int s = 0; s < scenes; ++s)
+        if (launcher::clipAt (*song.clipGrid, track, s) != nullptr)
+            if (auto* settings = launcher::settingsAt (*song.clipGrid, track, s); settings != nullptr && settings->colour != colour)
+            {
+                settings->colour = colour;
+                ++changed;
+            }
+    return changed;
 }
 
 std::optional<SlotClip> cut (Song& song, int track, int scene)
@@ -265,9 +348,11 @@ bool moveClip (Song& song, int fromTrack, int fromScene, int toTrack, int toScen
 {
     if (fromTrack == toTrack && fromScene == toScene)
         return false;
-    const auto content = copyOf (song, fromTrack, fromScene);
+    auto content = copyOf (song, fromTrack, fromScene);
     if (! content)
         return false;
+    if (! copy)
+        content->trackClip.reset(); // (a moved clip keeps its pattern; a copied one gets its own, round 190ne)
     const auto uid = content->clip.uid;
     if (! paste (song, toTrack, toScene, *content))
         return false;
@@ -354,6 +439,7 @@ bool toPlaylist (Song& song, int track, int scene, int playlistTrack, std::int64
     clip.track = playlistTrack;
     clip.start = std::max<std::int64_t> (0, tick);
     song.playlist.push_back (clip);
+    trackclips::makeCopiesUnique (song, std::vector<int> { (int) song.playlist.size() - 1 }); // (round 190ne: a copy of a track clip is its own)
     return true;
 }
 
@@ -373,7 +459,14 @@ bool fromPlaylist (Song& song, std::size_t playlistIndex, int track, int scene, 
 {
     if (playlistIndex >= song.playlist.size())
         return false;
-    if (! putClip (song, song.playlist[playlistIndex], track, scene))
+    auto clip = song.playlist[playlistIndex];
+    if (! move) // (round 190ne: a copy of a track clip is its own; a moved one keeps its pattern)
+    {
+        std::vector<Clip> one { clip };
+        trackclips::makeCopiesUnique (song, one);
+        clip = one.front();
+    }
+    if (! putClip (song, clip, track, scene))
         return false;
     if (move)
         song.playlist.erase (song.playlist.begin() + (std::ptrdiff_t) playlistIndex);

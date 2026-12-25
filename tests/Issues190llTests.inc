@@ -122,3 +122,56 @@ TEST (issues190ll_199_fixed_blocks_tell_where_they_began)
     fixed.run (io, 192, false, [&] (float* const*, int) { ++calls; });
     CHECK (calls == 2);
 }
+
+// round 190od (issue #199): a chunk that runs over the pattern's end is one chunk; the plugin block that starts after
+// the wrap (the pattern's first note) reports the pattern's start, not its end + a few samples
+TEST (issues190od_199_blocks_after_the_pattern_wrap_report_its_start)
+{
+    auto s = lynx::Song::makeDefault();
+    s.mode = lynx::PlayMode::pattern;
+    const auto length = (double) s.patterns[0].effectiveLength (s.meter());
+    const auto wrap = lynx::hostPositionWrap (s, s.songLength());
+    CHECK (wrap.at == length && wrap.to == 0.0);
+
+    lynx::HostTimeline t;
+    const auto tps = 960.0 * 130.0 / 60.0 / 48000.0; // 130 BPM at 48 kHz
+    t.ticksPerSample.store (tps);
+    t.tick.store (length - 79.0 * tps);
+    t.wrapAt.store (wrap.at);
+    t.wrapTo.store (wrap.to);
+    CHECK (std::abs (t.tickAt (78) - (length - tps)) < 1e-6);         // before the wrap: as before
+    CHECK (std::abs (t.tickAt (79)) < 1e-6);                          // the first note's block: the start
+    CHECK (std::abs (t.tickAt (512) - 433.0 * tps) < 1e-6);           // and on from there
+    t.wrapAt.store (0.0);
+    CHECK (std::abs (t.tickAt (79) - length) < 1e-6);                 // no wrap known: unchanged
+
+    // Song mode: the loop region's end goes back to its start; without a region, the song's end to 0
+    s.mode = lynx::PlayMode::song;
+    const auto bar = (std::int64_t) lynx::ppq * s.beatsPerBar;
+    s.playlist = { lynx::Clip { 0, 0, 0, 4 * bar, 0 } };
+    auto w = lynx::hostPositionWrap (s, s.songLength());
+    CHECK (w.at == (double) s.songLength() && w.to == 0.0);
+    s.loopStart = bar;
+    s.loopEnd = 3 * bar;
+    w = lynx::hostPositionWrap (s, s.songLength());
+    CHECK (! s.loopPlays() || (w.at == (double) (3 * bar) && w.to == (double) bar));
+}
+
+// #203 (round 190ll, follow-up): the FL layout's scale box opens FL's View › Scale highlighting menu itself, not the
+// box's own item list. ComboBox marks the box as having a menu open before showPopup() and clears that mark from the
+// result callback of the menu it shows -- for the box's own menu that callback never ran, so the box ignored every click
+// after the first one (the menu did not open again). The box now closes its own menu through ComboBox::hidePopup().
+// (A real click needs the message loop and the GUI, so this guards the wiring in the source.)
+TEST (issues190ll_203_scale_box_opens_its_menu_again)
+{
+    using namespace i18ntest;
+    const auto header = readFile ("src/ui/PianoRollComponent.h");
+    const auto box = header.find ("class ScaleBox final : public IconComboBox");
+    CHECK (box != std::string::npos);
+    CHECK (header.find ("std::function<juce::PopupMenu()> onPopup;", box) != std::string::npos); // (the menu to open)
+    CHECK (header.find ("onPopup().showMenuAsync", box) != std::string::npos);                   // (the box shows it)
+    CHECK (header.find ("if (box == nullptr)\n                                             return;", box) != std::string::npos
+           && header.find ("box->hidePopup();", box) != std::string::npos); // (and closes it, on every result; round 190ri: a right-click opens it again)
+    CHECK (readFile ("src/ui/PianoRollComponent.cpp")
+               .find ("scaleBox.onPopup = [this] { return scaleHighlightMenu(); };") != std::string::npos);
+}

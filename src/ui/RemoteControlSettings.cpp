@@ -1,6 +1,8 @@
 #include "ui/RemoteControlSettings.h"
+#include "engine/SafeWrite.h"
 #include "platform/Paths.h"
 #include "ui/I18n.h"
+#include "ui/DemoMode.h"
 #include <optional>
 
 namespace lynx::remoteui
@@ -15,6 +17,8 @@ juce::File settingsFile() { return platform::settingsFile ("remote-control.txt")
 }
 bool enabled()
 {
+    if (demo::active()) // (round 190np: --demo drives LYNX through the API)
+        return true;
     if (! requested)
     {
         const auto forced = juce::SystemStats::getEnvironmentVariable ("LYNX_CONTROL_ENABLED", {}).trim();
@@ -33,7 +37,7 @@ juce::String status()
 void setEnabled (bool on)
 {
     if (on == enabled()) return;
-    if (! settingsFile().replaceWithText (on ? "1\n" : "0\n"))
+    if (! safewrite::replaceWithText (settingsFile(), on ? "1\n" : "0\n"))
     {
         if (! on)
         {

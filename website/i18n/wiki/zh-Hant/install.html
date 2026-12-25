@@ -18,6 +18,7 @@
 ./LYNX-*.AppImage</code></pre>
 <p>有些發行版需要 libfuse2 才能執行 AppImage（Ubuntu 22.04 上是 <code>libfuse2</code>，24.04 上是 <code>libfuse2t64</code>，Arch 上是 <code>fuse2</code>，Fedora 上是 <code>fuse-libs</code>）。第一次啟動時，設定精靈會詢問是否把 LYNX SHARE 加入應用程式選單，並用它開啟 <code>.lynx</code> 檔案。你之後可以在 <code>選項 › 一般設定...</code> 中切換，也可以在終端機中用 <code>./LYNX-*.AppImage --menu-entry on</code>（或 <code>關</code>）切換。</p>
 <p>如果你不想安裝 libfuse2，請使用 <code>LYNX-&lt;version&gt;-linux-x86_64.tar.gz</code>：解壓縮後執行 <code>./install.sh</code>。這會把 LYNX SHARE 安裝到你使用者目錄的 <code>~/.local</code> 下，並附帶選單項目、圖示和 <code>.lynx</code> 檔案類型。</p>
+<p>可以用同一個 <code>.tar.gz</code> 和原始碼中的 <code>resources/linux/com.lynx_share.LYNX.flatpak.yml</code> 建置 Flatpak（由 TheAifam5 貢獻）。它還沒有上架 Flathub，所以需要你自己建置，並在每次發行後重新建置。它使用 PipeWire 或經由 PipeWire 的 JACK，MIDI 透過 ALSA 音序器，並會找到你家目錄中的外掛，以及以 LinuxAudio Flatpak 擴充功能安裝的外掛。步驟見 <a href="https://github.com/Ka1-S/LYNX-SHARE/blob/main/docs/LINUX.md#flatpak">docs/LINUX.md</a>。</p>
 <h2 id="where-settings-are-kept">設定存放在哪裡</h2>
 <div class="tablewrap"><table><thead><tr><th>系統</th><th>設定資料夾</th></tr></thead><tbody><tr><td>Windows</td><td><code>%APPDATA%\LYNX</code></td></tr><tr><td>macOS</td><td><code>~/Library/Application Support/LYNX</code></td></tr><tr><td>Linux</td><td><code>~/.config/LYNX</code>（或在 <code>$XDG_CONFIG_HOME</code> 下）</td></tr></tbody></table></div>
 <p>這個資料夾存放你的選項、選擇的語言（<code>language.txt</code>）、你的快速鍵（<code>keys.json</code>）、你的外掛資料夾（<code>plugin-folders.txt</code>）和已掃描外掛的清單（<code>plugins.xml</code>）。</p>

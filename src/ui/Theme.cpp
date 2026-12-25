@@ -1,6 +1,15 @@
+#include "core/SampleFiles.h"
 #include "ui/Theme.h"
+#include "core/SampleFiles.h" // round 190vh
+#include "ui/KeyText.h" // round 190uv (issue #393)
+#if JUCE_LINUX || JUCE_BSD
+namespace juce { extern unsigned long lynxX11WindowBackground; } // (JUCE fix 58, issue #337)
+#endif
+#include "engine/SafeWrite.h"
+#include "ui/ModRing.h"
 #include "ui/LiveLook.h"
 #include "ui/TextCache.h"
+#include "ui/ReusedPaths.h" // round 190vf
 
 #include "core/MenuMnemonic.h"
 
@@ -19,11 +28,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
 
 #include "core/FontMetrics.h"
+#include "core/FontPreview.h"
 #include "core/MenuPlacement.h"
 #include "core/Song.h"
 #include "core/MiddleEllipsis.h"
@@ -31,6 +42,8 @@
 #include "core/UiFontChoice.h"
 #include "platform/Paths.h"
 #include "ui/CondensedFontData.h"
+#include "ui/DialogFrame.h"
+#include "ui/I18n.h"
 #include "ui/LabelFont.h"
 #include "ui/Icons.h"
 #include "ui/ImageCaches.h"
@@ -55,6 +68,7 @@ struct FontCache
 {
     juce::SpinLock lock;
     std::unordered_map<std::uint64_t, juce::Font> fonts;
+    std::map<std::tuple<std::uint32_t, int, std::uint32_t>, juce::Font> scaled; // (round 190vf: scaledFont, size / kind / width bits)
 };
 
 FontCache& fontCache()
@@ -65,6 +79,7 @@ FontCache& fontCache()
         lynx::ui::registerImageCache ([c] {
             const juce::SpinLock::ScopedLockType lock (c->lock);
             c->fonts.clear();
+            c->scaled.clear();
         });
         return c;
     }();
@@ -114,6 +129,30 @@ juce::Font font (float size, bool bold)
     return cachedFont (size, bold ? 1 : 0);
 }
 
+juce::Font scaledFont (float size, bool bold, float horizontalScale)
+{
+    if (! bold && boldTextInUse != 0) // (as font())
+        bold = textsize::boldFor (boldTextInUse, textsize::roleOf (size, { type::caption, type::small, type::body, type::title, type::display }));
+    const auto kind = bold ? 1 : 0;
+    if (! lynx::ui::paintCache())
+        return cachedFont (size, kind).withHorizontalScale (horizontalScale);
+    std::uint32_t sizeBits = 0, scaleBits = 0;
+    std::memcpy (&sizeBits, &size, sizeof (sizeBits));
+    std::memcpy (&scaleBits, &horizontalScale, sizeof (scaleBits));
+    const auto key = std::make_tuple (sizeBits, kind, scaleBits);
+    auto& cache = fontCache();
+    {
+        const juce::SpinLock::ScopedLockType lock (cache.lock);
+        if (const auto it = cache.scaled.find (key); it != cache.scaled.end())
+            return it->second;
+    }
+    auto made = cachedFont (size, kind).withHorizontalScale (horizontalScale); // (outside the lock: cachedFont takes it)
+    const juce::SpinLock::ScopedLockType lock (cache.lock);
+    if (cache.scaled.size() >= 256)
+        cache.scaled.clear();
+    return cache.scaled.emplace (key, std::move (made)).first->second;
+}
+
 juce::Font monoFont (float size)
 {
     return cachedFont (size, 2);
@@ -149,7 +188,7 @@ bool savedCondensedLabels() { return condensedFile().loadFileAsString().trim() =
 void saveCondensedLabels (bool on)
 {
     if (on)
-        condensedFile().replaceWithText ("1");
+        safewrite::replaceWithText (condensedFile(), "1");
     else
         condensedFile().deleteFile();
 }
@@ -159,6 +198,7 @@ void clearFontCache()
     auto& cache = fontCache();
     const juce::SpinLock::ScopedLockType lock (cache.lock);
     cache.fonts.clear();
+    cache.scaled.clear();
 }
 
 namespace
@@ -170,10 +210,10 @@ juce::Font uiFont (float size, bool bold = false)
     return juce::Font (font (size, bold));
 }
 
-// A text that drawFittedText would cut (ellipsis) or squeeze below its minimum scale shows whole in the tooltip
-// (round 165o: translated labels and buttons). Only sets a tooltip the component doesn't have one of its own.
+// A text that drawFittedText cuts (ellipsis) shows whole in the tooltip (round 165o: translated labels and buttons; round
+// 190ul: never squeezed first, issue #379). Only sets a tooltip the component doesn't have one of its own.
 void tooltipIfCut (juce::Component& c, juce::SettableTooltipClient& tip, const juce::Font& f, const juce::String& text,
-                   juce::Rectangle<int> area, int lines, float minScale)
+                   juce::Rectangle<int> area, int lines)
 {
     static const juce::Identifier autoTip ("lynxAutoTooltip");
     auto& props = c.getProperties();
@@ -185,7 +225,7 @@ void tooltipIfCut (juce::Component& c, juce::SettableTooltipClient& tip, const j
     {
         juce::GlyphArrangement fitted, full;
         fitted.addFittedText (f, text, 0.0f, 0.0f, (float) area.getWidth(), (float) juce::jmax (1, area.getHeight()),
-                              juce::Justification::centredLeft, juce::jmax (1, lines), minScale);
+                              juce::Justification::centredLeft, juce::jmax (1, lines), 1.0f);
         full.addLineOfText (f, text, 0.0f, 0.0f);
         auto visible = [] (juce::GlyphArrangement& ga) {
             int n = 0;
@@ -392,7 +432,7 @@ constexpr int softwareKnobTolerance = 2;
 
 ClipLook clipBody (juce::Colour clipColour, juce::Colour trackColour, ClipKind kind, ClipStyle style)
 {
-    const juce::Colour flGrey { 0xff485156 }; // FL's default channel / track colour
+    const auto flGrey = colour::defaultTrack; // FL's default channel / track colour (issue #238: Settings › Theme › Tracks)
     if (clipColour.getAlpha() == 0)
         clipColour = flGrey;
     if (trackColour.getAlpha() == 0)
@@ -406,6 +446,8 @@ ClipLook clipBody (juce::Colour clipColour, juce::Colour trackColour, ClipKind k
     {
         case ClipStyle::flTint:
         {
+            clipColour = softened (clipColour); // (round 190qw: the Soft look's muted colours)
+            trackColour = softened (trackColour);
             look.headerTop = add (clipColour, -13);
             look.headerBottom = add (clipColour, -28);
             look.edge = liveShade (clipColour, 0.66f).withAlpha (1.0f);
@@ -426,9 +468,10 @@ ClipLook clipBody (juce::Colour clipColour, juce::Colour trackColour, ClipKind k
         case ClipStyle::livePastel: // Live 12.4 (round 190ia CL-5, CL-17, CL-18): one block in the colour, dark marks
             look.headerTop = look.headerBottom = look.body = clipColour.withAlpha (1.0f);
             look.edge = liveShade (clipColour, 0.66f).withAlpha (1.0f);
-            look.content = look.compactContent = liveShade (clipColour, 0.15f).withAlpha (1.0f);
+            // (round 190oj: Live's dark marks only where they read on the colour; on a dark colour the light ones)
+            look.content = look.compactContent = liveMarkOn (clipColour, 0.15f, 3.0f, clipColour.withAlpha (1.0f).brighter (0.9f));
             look.contentFill = juce::Colours::transparentBlack;
-            look.ink = liveShade (clipColour, 0.24f).withAlpha (1.0f);
+            look.ink = liveMarkOn (clipColour, 0.24f, 4.5f, colour::textPrimary);
             break;
         case ClipStyle::bandlabHue: // BandLab web Studio (round 190ia SG-5: header ×0.45, body ×0.57, waveform the hue)
             look.headerTop = look.headerBottom = liveShade (trackColour, 0.45f).withAlpha (1.0f);
@@ -440,6 +483,27 @@ ClipLook clipBody (juce::Colour clipColour, juce::Colour trackColour, ClipKind k
             break;
     }
     return look;
+}
+
+juce::Colour liveMarkOn (juce::Colour fill, float k, float ratio, juce::Colour light)
+{
+    // a direct-mapped cache (256 entries, message thread): paint asks once per clip / slot, from a handful of colours
+    struct Entry
+    {
+        juce::uint32 fill = 0, light = 0, chosen = 0;
+        std::int32_t k = -1, ratio = -1;
+    };
+    static std::array<Entry, 256> cache;
+    const auto kKey = (std::int32_t) (k * 1000.0f + 0.5f), ratioKey = (std::int32_t) (ratio * 100.0f + 0.5f);
+    const auto argb = fill.getARGB(), lightArgb = light.getARGB();
+    auto& e = cache[(argb ^ (argb >> 11) ^ (lightArgb >> 3) ^ (juce::uint32) kKey ^ ((juce::uint32) ratioKey << 4)) & 255u];
+    if (e.fill == argb && e.light == lightArgb && e.k == kKey && e.ratio == ratioKey)
+        return juce::Colour (e.chosen);
+    const auto opaque = fill.withAlpha (1.0f);
+    const auto dark = liveShade (opaque, k);
+    const auto chosen = contrast (dark, opaque) >= ratio ? dark : light;
+    e = { argb, lightArgb, chosen.getARGB(), kKey, ratioKey };
+    return chosen;
 }
 
 float contrast (juce::Colour a, juce::Colour b)
@@ -454,6 +518,7 @@ float contrast (juce::Colour a, juce::Colour b)
 
 juce::Colour colourFill (juce::Colour c, float lo, float hi)
 {
+    c = softened (c); // (round 190qw: the Soft look's muted colours)
     return c.withBrightness (juce::jlimit (lo, hi, c.getBrightness()));
 }
 
@@ -477,7 +542,8 @@ juce::String fitMiddle (const juce::String& text, const juce::Font& font, float 
         juce::String fitted;
     };
     static std::unordered_multimap<std::uint64_t, Entry> cache;
-    const auto height = std::llround ((double) font.getHeight() * 100.0);
+    // (round 190qw: and its horizontal scale, as the Playlist's FL header names narrow before they lose letters)
+    const auto height = std::llround ((double) font.getHeight() * 100.0) * 1000 + std::llround ((double) font.getHorizontalScale() * 100.0);
     const auto quarters = juce::roundToInt (width * 4.0f);
     const auto name = font.getTypefaceName(), style = font.getTypefaceStyle();
     const auto h = mix (mix (mix (mix (mix (0x9b05688c2b3e6c1full, (std::uint64_t) text.hashCode64()), (std::uint64_t) height), (std::uint64_t) (std::uint32_t) quarters),
@@ -528,6 +594,17 @@ void drawKeycap (juce::Graphics& g, juce::Rectangle<int> r, juce::Colour fill, b
         return;
     const auto direct = [fill, lit] (juce::Graphics& k, juce::Rectangle<float> b) {
         using namespace colour;
+        if (softLook) // (round 190qw: the Soft look's flat step, as 0.1.29 drew it; lit: a hairline of the light edge)
+        {
+            k.setColour (fill);
+            k.fillRoundedRectangle (b, 2.0f);
+            if (lit)
+            {
+                k.setColour (fill.brighter (0.3f));
+                k.fillRect (juce::Rectangle<float> (b.getX() + 2.0f, b.getY(), b.getWidth() - 4.0f, 1.0f));
+            }
+            return;
+        }
         const auto x = b.getX(), y = b.getY(), w = b.getWidth(), h = b.getHeight();
         const auto slotY = y + std::round (h * 0.25f);
         k.setColour (fill);
@@ -556,6 +633,12 @@ void drawStepStrip (juce::Graphics& g, juce::Rectangle<int> firstCell, int pitch
         return;
     const auto w = (float) firstCell.getWidth();
     const auto cell = [ghost, w] (juce::Graphics& k, juce::Rectangle<float> c, juce::Colour fill) {
+        if (! ghost && softLook) // (round 190qw: the Soft look's flat step)
+        {
+            k.setColour (fill);
+            k.fillRoundedRectangle (c, 2.0f);
+            return;
+        }
         if (! ghost)
         {
             using namespace colour; // (drawKeycap's keycap, unlit)
@@ -636,6 +719,8 @@ void drawStepStripOver (juce::Graphics& g, juce::Rectangle<int> firstCell, int p
 
 void fillPlate (juce::Graphics& g, juce::Rectangle<float> r, float corner, juce::Colour top, juce::Colour bottom, bool squareBottom)
 {
+    if (softLook) // (round 190qw: the Soft look's plates are flat, the mean of the two colours)
+        top = bottom = top.interpolatedWith (bottom, 0.5f);
     if (r.isEmpty() || ! g.clipRegionIntersects (r.getSmallestIntegerContainer()))
         return;
     const auto direct = [corner, top, bottom, squareBottom] (juce::Graphics& k, juce::Rectangle<float> b) {
@@ -797,7 +882,7 @@ juce::Colour drawDigitDisplay (juce::Graphics& g, juce::Rectangle<float> box, bo
     g.setColour (juce::Colours::black.withAlpha (0.35f));
     g.fillRect (box.reduced (radius::sm, 0.0f).withHeight (1.0f).translated (0.0f, 1.0f));
     g.setColour (c.edge);
-    g.drawRoundedRectangle (box.reduced (0.5f), radius::sm, 1.0f);
+    ui::paths::drawRoundedRectangle (g, box.reduced (0.5f), radius::sm, 1.0f); // (round 190vf: a kept path)
     if (marks) // FL's up / down marks: the value turns with the wheel or a vertical drag
     {
         const auto m = box.removeFromRight (digitMarksWidth).reduced (2.0f, 0.0f).withSizeKeepingCentre (5.0f, 11.0f);
@@ -1174,6 +1259,11 @@ juce::String softwareRendererSelfTest()
     return cases > 300 ? "OK" : "ERROR too few edge table cases (" + juce::String (cases) + ")";
 }
 
+std::uint64_t paletteStampNow() noexcept
+{
+    return paletteStamp;
+}
+
 void setPalette (const themes::Palette& p)
 {
     ++paletteStamp;
@@ -1190,6 +1280,12 @@ void setPalette (const themes::Palette& p)
     rowWhite = c (p.rowWhite); rowBlack = c (p.rowBlack);
     noteSoft = c (p.noteSoft); noteHard = c (p.noteHard); noteMuted = c (p.noteMuted); ledOff = c (p.ledOff);
     colour::outline = c (p.outline);
+
+   #if JUCE_LINUX || JUCE_BSD
+    // issue #337 (round 190sk, JUCE fix 58): the colour the X server fills a new window with before its first paint follows
+    // the palette (a light theme or the Soft look never flashes a dark window)
+    juce::lynxX11WindowBackground = (unsigned long) bg1.getARGB() | 0xFF000000ul;
+   #endif
 
     // the legacy names
     theme::window = bg1; theme::panel = bg2; theme::toolbar = bg3; theme::channelButton = bg4; theme::channelButtonSelected = bg6;
@@ -1248,6 +1344,19 @@ int buttonWidth (const juce::TextButton& button, int minWidth, int maxWidth)
     const auto font = b.getLookAndFeel().getTextButtonFont (b, juce::jmax (20, b.getHeight()));
     const auto needed = (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, b.getButtonText()) + 18.0f);
     return juce::jlimit (minWidth, juce::jmax (minWidth, maxWidth), needed);
+}
+
+int translationExtra (const juce::Font& font, std::initializer_list<const char*> english)
+{
+    float extra = 0.0f;
+    for (const auto* text : english)
+    {
+        const auto source = juce::String::fromUTF8 (text);
+        const auto shown = tr (text);
+        if (shown != source)
+            extra = juce::jmax (extra, juce::GlyphArrangement::getStringWidth (font, shown) - juce::GlyphArrangement::getStringWidth (font, source));
+    }
+    return juce::jmax (0, (int) std::ceil (extra));
 }
 
 themes::Palette currentPalette()
@@ -1401,6 +1510,11 @@ LookAndFeel::LookAndFeel()
     clearFontCache(); // (the cached fonts may hold the typeface of the family before)
     refreshColours();
 
+    // Issue #379 (round 190ul): text that doesn't fit is cut with "…", never squeezed. JUCE's drawFittedText, Label,
+    // ComboBox and TextButton first narrowed the glyphs down to this scale (0.7 by default; the snap box's "Line (follows
+    // zoom)" read squashed) and only then cut the text. Process-wide: also JUCE's own components' text.
+    juce::Font::setDefaultMinimumHorizontalScaleFactor (1.0f);
+
     // FL's columns for long menus (round 190je, FW-13): a menu taller than 70 % of the screen breaks once at a group
     juce::lynxTallMenuBreakHook = [] (const int* heights, const int* kinds, int count, int screenHeight) {
         std::vector<themes::MenuRow> rows ((std::size_t) juce::jmax (0, count));
@@ -1458,7 +1572,7 @@ juce::String fontSelfTest()
         const juce::Font none (juce::FontOptions ("LYNX no such family 142 b", type::body, juce::Font::plain));
         juce::GlyphArrangement line, fitted;
         line.addLineOfText (none, text, 0.0f, 0.0f);
-        fitted.addFittedText (none, text, 0.0f, 0.0f, 60.0f, 40.0f, juce::Justification::centredLeft, 3, 0.7f);
+        fitted.addFittedText (none, text, 0.0f, 0.0f, 60.0f, 40.0f, juce::Justification::centredLeft, 3, 1.0f);
         juce::AttributedString attributed;
         attributed.append (text, none, juce::Colours::white);
         juce::TextLayout layout;
@@ -1560,6 +1674,74 @@ juce::StringArray installedUiFonts()
 
 static juce::File uiFontFile() { return platform::settingsFile ("ui-font.txt"); }
 
+// --- Round 190us (issue #388): the Interface font list's rows in their own family ---------------------------------
+namespace fontpreview
+{
+namespace
+{
+struct Face
+{
+    juce::Typeface::Ptr typeface;
+    bool ownName = false;
+};
+struct State
+{
+    lynx::fontpreview::Lru<Face> cache { lynx::fontpreview::cacheSize };
+    Stats stats;
+};
+State& state()
+{
+    static State s; // (message thread only: the menus paint there)
+    return s;
+}
+} // namespace
+
+void enable (juce::ComboBox& box, int firstItemId) { box.getProperties().set (property, juce::jmax (1, firstItemId)); }
+
+std::optional<juce::Font> fontFor (const juce::String& family, const juce::Font& like)
+{
+    auto& s = state();
+    const auto key = family.toStdString();
+    auto* face = s.cache.find (key);
+    if (face == nullptr)
+    {
+        // the first time this row is painted: load the face (only the rows on screen ever get here)
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        Face made;
+        made.typeface = juce::Font (juce::FontOptions (family, 12.0f, juce::Font::plain)).getTypefacePtr();
+        // (a family JUCE can't find comes back as its default face, under another name)
+        if (made.typeface != nullptr && made.typeface->getName().equalsIgnoreCase (family))
+        {
+            const auto* typeface = made.typeface.get();
+            std::u32string name;
+            for (auto p = family.getCharPointer(); ! p.isEmpty();)
+                name.push_back ((char32_t) p.getAndAdvance());
+            made.ownName = lynx::fontpreview::showsOwnName (name, [typeface] (char32_t c) { return typeface->getNominalGlyphForCodepoint ((juce::juce_wchar) c); });
+        }
+        ++s.stats.loads;
+        s.stats.ownName += made.ownName ? 1 : 0;
+        s.stats.loadMs += juce::Time::getMillisecondCounterHiRes() - start;
+        face = &s.cache.put (key, std::move (made));
+    }
+    if (! face->ownName)
+        return std::nullopt;
+    return juce::Font (juce::FontOptions (face->typeface).withHeight (like.getHeight()).withMetricsKind (like.getMetricsKind()));
+}
+
+Stats stats()
+{
+    auto out = state().stats;
+    out.cached = (int) state().cache.size();
+    return out;
+}
+
+void clearCache()
+{
+    state().cache.clear();
+    state().stats = {};
+}
+} // namespace fontpreview
+
 // --- Settings › General › Text size (issue #189) --------------------------------------------------------
 namespace
 {
@@ -1588,7 +1770,7 @@ void saveTextSize (int percent)
     if (textsize::clamp (percent) == textsize::standard)
         textSizeFile().deleteFile();
     else
-        textSizeFile().replaceWithText (juce::String (textsize::clamp (percent)));
+        safewrite::replaceWithText (textSizeFile(), juce::String (textsize::clamp (percent)));
 }
 
 // --- Settings › General › Bold text (round 190jp) ------------------------------------------------------------
@@ -1612,7 +1794,7 @@ void saveBoldText (int setting)
     if (juce::jlimit (0, 2, setting) == 0)
         boldTextFile().deleteFile();
     else
-        boldTextFile().replaceWithText (juce::String (juce::jlimit (0, 2, setting)));
+        safewrite::replaceWithText (boldTextFile(), juce::String (juce::jlimit (0, 2, setting)));
 }
 
 juce::String savedUiFont() { return uiFontFile().loadFileAsString().trim(); }
@@ -1622,7 +1804,7 @@ void saveUiFont (const juce::String& family)
     if (family.isEmpty())
         uiFontFile().deleteFile();
     else
-        uiFontFile().replaceWithText (family);
+        safewrite::replaceWithText (uiFontFile(), family);
 }
 
 juce::String LookAndFeel::applyInterfaceFont (const juce::String& languageId, const juce::String& runOverride)
@@ -1755,7 +1937,10 @@ void LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button,
     const auto standard = base == bg4 || base == accent;
     if (standard)
     {
-        const auto look = buttonColours (themes::ButtonKind::secondary, on || base == accent, highlighted ? 1.0f : 0.0f, down, button.isEnabled());
+        // (round 190oo, WG-23: a disabled primary takes the secondary disabled look, bg4 + textDisabled as its neighbours;
+        // the dim red with grey text read 2.2:1. A toggled-on button keeps its on look when disabled.)
+        const auto look = buttonColours (themes::ButtonKind::secondary, on || (base == accent && button.isEnabled()), highlighted ? 1.0f : 0.0f, down,
+                                         button.isEnabled());
         base = look.fill;
         edge = look.edge;
     }
@@ -1795,6 +1980,116 @@ void LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button,
     }
 }
 
+namespace
+{
+struct SliderPopupWatch final : juce::Timer
+{
+    struct Entry
+    {
+        juce::Component::SafePointer<juce::Slider> slider;
+        bool focused = false; // (its window had the focus when the bubble opened)
+    };
+    std::vector<Entry> list;
+
+    static bool windowFocused (const juce::Component& c)
+    {
+        auto* peer = c.getPeer();
+        return peer != nullptr && peer->isFocused();
+    }
+
+    void add (juce::Slider& s)
+    {
+        for (auto& e : list)
+            if (e.slider.getComponent() == &s)
+                return;
+        list.push_back ({ &s, windowFocused (s) });
+        if (! isTimerRunning())
+            startTimer (60);
+    }
+
+    static bool shouldClose (const Entry& e)
+    {
+        auto& s = *e.slider;
+        if (! s.isShowing())
+            return true;
+        if (s.isMouseButtonDown())
+            return false; // (dragged: the bubble follows the value)
+        if (e.focused && ! windowFocused (s))
+            return true;
+        const auto pointer = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+        return ! pointOnVisiblePart (s, pointer);
+    }
+
+    int check()
+    {
+        int closed = 0;
+        for (auto it = list.begin(); it != list.end();)
+        {
+            auto* s = it->slider.getComponent();
+            if (s == nullptr || s->getCurrentPopupDisplay() == nullptr)
+            {
+                it = list.erase (it);
+                continue;
+            }
+            if (shouldClose (*it))
+            {
+                // (Slider's own mouse-exit is what closes the bubble; called as the base's, an override cannot skip it)
+                const auto source = juce::Desktop::getInstance().getMainMouseSource();
+                const auto now = juce::Time::getCurrentTime();
+                const juce::MouseEvent exit (source, {}, juce::ModifierKeys::currentModifiers, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, s, s, now, {}, now, 0, false);
+                s->juce::Slider::mouseExit (exit);
+                ++closed;
+                it = list.erase (it);
+                continue;
+            }
+            ++it;
+        }
+        if (list.empty())
+            stopTimer();
+        return closed;
+    }
+
+    void timerCallback() override { check(); }
+};
+
+SliderPopupWatch& sliderPopupWatch()
+{
+    static SliderPopupWatch w;
+    return w;
+}
+} // namespace
+
+bool pointOnVisiblePart (const juce::Component& c, juce::Point<int> screen)
+{
+    auto area = c.getScreenBounds();
+    for (auto* p = c.getParentComponent(); p != nullptr && ! area.isEmpty(); p = p->getParentComponent())
+        area = area.getIntersection (p->getScreenBounds());
+    if (! area.contains (screen))
+        return false;
+    // (another window or a part drawn over it: the component under the pointer must be it or one of its own parts)
+    if (auto* top = c.getTopLevelComponent(); top != nullptr && top->isShowing())
+        if (auto* under = top->getComponentAt (top->getLocalPoint (nullptr, screen)); under != nullptr && under != &c && ! c.isParentOf (under))
+            if (dynamic_cast<juce::BubbleComponent*> (under) == nullptr)
+                return false;
+    return true;
+}
+
+void watchSliderPopup (juce::Slider& slider)
+{
+    sliderPopupWatch().add (slider);
+}
+
+int checkSliderPopupsNow()
+{
+    return sliderPopupWatch().check();
+}
+
+int LookAndFeel::getSliderPopupPlacement (juce::Slider& slider)
+{
+    watchSliderPopup (slider); // (asked once, as the bubble is made)
+    return juce::LookAndFeel_V4::getSliderPopupPlacement (slider);
+}
+
 juce::Font LookAndFeel::getTextButtonFont (juce::TextButton&, int buttonHeight)
 {
     return uiFont (juce::jmin ((float) type::body, (float) buttonHeight * 0.6f));
@@ -1820,13 +2115,24 @@ void LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button, b
         icons::draw (g, (Icon) iconId, content.removeFromLeft (iconSize), fg);
         g.setColour (fg);
         content.removeFromLeft (6.0f);
-        g.drawFittedText (button.getButtonText(), content.toNearestInt(), juce::Justification::centredLeft, 1, 0.85f);
-        tooltipIfCut (button, button, font, button.getButtonText(), content.toNearestInt(), 1, 0.85f);
+        g.drawFittedText (button.getButtonText(), content.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
+        tooltipIfCut (button, button, font, button.getButtonText(), content.toNearestInt(), 1);
         return;
     }
 
-    g.drawFittedText (button.getButtonText(), area, juce::Justification::centred, 2, 0.85f);
-    tooltipIfCut (button, button, font, button.getButtonText(), area, 2, 0.85f);
+    // round 190qw (design190oj WG-8): a close button labelled with the "×" glyph (welcome card, Next-3 card, tours, the
+    // Lyrics / Finish / Start-from panels, Browser search, automation rows...) gets the vector close icon: the text glyph was
+    // 5 px tall in a 30 px button (100 %) and read as a dot; the icon is 10 px at 100 % and scales crisply
+    // (compared as one character: no string is made on every paint)
+    const auto text = button.getButtonText(); // (a reference-counted copy)
+    if (auto c = text.getCharPointer(); *c == (juce::juce_wchar) 0xd7 && (++c).isEmpty())
+    {
+        const auto side = juce::jlimit (8.0f, 14.0f, (float) juce::jmin (button.getWidth(), button.getHeight()) * 0.42f);
+        icons::draw (g, Icon::close, button.getLocalBounds().toFloat().withSizeKeepingCentre (side * 24.0f / 11.0f, side * 24.0f / 11.0f), fg);
+        return;
+    }
+    g.drawFittedText (button.getButtonText(), area, juce::Justification::centred, 2, 1.0f);
+    tooltipIfCut (button, button, font, button.getButtonText(), area, 2);
 }
 
 void LookAndFeel::drawTickBox (juce::Graphics& g, juce::Component& component, float x, float y, float w, float h, bool ticked, bool enabled,
@@ -1873,8 +2179,8 @@ void LookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& butto
     g.setColour (button.isEnabled() ? own : own == textPrimary ? textDisabled : own.withMultipliedAlpha (0.5f));
     g.setFont (uiFont (fontSize));
     const auto textArea = button.getLocalBounds().withTrimmedLeft (juce::roundToInt (tickSize) + 8).withTrimmedRight (2);
-    g.drawFittedText (button.getButtonText(), textArea, juce::Justification::centredLeft, 2, 0.85f);
-    tooltipIfCut (button, button, uiFont (fontSize), button.getButtonText(), textArea, 2, 0.85f);
+    g.drawFittedText (button.getButtonText(), textArea, juce::Justification::centredLeft, 2, 1.0f);
+    tooltipIfCut (button, button, uiFont (fontSize), button.getButtonText(), textArea, 2);
 }
 
 // --- combo boxes and menus -------------------------------------------------------------------------
@@ -1910,8 +2216,35 @@ void LookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
     const auto arrowSize = juce::jmin (14, juce::roundToInt ((float) box.getHeight() * 0.6f));
     label.setBounds (2, 1, box.getWidth() - arrowSize - 12, box.getHeight() - 2);
     label.setFont (getComboBoxFont (box));
+    // round 190oo (PAT-18): a box that asks for it keeps its font size and ends a long text in "..." (one line)
+    static const juce::Identifier ellipsisId ("lynxComboEllipsis"), oneLineId ("lynxOneLine");
+    if ((bool) box.getProperties().getWithDefault (ellipsisId, false))
+    {
+        label.setMinimumHorizontalScale (1.0f);
+        label.getProperties().set (oneLineId, true);
+    }
     const auto own = box.findColour (juce::ComboBox::textColourId);
     label.setColour (juce::Label::textColourId, box.isEnabled() ? own : own == textPrimary ? textDisabled : own.withMultipliedAlpha (0.5f));
+}
+
+juce::Component* LookAndFeel::getParentComponentForMenuOptions (const juce::PopupMenu::Options& options)
+{
+   #if JUCE_LINUX || JUCE_BSD
+    // (issue #415, round 190vm) JUCE asks this in the menu window's constructor, before it makes its X windows (two: the
+    // window is made again once it is set opaque): they are made with no background, as before 0.1.33, and the colour is
+    // back once the menu is up. A menu window's first paint follows at once; the screen under it shows until then, as it did.
+    static unsigned long wanted = 0;
+    if (juce::lynxX11WindowBackground != 0)
+    {
+        wanted = juce::lynxX11WindowBackground;
+        juce::lynxX11WindowBackground = 0;
+        juce::MessageManager::callAsync ([] {
+            if (juce::lynxX11WindowBackground == 0) // (a palette set meanwhile keeps its own colour)
+                juce::lynxX11WindowBackground = wanted;
+        });
+    }
+   #endif
+    return juce::LookAndFeel_V4::getParentComponentForMenuOptions (options);
 }
 
 void LookAndFeel::preparePopupMenuWindow (juce::Component& window)
@@ -2050,6 +2383,33 @@ juce::Font LookAndFeel::getPopupMenuFont()
     return labelFont (menus::textSize());
 }
 
+// Issue #393 (round 190uv): a menu row's key written with Windows names ("Name\tCtrl+Shift+J", or JUCE's shortcut column) as the
+// platform writes it: "⇧⌘J" on a Mac. Elsewhere the text as it is.
+static juce::String menuKeyText (const juce::String& text)
+{
+    if (lynx::keytext::displayOs() != modmap::Os::mac)
+        return text;
+    const auto tab = text.indexOfChar ('\t');
+    return tab < 0 ? text : text.substring (0, tab + 1) + ui::keytext::chordText (text.substring (tab + 1));
+}
+
+namespace menus
+{
+// Issue #405 (round 190vm): a row written "Open...\tCtrl+O" (most of LYNX's menus) drew its keys inside the label, in the
+// label's font and colour ("Open... Ctrl+O"): nothing split the text at the tab (only the --snapshot renderer did). The
+// part after the tab is the row's key column, as JUCE's shortcutKeyDescription (FL's menus: right-aligned, dimmer).
+KeyColumn splitKeyColumn (const juce::String& text, const juce::String& shortcutKeyDescription)
+{
+    const auto tab = text.indexOfChar ('\t');
+    if (tab < 0)
+        return { text, shortcutKeyDescription };
+    const auto keys = text.substring (tab + 1).trim();
+    return { text.substring (0, tab).trimEnd(), shortcutKeyDescription.isNotEmpty() ? shortcutKeyDescription : keys };
+}
+
+juce::Font keyColumnFont() { return labelFont (type::small).italicised(); }
+} // namespace menus
+
 void LookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardMenuItemHeight, int& idealWidth,
                                              int& idealHeight)
 {
@@ -2070,14 +2430,53 @@ void LookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool isSe
     }
     idealHeight = standardMenuItemHeight > 0 ? standardMenuItemHeight : menus::itemHeight();
     const auto iconWidth = juce::roundToInt ((float) idealHeight * 0.8f);
-    const auto shown = text.removeCharacters (juce::String::charToString ((juce::juce_wchar) menumnemonic::mark)); // (an accelerator mark)
-    idealWidth = juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, shown)) + iconWidth + (menus::compact() ? 36 : idealHeight + 30);
+    // (issue #405, round 190vm: the label and the key column measured apart, each in its own font; JUCE hands a row with
+    // a shortcutKeyDescription in as "text   keys")
+    const auto split = menus::splitKeyColumn (menuKeyText (text), {});
+    const auto shown = split.label.removeCharacters (juce::String::charToString ((juce::juce_wchar) menumnemonic::mark)); // (an accelerator mark; issue #393: the Mac's key names)
+    const auto keys = split.keys.isNotEmpty() ? juce::roundToInt (juce::GlyphArrangement::getStringWidth (menus::keyColumnFont(), ui::keytext::chordText (split.keys))) + 24 : 0;
+    idealWidth = juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, shown)) + keys + iconWidth + (menus::compact() ? 36 : idealHeight + 30);
+}
+
+namespace
+{
+// round 190us: the first item id a font list (fontpreview::enable) draws in its own family; 0: not a font list
+int fontPreviewFrom (const juce::PopupMenu::Options& options)
+{
+    static const juce::Identifier id { fontpreview::property }; // (made once: a string-pool lookup per row otherwise)
+    const auto* target = options.getTargetComponent();
+    return target != nullptr ? (int) target->getProperties().getWithDefault (id, 0) : 0;
+}
+} // namespace
+
+void LookAndFeel::drawPopupMenuItemWithOptions (juce::Graphics& g, const juce::Rectangle<int>& area, bool isHighlighted, const juce::PopupMenu::Item& item,
+                                                const juce::PopupMenu::Options& options)
+{
+    // issue #388 (round 190us): a font list's family rows in that family (the face loads now, the first time the row is
+    // painted: only the rows on screen are)
+    const auto from = fontPreviewFrom (options);
+    const juce::ScopedValueSetter<juce::String> family (previewFamily, from > 0 && item.itemID >= from && ! item.isSeparator ? item.text : juce::String());
+    LookAndFeel_V4::drawPopupMenuItemWithOptions (g, area, isHighlighted, item, options);
+}
+
+void LookAndFeel::getIdealPopupMenuItemSizeWithOptions (const juce::String& text, bool isSeparator, int standardMenuItemHeight, int& idealWidth,
+                                                        int& idealHeight, const juce::PopupMenu::Options& options)
+{
+    getIdealPopupMenuItemSize (text, isSeparator, standardMenuItemHeight, idealWidth, idealHeight);
+    // (round 190us: a font list measures its names in the UI font, loading no face; a wider face gets a quarter more
+    // room, and a name still too wide ends in "…")
+    if (! isSeparator && standardMenuItemHeight >= 0 && fontPreviewFrom (options) > 0)
+        idealWidth += idealWidth / 4;
 }
 
 void LookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator, bool isActive, bool isHighlighted,
-                                     bool isTicked, bool hasSubMenu, const juce::String& text, const juce::String& shortcutKeyText,
+                                     bool isTicked, bool hasSubMenu, const juce::String& rawText, const juce::String& rawShortcutKeyText,
                                      const juce::Drawable* icon, const juce::Colour* textColourToUse)
 {
+    // (issue #405, round 190vm: "Label\tKeys" draws its keys in the key column, as a shortcutKeyDescription does)
+    const auto split = menus::splitKeyColumn (menuKeyText (rawText), rawShortcutKeyText);
+    const auto& text = split.label;
+    const auto shortcutKeyText = ui::keytext::chordText (split.keys);
     const auto look = menus::colours();
     if (isSeparator)
     {
@@ -2119,13 +2518,15 @@ void LookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<in
     }
 
     content.removeFromLeft (4);
-    const auto font = getPopupMenuFont();
+    // (round 190us, issue #388: a font list's row in its own family; the UI font when the family can't draw its name)
+    const auto menuFont = getPopupMenuFont();
+    const auto font = previewFamily.isNotEmpty() ? fontpreview::fontFor (previewFamily, menuFont).value_or (menuFont) : menuFont;
     g.setFont (font);
 
     if (shortcutKeyText.isNotEmpty())
     {
         // FL's shortcut column: right-aligned, italic, a step smaller; white under the mouse as FL's
-        const auto keyFont = labelFont (type::small).italicised();
+        const auto keyFont = menus::keyColumnFont();
         g.setColour (! isActive ? look.disabled : hot ? look.hoverText : look.shortcut);
         g.setFont (keyFont);
         g.drawText (shortcutKeyText, content.removeFromRight (juce::roundToInt (juce::GlyphArrangement::getStringWidth (keyFont, shortcutKeyText)) + 4),
@@ -2137,16 +2538,16 @@ void LookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<in
     const auto markAt = text.indexOfChar ((juce::juce_wchar) menumnemonic::mark);
     const auto shown = markAt >= 0 ? text.removeCharacters (juce::String::charToString ((juce::juce_wchar) menumnemonic::mark)) : text;
     g.setColour (textColour);
-    g.drawFittedText (shown, content, juce::Justification::centredLeft, 1, 0.9f);
+    g.drawFittedText (shown, content, juce::Justification::centredLeft, 1, 1.0f);
 
     if (markAt >= 0 && markAt < shown.length() && isActive)
     {
-        const auto full = juce::GlyphArrangement::getStringWidth (font, shown);
-        const auto squeeze = full > (float) content.getWidth() && full > 0.0f ? juce::jmax (0.9f, (float) content.getWidth() / full) : 1.0f;
-        const auto x = (float) content.getX() + juce::GlyphArrangement::getStringWidth (font, shown.substring (0, markAt)) * squeeze;
-        const auto w = juce::GlyphArrangement::getStringWidth (font, shown.substring (markAt, markAt + 1)) * squeeze;
+        // (issue #379, round 190ul: the row is never squeezed; a letter the ellipsis cut off gets no underline)
+        const auto x = (float) content.getX() + juce::GlyphArrangement::getStringWidth (font, shown.substring (0, markAt));
+        const auto w = juce::GlyphArrangement::getStringWidth (font, shown.substring (markAt, markAt + 1));
         const auto baseline = (float) content.getCentreY() - font.getHeight() * 0.5f + font.getAscent();
-        g.fillRect (juce::Rectangle<float> (x, baseline + 1.5f, juce::jmax (1.0f, w), 1.0f));
+        if (juce::GlyphArrangement::getStringWidth (font, shown) <= (float) content.getWidth() || x + w <= (float) content.getRight() - font.getHeight())
+            g.fillRect (juce::Rectangle<float> (x, baseline + 1.5f, juce::jmax (1.0f, w), 1.0f));
     }
 }
 
@@ -2173,19 +2574,51 @@ juce::Font LookAndFeel::getMenuBarFont (juce::MenuBarComponent& bar, int, const 
     // cap 7; 15 gives cap 8 in about 335 px at 1920); the Simple and Live menu rows keep theirs. (Rollup: both through
     // round 190je's labelFont, so Condensed labels still applies to the menu bar.)
     if ((bool) bar.getProperties().getWithDefault ("lynxFlMenuBar", false))
+    {
+        // round 190oo (WG-11): a long translated menu that would push toolbar panels out at 1920 px takes the condensed
+        // face at the same size (MainComponent's toolbar layout sets this only when it keeps more panels)
+        static const juce::Identifier condensedId ("lynxCondensedMenuBar");
+        if ((bool) bar.getProperties().getWithDefault (condensedId, false))
+        {
+            // the last level (scale < 1): the condensed face one step smaller, never narrowed (issue #379, round 190ul;
+            // the titles were squeezed horizontally down to 0.9 before)
+            static const juce::Identifier scaleId ("lynxMenuBarScale");
+            const auto scale = juce::jlimit (0.5f, 1.0f, (float) (double) bar.getProperties().getWithDefault (scaleId, 1.0));
+            return cachedFont (scale < 0.999f ? type::title * scale : type::title, 3);
+        }
         return labelFont (type::title);
+    }
     return labelFont (type::body);
 }
+
+namespace
+{
+int menuBarPadding (juce::MenuBarComponent& bar)
+{
+    return (bool) bar.getProperties().getWithDefault ("lynxTightMenuBar", false)  ? 8
+           : (bool) bar.getProperties().getWithDefault ("lynxFlMenuBar", false) ? 12
+                                                                                 : 16;
+}
+
+// round 190oo (WG-11): the last level's smaller menu titles (1 = none; the toolbar layout keeps it >= 0.9): since issue #379
+// (round 190ul) the condensed face's size is scaled, the glyphs are never narrowed
+float menuBarScale (juce::MenuBarComponent& bar)
+{
+    static const juce::Identifier scaleId ("lynxMenuBarScale");
+    return juce::jlimit (0.5f, 1.0f, (float) (double) bar.getProperties().getWithDefault (scaleId, 1.0));
+}
+} // namespace
 
 int LookAndFeel::getMenuBarItemWidth (juce::MenuBarComponent& bar, int itemIndex, const juce::String& itemText)
 {
     // a long (translated) menu bar takes tighter item padding so the toolbar keeps its panels (round 165o)
     // (round 190jo: the Pattern toolbar's larger menu text with FL's closer items, 12 px: the bar keeps its ~292 px, as FL's
     // eight menus take, so no toolbar panel drops out)
-    const auto padding = (bool) bar.getProperties().getWithDefault ("lynxTightMenuBar", false)  ? 8
-                         : (bool) bar.getProperties().getWithDefault ("lynxFlMenuBar", false) ? 12
-                                                                                               : 16;
-    return juce::roundToInt (juce::GlyphArrangement::getStringWidth (getMenuBarFont (bar, itemIndex, itemText), itemText)) + padding;
+    const auto padding = menuBarPadding (bar);
+    const auto text = juce::GlyphArrangement::getStringWidth (getMenuBarFont (bar, itemIndex, itemText), itemText);
+    if (menuBarScale (bar) < 0.999f) // (round 190oo WG-11: the smaller titles, see getMenuBarFont)
+        return (int) std::ceil (text) + padding;
+    return juce::roundToInt (text) + padding;
 }
 
 void LookAndFeel::drawMenuBarItem (juce::Graphics& g, int width, int height, int itemIndex, const juce::String& itemText, bool isMouseOverItem,
@@ -2203,15 +2636,29 @@ void LookAndFeel::drawMenuBarItem (juce::Graphics& g, int width, int height, int
     g.setFont (getMenuBarFont (bar, itemIndex, itemText));
     // (round 190mh, perf: the laid-out title from the text cache, the same glyphs at the item's origin; round 190jo's larger
     // Pattern-toolbar titles were shaped again on every paint)
+    if (menuBarScale (bar) < 0.999f)
+    {
+        // round 190oo (WG-11): the (smaller, getMenuBarFont) title in the item less its padding, so the gaps between titles
+        // stay; never squeezed (issue #379, round 190ul)
+        const auto padding = menuBarPadding (bar);
+        textcache::drawFittedText (g, itemText, padding / 2, 0, width - padding, height, juce::Justification::centred, 1, 1.0f);
+        return;
+    }
     textcache::drawFittedText (g, itemText, 0, 0, width, height, juce::Justification::centred, 1);
 }
 
 // --- sliders ---------------------------------------------------------------------------------------
 
+// A range symmetric round 0 (pan, pitch): the knobs draw their arc and (round 190qw) the linear sliders their fill from the centre
+static bool bipolarRange (const juce::Slider& slider)
+{
+    return slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0
+           && std::abs (slider.getMinimum() + slider.getMaximum()) < 1e-6 * (slider.getMaximum() - slider.getMinimum());
+}
+
 void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos, float, float, juce::Slider& slider)
 {
-    const auto bipolar = slider.getMinimum() < 0.0 && slider.getMaximum() > 0.0
-                         && std::abs (slider.getMinimum() + slider.getMaximum()) < 1e-6 * (slider.getMaximum() - slider.getMinimum());
+    const auto bipolar = bipolarRange (slider);
     if (const auto* skinned = slider.getProperties().getVarPointer (skin::sliderProperty)) // a plugin page's knob (ui/PluginSkin.h)
     {
         const auto packed = (int) slider.getProperties().getWithDefault (skin::styleProperty, 0);
@@ -2224,12 +2671,24 @@ void LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, 
         look.active = slider.isMouseButtonDown();
         look.enabled = slider.isEnabled();
         skin::knob (g, juce::Rectangle<int> (x, y, width, height).toFloat(), look);
+        if (const auto target = modring::taggedTarget (slider)) // round 190ox: the modulation rings of a tagged knob
+        {
+            const auto b = juce::Rectangle<int> (x, y, width, height).toFloat();
+            const auto size = juce::jmin (b.getWidth(), b.getHeight()) - 2.0f;
+            modring::drawFor (g, b.withSizeKeepingCentre (size, size), pos, *target, look.accent);
+        }
         return;
     }
     auto arc = slider.findColour (juce::Slider::rotarySliderFillColourId);
     if (! slider.isEnabled())
         arc = textDisabled;
-    drawKnob (g, juce::Rectangle<int> (x, y, width, height).toFloat(), pos, bipolar, arc, slider.isMouseOverOrDragging());
+    const auto bounds = juce::Rectangle<int> (x, y, width, height).toFloat();
+    drawKnob (g, bounds, pos, bipolar, arc, slider.isMouseOverOrDragging());
+    if (const auto target = modring::taggedTarget (slider)) // round 190ox: the modulation rings of a tagged knob
+    {
+        const auto size = juce::jmin (bounds.getWidth(), bounds.getHeight()) - 2.0f;
+        modring::drawFor (g, bounds.withSizeKeepingCentre (size, size), pos, *target, arc);
+    }
 }
 
 void LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height, float sliderPos, float minSliderPos,
@@ -2272,7 +2731,13 @@ void LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width, 
     {
         const auto track = juce::Rectangle<float> (bounds.getCentreX() - trackWidth / 2, bounds.getY(), trackWidth, bounds.getHeight());
         fillRounded (g, track, trackWidth / 2, bg0);
-        fillRounded (g, track.withTop (sliderPos), trackWidth / 2, trackColour.withAlpha (0.85f));
+        if (bipolarRange (slider)) // (round 190qw, design190oj WG-20: from the centre, as the knobs)
+        {
+            const auto zero = (float) slider.getPositionOfValue (0.0);
+            fillRounded (g, track.withTop (juce::jmin (zero, sliderPos)).withBottom (juce::jmax (zero, sliderPos)), trackWidth / 2, trackColour.withAlpha (0.85f));
+        }
+        else
+            fillRounded (g, track.withTop (sliderPos), trackWidth / 2, trackColour.withAlpha (0.85f));
 
         // fader cap
         const auto capWidth = juce::jmin (bounds.getWidth() - 2.0f, 26.0f);
@@ -2286,7 +2751,13 @@ void LookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width, 
     {
         const auto track = juce::Rectangle<float> (bounds.getX(), bounds.getCentreY() - trackWidth / 2, bounds.getWidth(), trackWidth);
         fillRounded (g, track, trackWidth / 2, bg0);
-        fillRounded (g, track.withRight (sliderPos), trackWidth / 2, trackColour.withAlpha (0.85f));
+        if (bipolarRange (slider)) // (round 190qw, WG-20: from the centre, as the knobs)
+        {
+            const auto zero = (float) slider.getPositionOfValue (0.0);
+            fillRounded (g, track.withLeft (juce::jmin (zero, sliderPos)).withRight (juce::jmax (zero, sliderPos)), trackWidth / 2, trackColour.withAlpha (0.85f));
+        }
+        else
+            fillRounded (g, track.withRight (sliderPos), trackWidth / 2, trackColour.withAlpha (0.85f));
 
         const auto thumb = juce::Rectangle<float> (12.0f, 12.0f).withCentre ({ sliderPos, bounds.getCentreY() });
         g.setColour (active ? juce::Colour (0xfff4f5f7) : juce::Colour (0xffd4d7dd));
@@ -2362,8 +2833,10 @@ void LookAndFeel::drawTabButton (juce::TabBarButton& button, juce::Graphics& g, 
 
     if (front)
         fillRounded (g, area.reduced (2.0f, 4.0f), radius::md, bg3);
-    else if (isMouseOver || isMouseDown)
-        fillRounded (g, area.reduced (2.0f, 4.0f), radius::md, bg2);
+    else if (isMouseDown) // (round 190qw: the one state language, pressed = the inset colour)
+        fillRounded (g, area.reduced (2.0f, 4.0f), radius::md, bg0);
+    else if (isMouseOver) // (round 190qw: bg2 did not show on the bg2 tab bars, e.g. Settings: a lift towards the front tab's bg3)
+        fillRounded (g, area.reduced (2.0f, 4.0f), radius::md, bg2.interpolatedWith (bg4, 0.5f));
 
     if (front)
     {
@@ -2386,7 +2859,7 @@ void LookAndFeel::drawTabButton (juce::TabBarButton& button, juce::Graphics& g, 
     content.removeFromLeft (iconId != 0 ? 7.0f : 0.0f);
     g.setColour (fg);
     g.setFont (font);
-    g.drawFittedText (button.getButtonText(), content.toNearestInt(), juce::Justification::centredLeft, 1, 0.9f);
+    g.drawFittedText (button.getButtonText(), content.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
 }
 
 // --- text ------------------------------------------------------------------------------------------
@@ -2429,9 +2902,11 @@ void LookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
         g.setColour (label.findColour (juce::Label::textColourId).withMultipliedAlpha (alpha));
         g.setFont (font);
         const auto textArea = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds());
-        const auto lines = juce::jmax (1, (int) ((float) textArea.getHeight() / font.getHeight()));
-        g.drawFittedText (label.getText(), textArea, label.getJustificationType(), lines, label.getMinimumHorizontalScale());
-        tooltipIfCut (label, label, font, label.getText(), textArea, lines, label.getMinimumHorizontalScale());
+        static const juce::Identifier oneLineId ("lynxOneLine"); // (round 190oo PAT-18, positionComboBoxText)
+        const auto lines = (bool) label.getProperties().getWithDefault (oneLineId, false) ? 1 : juce::jmax (1, (int) ((float) textArea.getHeight() / font.getHeight()));
+        // (issue #379, round 190ul: never squeezed, whatever minimum scale the label asks for; cut with "…")
+        g.drawFittedText (label.getText(), textArea, label.getJustificationType(), lines, 1.0f);
+        tooltipIfCut (label, label, font, label.getText(), textArea, lines);
     }
 
     const auto outline = label.findColour (juce::Label::outlineColourId);
@@ -2472,6 +2947,41 @@ juce::Font LookAndFeel::getAlertWindowTitleFont() { return uiFont (type::title, 
 juce::Font LookAndFeel::getAlertWindowMessageFont() { return uiFont (type::body); }
 juce::Font LookAndFeel::getAlertWindowFont() { return uiFont (type::body); }
 
+juce::AlertWindow* LookAndFeel::createAlertWindow (const juce::String& title, const juce::String& message, const juce::String& button1,
+                                                   const juce::String& button2, const juce::String& button3, juce::MessageBoxIconType iconType,
+                                                   int numButtons, juce::Component* associatedComponent)
+{
+    // round 190oo (design review 2, WG-6): JUCE's message boxes (the plugin crash prompt, the OK / Cancel questions, the
+    // notices) are made on ui::dialog::Alert, the one dialog frame; the buttons, results and shortcuts are JUCE's own
+    // (LookAndFeel_V2::createAlertWindow). A box without a message is a progress window (ThreadWithProgressWindow adds its
+    // bar and status text through the AlertWindow base afterwards): that one stays JUCE's.
+    if (message.trim().isEmpty())
+        return juce::LookAndFeel_V4::createAlertWindow (title, message, button1, button2, button3, iconType, numButtons, associatedComponent);
+
+    auto* alert = new lynx::ui::dialog::Alert (title, message, iconType, associatedComponent);
+    if (numButtons == 1)
+        alert->addButton (button1, 0, juce::KeyPress (juce::KeyPress::escapeKey), juce::KeyPress (juce::KeyPress::returnKey));
+    else if (numButtons == 2 || numButtons == 3)
+    {
+        const juce::KeyPress key1 ((int) juce::CharacterFunctions::toLowerCase (button1[0]), 0, 0);
+        auto key2 = juce::KeyPress ((int) juce::CharacterFunctions::toLowerCase (button2[0]), 0, 0);
+        if (key1 == key2)
+            key2 = juce::KeyPress();
+        if (numButtons == 2)
+        {
+            alert->addButton (button1, 1, juce::KeyPress (juce::KeyPress::returnKey), key1);
+            alert->addButton (button2, 0, juce::KeyPress (juce::KeyPress::escapeKey), key2);
+        }
+        else
+        {
+            alert->addButton (button1, 1, key1);
+            alert->addButton (button2, 2, key2);
+            alert->addButton (button3, 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        }
+    }
+    return alert;
+}
+
 void LookAndFeel::drawAlertBox (juce::Graphics& g, juce::AlertWindow& alert, const juce::Rectangle<int>& textArea, juce::TextLayout& textLayout)
 {
     auto bounds = alert.getLocalBounds().toFloat();
@@ -2479,7 +2989,7 @@ void LookAndFeel::drawAlertBox (juce::Graphics& g, juce::AlertWindow& alert, con
     g.setColour (borderStrong);
     g.drawRect (bounds, 1.0f);
     g.setColour (accent);
-    g.fillRect (bounds.removeFromTop (3.0f));
+    lynx::ui::dialog::fillBand (g, bounds.getX(), bounds.getY(), bounds.getWidth(), 3.0f); // (round 190oo, WG-22: whole device rows)
 
     auto iconSpace = 0;
     const auto type = alert.getAlertType();
@@ -2631,9 +3141,9 @@ void LookAndFeel::drawFileBrowserRow (juce::Graphics& g, int width, int height, 
     auto iconKind = Icon::file;
     if (isDirectory)
         iconKind = Icon::folder;
-    else if (file.hasFileExtension ("wav;aif;aiff;flac;ogg;mp3;wv"))
+    else if (isSampleExtension (file.getFileExtension().toStdString()))
         iconKind = Icon::audioFile;
-    else if (file.hasFileExtension ("lynx;flp;als;flm;dawproj;dawproject;blx"))
+    else if (file.hasFileExtension ("lynx;flp;als;flm;dawproj;dawproject;blx;mod;xm;s3m;it;mmp;mmpz"))
         iconKind = Icon::project;
     else if (file.hasFileExtension ("mid;midi"))
         iconKind = Icon::pianoRoll;
@@ -2647,7 +3157,7 @@ void LookAndFeel::drawFileBrowserRow (juce::Graphics& g, int width, int height, 
     g.setColour (isItemSelected ? textPrimary : (isDirectory ? textPrimary : textPrimary.withAlpha (0.88f)));
     g.setFont (uiFont (type::body, false));
     g.drawFittedText (filename, juce::Rectangle<int> (juce::roundToInt (iconSize) + 10, 0, width - juce::roundToInt (iconSize) - 12, height),
-                      juce::Justification::centredLeft, 1, 0.9f);
+                      juce::Justification::centredLeft, 1, 1.0f);
 }
 
 void LookAndFeel::drawTreeviewPlusMinusBox (juce::Graphics& g, const juce::Rectangle<float>& area, juce::Colour, bool isOpen, bool isMouseOver)

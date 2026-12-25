@@ -13,7 +13,7 @@ body:
     attributes:
       label: LYNX SHARE version
       description: Help › About, or the file name you downloaded.
-      placeholder: "0.1.16-alpha"
+      placeholder: "0.1.34-beta"
     validations:
       required: true
 
@@ -49,13 +49,14 @@ body:
     id: kind
     attributes:
       label: What happened?
+      description: Pick the closest one; choose Other if none fits.
       options:
-        - LYNX SHARE closed (crash)
-        - LYNX SHARE froze (not responding)
+        - Something in the interface is wrong
         - Wrong or bad sound
         - A project / file doesn't open correctly
         - A plugin doesn't load or work
-        - Something in the interface is wrong
+        - LYNX SHARE froze (not responding)
+        - LYNX SHARE closed (crash)
         - Other
     validations:
       required: true

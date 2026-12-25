@@ -1,5 +1,5 @@
 ---
-source: 7ca5e689db
+source: 37d38b692d
 ---
 ![La palette di aggiunta rapida: strumenti a sinistra, effetti a destra, ciascuno contrassegnato come integrato o motore FL integrato](/assets/img/wiki/quickadd.webp)
 
@@ -56,14 +56,14 @@ Quanto ogni motore si avvicina all'originale è indicato per singolo motore, da 
 
 ## Motori che richiedono la tua installazione di FL Studio
 
-LYNX SHARE non contiene codice, audio o dati d'onda di Image-Line. Alcuni motori hanno bisogno delle onde, dei sample, degli impulsi o delle tabelle del plugin originale, e li leggono dalla tua installazione di FL Studio mentre girano.
+LYNX SHARE non contiene codice, audio o dati d'onda di Image-Line. Alcuni motori hanno bisogno delle onde, dei sample, degli impulsi o delle tabelle del plugin originale, e li leggono dalla tua installazione di FL Studio mentre girano. Senza FL Studio, suonano set di dati propri di LYNX SHARE, quindi funzionano su qualsiasi computer ma non suonano esattamente come l'originale. FL Keys suona allora i suoi "Rhodes", "Grand Piano" e "Roto Organ"; il suo "mda Piano" ha bisogno di FL Studio.
 
 | Tipo | Motori |
 |---|---|
 | Strumenti | FL Keys, DirectWave, BassDrum, Toxic Biohazard, FL Slayer, MiniSynth, Kepler, Transistor Bass, Sawer, Autogun, Fruity DrumSynth Live, BooBass, Harmor, Harmless, GMS, Morphine |
 | Effetti | Hardcore, Maximus, Soundgoodizer, Fruity Convolver, Distructor, Vocodex |
 
-Se i file non vengono trovati, l'aggiunta di uno di questi motori può fallire con un messaggio che dice che i file di dati di un'installazione di FL Studio non sono stati trovati o non si sono potuti leggere.
+Il menu della finestra del canale passa un canale dall'uno all'altro con `Usa i dati di FL Studio` e `Usa i dati propri di LYNX SHARE`. I preset di fabbrica di FL Studio, i tipi di compressore rack di Harmless e Harmor e i preset da A a D di Soundgoodizer richiedono l'installazione.
 
 ## Sostituti dei plugin di terze parti
 
@@ -81,7 +81,7 @@ L'interruttore è `Sostituisci i plugin mancanti con equivalenti LYNX SHARE` in 
 - Gli strumenti mancanti non vengono ancora sostituiti. Un plugin strumento mancante diventa un synth integrato scelto in base al nome del canale.
 - L'automazione dei parametri del plugin originale viene conservata ma non pilota il sostituto.
 - I pacchetti FLEX sono cifrati e non vengono mai aperti. Un canale FLEX riceve una patch di synth scelta in base al nome del suo preset.
-- Un insert ha 10 slot di effetto.
+- Un insert ha fino a 25 slot di effetto (dieci visibili, l'elenco scorre).
 
 ## Correlati
 

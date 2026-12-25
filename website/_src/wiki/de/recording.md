@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![Das Aufnahmefenster fragt, was aufgenommen werden soll: Audio, Noten und Automation, alles, oder Audio in den Audio-Editor](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ Der Aufnahme-Button im Transport oder die Taste `R` schaltet die Aufnahme ein. B
 1. Öffne `Optionen › Audioeinstellungen...` und wähle ein Eingabegerät.
 2. Öffne den [Mixer](/wiki/mixer/) (`F9`) und wähle ein leeres Insert.
 3. Klicke auf das Eingangsfeld über den Effekt-Slots des Inserts und wähle einen Eingang. Stereopaare stehen zuerst, einzelne Kanäle sind mit `(mono)` markiert.
-4. Klicke auf den Aufnahme-Scharfschalter neben dem Eingangsfeld.
+4. Klicke auf den Aufnahme-Scharfschalter neben dem Eingangsfeld oder auf den Punkt in der Symbolreihe unter dem Streifen des Inserts.
 5. Drücke `R` und wähle `Audio, in die Playlist als Audioclip`.
 6. Drücke Wiedergabe, falls sie nicht von selbst gestartet ist, und spiel.
 7. Drücke Stopp. Der Take ist ein Audioclip in der Playlist.
 
 `Shift+R` erledigt die Schritte 4 bis 6 mit einer Taste: Es schaltet das gewählte Insert scharf, nimmt nur Audio auf und startet die Wiedergabe. Drücke es erneut, um zu stoppen.
+
+Ein scharfes Insert braucht keinen Eingang. Ohne einen nimmt es das Audio auf, das in es geleitet wird (Samples, Instrumente, andere Inserts), an der Stelle, die im Menü des Eingangsfelds gewählt ist, standardmäßig `Nach dem EQ`. So kannst du ein Insert in einen Clip bouncen, während du zuhörst. Mit einem Eingang enthält die Aufnahme den Eingang und das geleitete Audio zusammen, wie in FL Studio.
 
 Wählst du für einen Insert einen Eingang, der mehr als diesen Eingang aufnimmt (andere Kanäle, die an ihn senden, werden mit aufgenommen), fragt LYNX SHARE wie FL Studio, ob auf `Nur externer Eingang` umgeschaltet werden soll. Antworte mit `Ja`, um auf diesem Insert nur den Eingang aufzunehmen.
 
@@ -81,7 +83,7 @@ Die Optionen stehen unter `Optionen › Aufnahme` und im Rechtsklick-Menü des A
 
 `Niedrige Latenz bei der Aufnahme` steht im Rechtsklick-Menü des Aufnahme-Buttons und im Insert-Menü des Mixers unter `Aufnahme auf Festplatte`. Standardmäßig ist es aus. Solange ein Insert mit einem Eingang scharf geschaltet ist oder sein Monitoring auf `An` steht, werden die Effekte umgangen, die auf seinem Weg zum Master Latenz hinzufügen. Das ändert nur, was du hörst: Ein Insert behält alle seine Effekte, wenn die Aufnahme hinter ihnen abgegriffen wird, zum Beispiel mit `Nach den Effekten`. Die Effekte kommen zurück, wenn das Insert nicht mehr scharf ist.
 
-`Latenzausgleich` steht im selben Menü `Aufnahme auf Festplatte` und ist standardmäßig an, wie in FL Studio. Es verschiebt jeden Take um die Rundlaufzeit des Audiogeräts zurück, um den Wert `Feinabstimmung (Samples)` der Audio-Einstellungen und um den Latenzausgleich der Plugins. Schalte es aus, damit die Takes dort bleiben, wo sie aufgenommen wurden.
+`Aufnahmen an die Audiolatenz angleichen` (FL Studio: Latency compensation) steht im selben Menü `Aufnahme auf Festplatte` und ist standardmäßig an, wie in FL Studio. Es verschiebt jeden Take um die Rundlaufzeit des Audiogeräts zurück, um den Wert `Feinabstimmung (Samples)` der Audio-Einstellungen und um den Latenzausgleich der Plugins. Schalte es aus, damit die Takes dort bleiben, wo sie aufgenommen wurden.
 
 `Tools › Aufnahme abbrechen` verwirft, was der aktuelle Aufnahmedurchgang geschrieben hat (seine Noten, Automation und Audio-Takes), und schaltet die Aufnahme aus. Die Wiedergabe läuft weiter, und die scharf geschalteten Inserts bleiben scharf.
 

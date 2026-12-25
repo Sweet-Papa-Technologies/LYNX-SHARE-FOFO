@@ -1,8 +1,10 @@
 #include "core/TakeRecording.h"
+#include "core/Utf8Path.h"
 
 #include "core/Comping.h"
 #include "core/NoteEdit.h"
 #include "core/PlaylistOps.h"
+#include "core/FadeDefaults.h"
 
 #include <algorithm>
 #include <cmath>
@@ -129,6 +131,8 @@ std::vector<Part> loopPasses (const Placement& p, std::int64_t loopStart, std::i
 int playbackInsert (const Song& song, int recordedOn, RecordSource point)
 {
     const auto inserts = (int) song.mixer.size();
+    if (recordedOn == 0 && inserts > 0) // (round 190to: a take of the Master plays through the Master, where it goes)
+        return 0;
     if (recordedOn <= 0 || recordedOn >= inserts)
         return -1;
     if (point == RecordSource::externalInput)
@@ -149,6 +153,37 @@ int playbackInsert (const Song& song, int recordedOn, RecordSource point)
         if (send.target > 0 && send.target < inserts && send.target != recordedOn && (lowest < 0 || send.target < lowest))
             lowest = send.target;
     return lowest > 0 ? lowest : 0;
+}
+
+bool armedRecordsNothing (const Song& song, int track)
+{
+    const auto inserts = (int) song.mixer.size();
+    if (track < 0 || track >= inserts)
+        return false;
+    const auto& mt = song.mixer[(std::size_t) track];
+    if (mt.inputChannel >= 0)
+        return false;
+    if (mt.recordSource == RecordSource::externalInput)
+        return true;
+    if (track == 0) // (the Master: whatever plays reaches it)
+        return false;
+    if (std::any_of (song.channels.begin(), song.channels.end(), [track] (const ChannelDef& c) { return c.mixerTrack == track; }))
+        return false;
+    for (int src = 1; src < inserts; ++src)
+    {
+        if (src == track)
+            continue;
+        if (song.routes (src, track))
+            return false;
+        for (const auto& fx : song.mixer[(std::size_t) src].effects)
+            for (int o = 0; o < maxSlotSends; ++o)
+                if (slotSendTarget (fx, o) == track)
+                    return false;
+        for (const auto& tap : fruitySendsOf (song, src))
+            if (tap.target == track)
+                return false;
+    }
+    return true;
 }
 
 namespace
@@ -287,6 +322,7 @@ void placeTakeClips (Song& song, const std::vector<TakeFile>& files, const std::
             clip.offset = part.offset;
             clip.offsetFraction = part.offsetFraction;
             clip.muted = muted;
+            fadedefaults::onRecorded (clip, song.bpm); // round 190tr (#349, off by default)
             song.playlist.push_back (clip);
         };
 
@@ -576,12 +612,23 @@ void TakeStream::push (const float* const* data, int n) noexcept
     }
 
     const auto count = (int) std::min<std::int64_t> (n, std::max<std::int64_t> (0, space));
+    // (round 190pz: in at most two pieces, the ring's end and its start, instead of a masked index per sample)
+    const auto at = (std::size_t) (w & mask);
+    const auto first = std::min<std::size_t> ((std::size_t) count, (std::size_t) capacity - at);
     for (int c = 0; c < numChannels; ++c)
     {
         auto* dest = ring.data() + (std::size_t) c * capacity;
         const auto* src = data != nullptr ? data[c] : nullptr;
-        for (int i = 0; i < count; ++i)
-            dest[(std::size_t) ((w + (std::uint64_t) i) & mask)] = src != nullptr ? src[i] : 0.0f;
+        if (src != nullptr)
+        {
+            std::copy (src, src + first, dest + at);
+            std::copy (src + first, src + count, dest);
+        }
+        else
+        {
+            std::fill (dest + at, dest + at + first, 0.0f);
+            std::fill (dest, dest + ((std::size_t) count - first), 0.0f);
+        }
     }
     writeIndex.store (w + (std::uint64_t) count, std::memory_order_release);
 
@@ -654,11 +701,13 @@ int TakeStream::pull (float* const* out, int maxFrames) noexcept
                 }
             break;
         }
+        const auto at = (std::size_t) (r & mask);
+        const auto first = std::min<std::size_t> ((std::size_t) available, (std::size_t) capacity - at);
         for (int c = 0; c < numChannels; ++c)
         {
             const auto* src = ring.data() + (std::size_t) c * capacity;
-            for (int i = 0; i < available; ++i)
-                out[c][done + i] = src[(std::size_t) ((r + (std::uint64_t) i) & mask)];
+            std::copy (src + at, src + at + first, out[c] + done);
+            std::copy (src, src + ((std::size_t) available - first), out[c] + done + first);
         }
         readIndex.store (r + (std::uint64_t) available, std::memory_order_release);
         done += available;
@@ -709,38 +758,7 @@ void seekTo (std::FILE* f, std::int64_t at)
 #endif
 }
 
-std::FILE* openFile (const std::string& path, const char* mode)
-{
-#if defined(_WIN32)
-    // UTF-8 path -> wide
-    std::wstring wide;
-    for (std::size_t i = 0; i < path.size();)
-    {
-        auto c = (unsigned char) path[i];
-        std::uint32_t cp = c;
-        int extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
-        if (extra > 0)
-            cp = c & (0x3Fu >> extra);
-        for (int k = 1; k <= extra && i + (std::size_t) k < path.size(); ++k)
-            cp = (cp << 6) | ((unsigned char) path[i + (std::size_t) k] & 0x3Fu);
-        i += (std::size_t) extra + 1;
-        if (cp >= 0x10000)
-        {
-            cp -= 0x10000;
-            wide.push_back ((wchar_t) (0xD800 + (cp >> 10)));
-            wide.push_back ((wchar_t) (0xDC00 + (cp & 0x3FF)));
-        }
-        else
-            wide.push_back ((wchar_t) cp);
-    }
-    std::wstring m;
-    for (const char* p = mode; *p != 0; ++p)
-        m.push_back ((wchar_t) *p);
-    return _wfopen (wide.c_str(), m.c_str());
-#else
-    return std::fopen (path.c_str(), mode);
-#endif
-}
+std::FILE* openFile (const std::string& path, const char* mode) { return upath::openFile (path, mode); } // (UTF-8 path; _wfopen on Windows)
 
 constexpr int headerSize = 44;
 } // namespace
@@ -750,7 +768,8 @@ WavTakeWriter::~WavTakeWriter()
     close();
 }
 
-bool WavTakeWriter::open (const std::string& path, double sampleRate, int channels, SampleFormat f, double syncSeconds)
+bool WavTakeWriter::open (const std::string& path, double sampleRate, int channels, SampleFormat f, double syncSeconds, double durableSeconds,
+                          double durablePhase)
 {
     close();
     numChannels = std::clamp (channels, 1, 2);
@@ -758,6 +777,8 @@ bool WavTakeWriter::open (const std::string& path, double sampleRate, int channe
     rate = sampleRate > 0.0 ? sampleRate : 48000.0;
     written = sinceSync = 0;
     syncFrames = std::max<std::int64_t> (1024, (std::int64_t) (syncSeconds * rate));
+    durableFrames = std::max (syncFrames, (std::int64_t) (durableSeconds * rate));
+    sinceDurable = (std::int64_t) (std::clamp (durablePhase, 0.0, 1.0) * (double) (durableFrames - 1));
     file = openFile (path, "wb");
     if (file == nullptr)
     {
@@ -856,12 +877,20 @@ bool WavTakeWriter::write (const float* const* data, int n)
     }
     written += n;
     sinceSync += n;
-    if (sinceSync >= syncFrames)
+    sinceDurable += n;
+    if (sinceDurable >= durableFrames) // (round 190pz: durable on the disk every durableSeconds, with a fresh header)
+    {
+        sinceDurable = sinceSync = 0;
+        if (! writeHeader())
+            return false;
+        syncToDisk (file);
+    }
+    else if (sinceSync >= syncFrames) // (a crash of LYNX: the system has it)
     {
         sinceSync = 0;
         if (! writeHeader())
             return false;
-        syncToDisk (file);
+        std::fflush (file);
     }
     return true;
 }

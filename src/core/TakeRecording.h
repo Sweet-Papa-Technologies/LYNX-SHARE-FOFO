@@ -9,6 +9,7 @@
 //   - a WAV file written so a crash loses at most the last second (the header is rewritten every second) and the
 //     repair of a WAV left behind by a crash.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "core/Pdc.h"
 #include "core/Recorder.h"
 
 namespace lynx::takes
@@ -97,6 +99,28 @@ void linkTakeTrack (Song& song, int track, int insert);
 // LYNX's link switch (round 190gz): an insert whose own track will take the take (autolink::pairedTakeTrack) counts as
 // linked: the recording insert.
 int playbackInsert (const Song& song, int recordedOn, RecordSource point);
+
+// Round 190ub (issue #371, FL 2026 live check docs/analise/REA_rodada190ub.md): an armed insert records at its "Record"
+// position. "External input only" records the device input, so it needs one; every other position taps the insert
+// (FL's default Post EQ: the audio routed into it — samples, generators, other inserts — plus its input when one is
+// chosen) and records with no input device at all. An insert with an input chosen uses the device either way.
+constexpr bool takeNeedsInput (RecordSource point, bool hasInput) noexcept { return point == RecordSource::externalInput || hasInput; }
+
+// Whether insert `track`, armed, would record nothing: no input chosen and either "External input only" or nothing feeding
+// it (no channel, no route or send from another insert, no Fruity Send / slot output aimed at it). The Mixer's input box
+// says so (round 190ir); an insert that only gets routed audio records it (round 190ub).
+bool armedRecordsNothing (const Song& song, int track);
+
+// The samples a take tapped inside insert `track` is placed back by: what the tap holds was made inside LYNX at the song
+// position minus the delay compensation of what feeds the insert (PdcPlan::inAlign; the slots' latency up to the tap is
+// dropped from the take's start, Take::skip). No round trip and no manual offset: those are the device input's. With
+// FL's "Latency compensation" off a take is not moved at all (round 190dx).
+inline int tapLatency (const PdcPlan& plan, int track, bool compensation) noexcept
+{
+    if (! compensation || track < 0 || (std::size_t) track >= plan.inAlign.size())
+        return 0;
+    return std::max (0, plan.inAlign[(std::size_t) track]);
+}
 
 // Puts recorded takes on the Playlist: one audio channel per file (through its insert; -1 = a new free insert) and a
 // clip per part. Loop passes land as FL 26 leaves them (observed, REA round 177c): one track per pass, each on the next track
@@ -232,12 +256,20 @@ enum class SampleFormat : std::uint8_t { pcm24, float32, pcm16 };
 constexpr int bytesPerSample (SampleFormat f) noexcept { return f == SampleFormat::pcm16 ? 2 : f == SampleFormat::pcm24 ? 3 : 4; }
 
 // A WAV writer for takes: the header is valid from the start and rewritten with the current length every
-// `syncSeconds` (and the file flushed), so a crash leaves a playable file missing at most that much.
+// `syncSeconds` (and the file flushed to the system), so a crash of LYNX leaves a playable file missing at most that
+// much.
+// Round 190pz: the file is also made durable on the disk itself (fsync / _commit: what survives a power cut or a crash
+// of the system), with a fresh header, every `durableSeconds` (≥ syncSeconds), starting `durablePhase` (0..1) of that
+// period early. Until 0.1.31 every 1-second flush was durable: on Windows each _commit (FlushFileBuffers) took 2-17 ms
+// on a SATA SSD and ~50 ms (up to 330 ms) on a hard disk, so 16 takes kept the one recording thread busy 28 % / 91 % of
+// the time with stalls past 1 s (nativeperf_190pz/RECORDING.md), and a busier disk would fill the takes' rings. The
+// engine gives its takes phases k / count, so their durable syncs come one at a time, not in one burst.
 class WavTakeWriter
 {
 public:
     ~WavTakeWriter();
-    bool open (const std::string& path, double sampleRate, int channels, SampleFormat format, double syncSeconds = 1.0);
+    bool open (const std::string& path, double sampleRate, int channels, SampleFormat format, double syncSeconds = 1.0,
+               double durableSeconds = 5.0, double durablePhase = 0.0);
     bool write (const float* const* data, int n); // planar
     // Another sample format for a file opened but not written to yet (round 190bj, issue B3: the next take's files are
     // made when the previous take ends, with the format of that moment; a change made before its first sample now
@@ -257,6 +289,7 @@ private:
     SampleFormat format = SampleFormat::pcm24;
     double rate = 48000.0;
     std::int64_t written = 0, sinceSync = 0, syncFrames = 48000;
+    std::int64_t sinceDurable = 0, durableFrames = 5 * 48000; // (round 190pz)
     std::vector<unsigned char> buffer;
     std::string problem;
 };

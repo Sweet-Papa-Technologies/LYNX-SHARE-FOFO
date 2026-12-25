@@ -1,6 +1,7 @@
 <p>LYNX SHAREはC++20とJUCE 8で書かれ、CMakeでビルドします。ソースは <a href="https://github.com/Ka1-S/LYNX-SHARE">github.com/Ka1-S/LYNX-SHARE</a> にあり、GNU Affero General Public License v3.0で公開されています。リリースファイルは、タグを付けたソースからGitHub Actionsがビルドしています。このページが必要なのは、コードを変更したり、自分でビルドしたりする場合だけです。</p>
 <h2 id="build-on-linux">Linuxでビルドする</h2>
 <ol><li>下に挙げた依存パッケージをインストールします。</li><li><code>git clone https://github.com/Ka1-S/LYNX-SHARE.git lynx</code> でソースを取得し、<code>lynx</code> フォルダーに移動します。</li><li><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release</code> で構成します。</li><li><code>cmake --build build</code> でビルドします。</li></ol>
+<p>アプリだけをビルドするには、設定時に <code>-DLYNX_BUILD_TESTS=OFF -DLYNX_BUILD_TOOLS=OFF</code> を加え、<code>cmake --build build --target LYNX</code> でビルドします。前者はテストプログラムを、後者は開発者向けツールを省きます。<code>-DLYNX_LTO=OFF</code> でもリンクが短くなりますが、プログラムは少し遅くなります。</p>
 <p>Ubuntu 24.04での依存パッケージは次のとおりです。</p>
 <pre><code>sudo apt install build-essential cmake ninja-build pkg-config libasound2-dev libjack-jackd2-dev libx11-dev \
   libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl-dev</code></pre>

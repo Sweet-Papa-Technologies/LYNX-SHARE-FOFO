@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![La ventana Grabación pregunta qué grabar: audio, notas y automatización, todo, o audio en el editor de audio](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ El botón de grabar del transporte, o la tecla `R`, activa la grabación. La pri
 1. Abre `Opciones › Configuración de audio...` y elige un dispositivo de entrada.
 2. Abre el [Mixer](/wiki/mixer/) (`F9`) y selecciona un insert vacío.
 3. Haz clic en la caja de entrada sobre las ranuras de efecto del insert y elige una entrada. Los pares estéreo van primero, los canales sueltos están marcados con `(mono)`.
-4. Haz clic en el botón de armado de grabación junto a la caja de entrada.
+4. Haz clic en el botón de armado de grabación junto a la caja de entrada, o en el punto de la fila de iconos bajo la franja del insert.
 5. Pulsa `R` y elige `Audio, en la Playlist como clip de audio`.
 6. Pulsa reproducir si la reproducción no empezó sola, y toca.
 7. Pulsa detener. La toma es un clip de audio en la Playlist.
 
 `Shift+R` hace los pasos 4 a 6 con una sola tecla: arma el insert seleccionado, graba solo audio e inicia la reproducción. Púlsala de nuevo para detener.
+
+Un insert armado no necesita entrada. Sin ella graba el audio enviado a él (samples, instrumentos, otros inserts) en la posición elegida en el menú de la caja de entrada, `Post EQ` por defecto, así que puedes hacer bounce de un insert a un clip mientras lo escuchas. Si además tiene una entrada, la toma contiene la entrada y el audio enviado juntos, como en FL Studio.
 
 Cuando eliges una entrada para un insert que graba más que esa entrada (también se graban otros canales que le envían), LYNX SHARE pregunta, como hace FL Studio, si quieres cambiar a `Solo entrada externa`. Responde `Sí` para grabar solo la entrada en ese insert.
 
@@ -81,13 +83,13 @@ Las opciones están en `Opciones › Grabación` y en el menú de clic derecho d
 
 `Baja latencia al grabar` está en el menú de clic derecho del botón de grabar y en el menú del insert del Mixer, en `Grabación en disco`. Está desactivado por defecto. Mientras un insert con entrada está armado, o su monitorización está en `Act.`, se omiten los efectos que añaden latencia en su camino al Master. Esto cambia solo lo que oyes: un insert conserva todos sus efectos cuando la toma se captura después de ellos, por ejemplo con `Post efectos`. Los efectos vuelven cuando el insert se desarma.
 
-`Compensación de latencia` está en el mismo menú `Grabación en disco` y está activado por defecto, como en FL Studio. Mueve cada toma hacia atrás según el viaje de ida y vuelta del dispositivo de audio, el valor `Ajuste fino (muestras)` de la configuración de audio y el retardo de compensación de los plugins. Desactívalo para dejar las tomas donde se grabaron.
+`Alinear las grabaciones con la latencia de audio` (FL Studio: Latency compensation) está en el mismo menú `Grabación en disco` y está activado por defecto, como en FL Studio. Mueve cada toma hacia atrás según el viaje de ida y vuelta del dispositivo de audio, el valor `Ajuste fino (muestras)` de la configuración de audio y el retardo de compensación de los plugins. Desactívalo para dejar las tomas donde se grabaron.
 
 `Herram. › Cancelar grabación` descarta lo que escribió la pasada de grabación actual (sus notas, automatización y tomas de audio) y desactiva la grabación. La reproducción continúa y los inserts armados siguen armados.
 
 ## Grabar en ranuras de clip
 
-En el [flujo Clip-launch](/wiki/layouts/), las tomas pueden ir a la cuadrícula de clips en lugar de a la Playlist, como en Ableton Live.
+En el [diseño Clip-launch](/wiki/layouts/), las tomas pueden ir a la cuadrícula de clips en lugar de a la Playlist, como en Ableton Live.
 
 - Arma una pista con su botón de armado en el mixer de Session. Sus ranuras vacías muestran entonces un botón de grabación redondo en lugar del cuadrado de parada. Haz clic en una para grabar en esa ranura.
 - `Grabación de sesión`, bajo la cuadrícula, graba las pistas armadas en la escena seleccionada. Mientras suenan sus clips, se añaden notas nuevas a ellos (overdub).

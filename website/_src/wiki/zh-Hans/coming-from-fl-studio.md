@@ -1,9 +1,22 @@
 ---
-source: 3bf7e0c0ab
+source: aa0e682efd
 ---
 LYNX SHARE 保留了你熟悉的工作方式：通道机架、样式、播放列表和混音台，快捷键也一样。它可以直接打开 `.flp` 工程，也可以写回一个。
 
 LYNX SHARE 是一个独立的程序。它与 Image-Line 没有任何关联，未获其认可或赞助，也不包含任何 Image-Line 的代码。FL Studio 是 Image-Line Software 的注册商标。
+
+## 你的第一步
+
+1. **选择布局。** 第一次启动 LYNX SHARE 时，欢迎卡片会问你从哪里转过来。点击 `FL Studio`：你会得到默认的模式布局，有通道机架、钢琴卷帘、播放列表和混音台。卡片上的“跳过”效果相同。
+2. **打开工程。** 打开你的某个 `.flp` 工程（见下文），或在通道机架中点击步进来做一段节拍。
+3. **找到你的插件。** LYNX SHARE 会在后台扫描常用的插件文件夹。若有你自己的文件夹，请打开 `选项 › 插件管理器...`，点击 `插件文件夹...`，添加它，然后点击 `查找新插件`。
+
+与 FL Studio 的不同之处：
+
+- FL Studio 自己的插件在 LYNX SHARE 重建的引擎上播放，每个引擎都有质量等级（见下文）。打开 `.flp` 不需要 FL Studio 本身。
+- LYNX SHARE 自己的新增功能中，会改变按键、点击或文件行为的默认是关闭的，要在 `选项 › LYNX 附加功能...` 中打开；只改变外观的默认开启，页面上的 **与 FL 相同** 按钮可将它们全部关闭。
+- 另外两种布局可以处理同一个工程：片段启动（带场景的片段网格）和简易（一个窗口里有音轨、循环和快速录音）。
+- [在线会话](/learn/online-session/)可让最多 4 个人实时在同一个工程里工作。
 
 ## 打开 .flp 工程
 
@@ -22,9 +35,9 @@ LYNX SHARE 是一个独立的程序。它与 Image-Line 没有任何关联，未
 | 浏览器 | `Alt+F8` |
 | 样式 / 歌曲模式 | `L` |
 | 撤销 | `Ctrl+Z` 撤销，撤销之后再按则重做。`Ctrl+Alt+Z` 向后撤销 |
-| 保存新版本 | `Ctrl+Alt+S` |
+| 保存新版本 | `Ctrl+N`（和 FL Studio 一样）或 `Ctrl+Alt+S` |
 | 导出 | `Ctrl+R`，MP3 为 `Ctrl+Shift+R`，MIDI 为 `Ctrl+Shift+M` |
-| 混音台插入轨、发送和侧链 | 相同，每个插入轨有 10 个效果器插槽 |
+| 混音台插入轨、发送和侧链 | 相同，每个插入轨最多有 25 个效果器插槽（默认 10 个） |
 | Fruity Wrapper | 第三方插件直接托管，见[第三方插件](/wiki/plugins/) |
 | 原生生成器和效果器 | 在 LYNX SHARE 重建的引擎上播放，见下文 |
 | `.flp` 工程文件 | `.lynx` 工程文件 |
@@ -56,9 +69,9 @@ FL Studio 自己的生成器和效果器不会被加载。LYNX SHARE 用它重�
 打开 `.flp` 不需要安装 FL Studio。在同一台电脑上装有 FL Studio 则会多出两样东西：
 
 - FL Studio 的出厂采样和它的插件数据库，这样无需扫描就能找到采样和插件。
-- 某些引擎需要的内置波形、采样、脉冲响应和表格（FL Keys、Soundgoodizer、Maximus，以及 PLUGINS.md 中标有剑号的其他引擎）。它们在运行时从你的安装中读取，不随 LYNX SHARE 一起提供。
+- 某些引擎需要的内置波形、采样、脉冲响应和表格（FL Keys、Soundgoodizer、Maximus，以及 PLUGINS.md 中标有剑号的其他引擎）。它们在运行时从你的安装中读取，不随 LYNX SHARE 一起提供。没有 FL Studio 时，这些引擎会改为播放 LYNX SHARE 自己的数据集（FL Keys 播放它自己的“Rhodes”“Grand Piano”和“Roto Organ”），因此听起来接近原版，但并不相同。FL Studio 的出厂预设、FL Keys 的“mda Piano”、Harmless 和 Harmor 的机架压缩器类型以及 Soundgoodizer 的预设 A 到 D 仍需要安装 FL Studio。
 
-在 Linux 上，LYNX SHARE 会在 Wine 下查找 Windows 版 FL Studio。在 macOS 上会查找应用包，但这一点未经测试。
+在 Linux 上，LYNX SHARE 会在 Wine 下查找 Windows 版 FL Studio。在 macOS 上会查找应用包，但这一点未经测试。如果找不到你的安装，例如它位于 Linux 上挂载的 Windows 驱动器中，请在 `FL Studio 文件夹` 中选择它的文件夹，该项位于 `选项 › 文件设置（搜索文件夹）...`。
 
 ## 导出回 .flp
 
@@ -79,7 +92,7 @@ FL Studio 自己的生成器和效果器不会被加载。LYNX SHARE 用它重�
 ## 须知
 
 - FLEX 包是加密的，永远不会被打开。FLEX 通道会根据其预设名称得到一个合成器音色。
-- 调制器会被 `.flp` 导出舍去，导出报告里会写明这一点。
+- 导出为 `.flp` 时，跟随歌曲位置的调制器会变成自动化片段（同步的 LFO 会变成 FL Studio 的片段 LFO）。跟随器、包络、按键跟踪和力度会被舍去，导出报告会写明这一点。
 - 导入报告会列出：哪些内容由内置合成器近似处理，哪些没有对应项，哪些插件被找到或未安装，哪些效果器被舍去或只部分重现，以及缺失了多少个采样。
 - 未安装的第三方效果器会被作用相同的 LYNX SHARE 效果器替换。原来的效果器仍保留在工程中。
 
@@ -90,3 +103,4 @@ FL Studio 自己的生成器和效果器不会被加载。LYNX SHARE 用它重�
 - [文件格式](/wiki/file-formats/)
 - [快捷键](/wiki/shortcuts/)
 - [只有 LYNX SHARE 才能对 FL 设置做的事](/why/#fl-settings)
+- [学习：教程](/learn/)

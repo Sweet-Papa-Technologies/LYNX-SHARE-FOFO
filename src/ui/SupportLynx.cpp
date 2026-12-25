@@ -1,4 +1,5 @@
 #include "ui/SupportLynx.h"
+#include "engine/SafeWrite.h"
 
 #include <cmath>
 #include <tuple>
@@ -128,7 +129,7 @@ supportnote::State loadState()
 
 void saveState (const supportnote::State& state)
 {
-    stateFile().replaceWithText (juce::String (supportnote::toText (state)));
+    safewrite::replaceWithText (stateFile(), juce::String (supportnote::toText (state)));
 }
 
 bool noteEnabled()
@@ -194,7 +195,7 @@ void NoteCard::paint (juce::Graphics& g)
     g.setColour (theme::colour::textPrimary);
     g.setFont (theme::font (theme::type::body));
     g.drawFittedText (tr ("LYNX SHARE is free and open source. If it helps your music, you can support it on Ko-fi."),
-                      area.removeFromTop (50), juce::Justification::centredLeft, 3, 0.9f);
+                      area.removeFromTop (50), juce::Justification::centredLeft, 3, 1.0f);
 }
 
 void NoteCard::resized()

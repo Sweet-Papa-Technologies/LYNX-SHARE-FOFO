@@ -1,11 +1,11 @@
 ---
-source: 98cfcfdbfe
+source: 45d25cc16d
 ---
 ![Das Fenster Tastenkürzel verwalten: eine durchsuchbare Liste von Aktionen mit ihren Tasten](/assets/img/wiki/shortcuts.webp)
 
-Das sind die Standardtasten in 0.1.26 Alpha. `Hilfe › Tastenkürzel` (`F1`) zeigt die Tastenkürzel-Übersicht in der App. `Optionen › Tastenkürzel verwalten...` öffnet den Editor aus dem Bild, in dem du sie änderst.
+Das sind die Standardtasten in 0.1.33 Alpha. `Hilfe › Tastenkürzel` (`F1`) zeigt die Tastenkürzel-Übersicht in der App. `Optionen › Tastenkürzel verwalten...` öffnet den Editor aus dem Bild, in dem du sie änderst.
 
-> Unter macOS zeigt die App die Tasten mit Mac-Namen: Ctrl erscheint als ⌘ und Alt als ⌥.
+> Unter macOS zeigt die App die Tasten mit Mac-Namen: Ctrl erscheint als ⌘ und Alt als ⌥, in Menüs, Hinweisen, Tooltips und Suchfeldern gleichermaßen. Ein Text, der ein Tastenkürzel nennt, zeigt die Tasten, die du selbst festgelegt hast.
 
 ## Ein Tastenkürzel ändern
 
@@ -16,6 +16,16 @@ Das sind die Standardtasten in 0.1.26 Alpha. `Hilfe › Tastenkürzel` (`F1`) ze
 5. Sind die Tasten am selben Ort schon belegt, nennt eine Meldung die andere Aktion und lässt dich die Tasten verschieben.
 
 `Entfernen` löscht die Tasten der Aktion. `Auf Standard zurücksetzen` stellt eine Aktion wieder her und `Alle zurücksetzen...` jede. Deine Änderungen werden in `keys.json` im Einstellungsordner gespeichert (`%APPDATA%\LYNX` unter Windows, `~/Library/Application Support/LYNX` unter macOS, `~/.config/LYNX` unter Linux). `keys.json öffnen` öffnet diese Datei.
+
+## Tasten, die dein System behält
+
+LYNX SHARE überlässt die Tasten von macOS, GNOME und KDE Plasma dem System. Wo das System eine der Tasten von FL Studio belegt, bekommt die Aktion eine andere, die Taste von FL Studio für Mac, wo es eine eigene hat. Windows behält jede Taste von FL Studio. Tasten, die du selbst festlegst, bleiben deine, und `Tastenkürzel verwalten` warnt, bevor du einer Aktion eine Taste gibst, die das System behält.
+
+| System | Was sich ändert |
+|---|---|
+| macOS | Schnell quantisieren `⌥⌘Q` (Piano Roll und Playlist), Klang stoppen `⇧⌘H`, Wiedergabe oder Pause `⇧⌘Space`, Rückgängig-Verlauf `⌥⇧⌘H`, Exportieren › Master `⌥⇧⌘M`. Das Metronom und MIDI importieren im Piano Roll haben keine Taste. `⌘Q`, `⌘H`, `⌘M`, `⌘W`, `⌘Space` und `⌃⌘F` tun, was macOS tut |
+| GNOME | Browser `Shift+Alt+F8`, Bildschirmtastatur `Shift+Alt+F7`. MIDI erfassen hat keine Taste |
+| KDE Plasma | `Ctrl+Shift+F4` (nächstes leeres Pattern, ohne Benennen), `Ctrl+Shift+F12` (alle Fenster außer dem fokussierten schließen) und `Ctrl+Shift+Alt+L` (Detailansicht) ersetzen `Ctrl+F4`, `Ctrl+F12` und `Ctrl+Alt+L` |
 
 ## Transport und Aufnahme
 
@@ -42,11 +52,11 @@ Einige dieser Tasten tun in einem Editor mit Fokus etwas anderes. Im Piano Roll 
 
 | Taste | Was sie bewirkt |
 |---|---|
-| `Ctrl+N` | Neues Projekt |
+| `Ctrl+N` | Neue Version speichern im Pattern-Layout (wie in FL Studio); Neues Projekt im Clip-Start- und im Einfachen Layout |
 | `Ctrl+O` | Projekt öffnen |
 | `Ctrl+S` | Speichern |
 | `Ctrl+Shift+S` | Speichern unter |
-| `Ctrl+Alt+S` | Neue Version speichern |
+| `Ctrl+Alt+S` | Neue Version speichern (jedes Layout) |
 | `Ctrl+R` | Audio exportieren |
 | `Ctrl+Shift+R` | Eine MP3-Datei exportieren |
 | `Ctrl+Shift+M` | Eine MIDI-Datei exportieren |
@@ -55,6 +65,7 @@ Einige dieser Tasten tun in einem Editor mit Fokus etwas anderes. Im Piano Roll 
 | `Ctrl+Y` oder `Ctrl+Shift+Z` | Wiederholen |
 | `Ctrl+Alt+H` | Rückgängig-Verlauf |
 | `Ctrl+F` | Den Browser durchsuchen |
+| `Alt+F4` | Beenden, mit Rückfrage zum Speichern der Änderungen (Close FL Studio von FL Studio). In einem Plugin- oder Werkzeugfenster schließt es dieses Fenster |
 
 ## Fenster
 
@@ -118,7 +129,7 @@ Diese Tasten funktionieren nur im Clip-Start-Arbeitsablauf.
 | `Alt+C` | Die gewählten Kanäle klonen |
 | `Alt+Del` | Die gewählten Kanäle löschen |
 | `Alt+G` | Die gewählten Kanäle gruppieren |
-| `Ctrl+L` | Die gewählten Kanäle auf freie Mixer-Inserts schicken |
+| `Ctrl+L` | Zu freier Mixerspur leiten (die gewählten Kanäle bekommen freie Mixer-Inserts) |
 | `Ctrl+K` | Step-Graph-Spuren ein oder aus |
 | `1` bis `0` | Die Kanäle 1 bis 10 stumm- oder wieder laut schalten |
 | `Ctrl+1` bis `Ctrl+0` | Die Kanäle 1 bis 10 solo schalten |
@@ -136,17 +147,18 @@ Diese Tasten funktionieren nur im Clip-Start-Arbeitsablauf.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Kopieren, Ausschneiden, Einfügen |
 | `Ctrl+B` | Duplizieren |
 | `Del` | Die Auswahl löschen |
-| `Up` / `Down` | Die Auswahl um einen Halbton verschieben |
+| `Shift+Up` / `Shift+Down` | Die Auswahl um einen Halbton verschieben |
 | `Ctrl+Up` / `Ctrl+Down` | Die Auswahl um eine Oktave verschieben |
-| `Left` / `Right` | Die Auswahl um einen Rasterschritt verschieben |
+| `Shift+Left` / `Shift+Right` | Die Auswahl um einen Rasterschritt verschieben |
+| `Up` / `Down` / `Left` / `Right` | Die Ansicht scrollen. Mit dem LYNX-Extra `Pfeiltasten verschieben die Auswahl ohne Umschalt (LYNX)` und im Clip-launch- und Simple-Layout verschieben sie die Auswahl |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Die Noten innerhalb des Takts rotieren |
 | `Backspace` | Raster aus oder ein |
-| `Ctrl+Q` | Schnell quantisieren (Anfänge und Längen) |
+| `Ctrl+Q` | Schnell quantisieren (Anfänge und Längen). `⌥⌘Q` unter macOS |
 | `Shift+Q` | Starts quantisieren |
 | `Ctrl+U` | Ans Raster zerteilen |
 | `Ctrl+G` | Aneinanderstoßende Noten verbinden |
 | `Ctrl+L` | Legato |
-| `Shift+D` | Die Noten aufs Raster verkürzen |
+| `Shift+D` | Längen verwerfen: die Noten verlieren ihre Länge (FLs Step-Noten, als Pillen gezeichnet) |
 | `Ctrl+P` | Porta für die Auswahl ein oder aus |
 | `Alt+M` / `Shift+Alt+M` | Die Auswahl stumm-, wieder laut schalten |
 | `Alt+V` | Ghost-Notes ein oder aus |
@@ -198,6 +210,8 @@ Jede Taste öffnet im Piano Roll den Dialog eines Notenwerkzeugs.
 | `Shift+Del` | Die gewählten Clips löschen und die Lücken schließen |
 | `Shift+Left` / `Shift+Right` | Die gewählten Clips um einen Raster-Schritt nach links, rechts verschieben |
 | `Shift+Up` / `Shift+Down` | Die gewählten Clips um eine Spur nach oben, unten verschieben |
+| `Up` / `Down` | Die Ansicht um eine Spur nach oben, unten scrollen |
+| `Alt+Up` / `Alt+Down` | Die gewählten Spuren nach oben, unten verschieben (ohne gewählte Spur die Ansicht scrollen) |
 | `Alt+Left` / `Alt+Right` | Die gewählten Clips in einem feinen Schritt nach links, rechts nudgen, ohne Raster. `Shift+Alt` tut dasselbe |
 | `Ctrl+D` | Clips und Zeit abwählen |
 | `Shift+I` | Die Auswahl umkehren |
@@ -211,11 +225,12 @@ Jede Taste öffnet im Piano Roll den Dialog eines Notenwerkzeugs.
 | `Ctrl+Shift+G` | Ähnliche Pattern-Clips zusammenführen |
 | `Ctrl+Alt+G` | Automationsclips zusammenführen |
 | `Ctrl+Shift+B` | Die gewählten Playlist-Spuren klonen |
-| `Ctrl+Q` | Die Anfänge der Clips quantisieren |
+| `Ctrl+Q` | Die Anfänge der Clips quantisieren. `⌥⌘Q` unter macOS |
 | `7` / `8` | Die gewählten Audioclips um einen Halbton nach unten, oben transponieren |
 | `9` | Die gewählten Audioclips umkehren |
 | `Ctrl+Ins` / `Ctrl+Del` | Die Länge der Zeitauswahl auf allen Spuren einfügen, entfernen |
 | `Ctrl+Alt+Ins` | Die Clips teilen und Platz einfügen |
+| `Ins` | Den Clip unter der Maus an der nächsten Rasterlinie teilen |
 | `Ctrl+Alt+Home` | Clips von links in der Größe ändern, an oder aus |
 | `Ctrl+Left` / `Ctrl+Right` | Die vorherige, nächste Zeit wählen |
 | `Ctrl+Enter` | Zeit um die Auswahl herum wählen |
@@ -239,12 +254,13 @@ Jede Taste öffnet im Piano Roll den Dialog eines Notenwerkzeugs.
 | `F2` | Den gewählten Insert umbenennen und färben |
 | `S` | Die gewählten Inserts solo schalten |
 | `Alt+S` | Die gewählten Inserts samt der Inserts solo schalten, die sie speisen |
-| `Ctrl+L` | Die gewählten Kanäle mit dem gewählten Insert verknüpfen |
-| `Ctrl+Shift+L` | Die gewählten Kanäle mit Inserts verknüpfen, beginnend beim gewählten |
+| `Ctrl+L` | Ausgewählte Kanäle auf diese Spur routen (das gewählte Insert) |
+| `Ctrl+Shift+L` | Ausgewählte Kanäle ab dieser Spur routen (das gewählte Insert) |
 | `Alt+L` | Die mit dem gewählten Insert verknüpften Kanäle wählen |
 | `Del` | Die gewählten Inserts löschen. LYNX SHARE fragt vorher nach |
 | `Ctrl+E` | Den Audio-Editor öffnen |
 | `Shift+E` | Den Audio-Editor öffnen und aufnehmen |
+| `Ctrl+Shift+S` | Den Zustand des gewählten Inserts speichern unter... (ein Mixerspur-Zustand; außerhalb des Mixers ist es Speichern unter) |
 | `Alt+R` | Die scharfgeschalteten Inserts in Wave-Dateien rendern |
 | `Shift+Alt+R` | Die gewählten Inserts in Wave-Dateien rendern |
 
@@ -257,7 +273,9 @@ Jede Taste öffnet im Piano Roll den Dialog eines Notenwerkzeugs.
 | `Enter` | Die Datei in den gewählten Kanal laden |
 | `Left` | Den Ordner schließen oder zum übergeordneten Ordner gehen |
 | `Right` | Den Ordner öffnen |
-| `F2` | Das gewählte Plugin umbenennen (Plugin-Datenbank) |
+| `F2` / `Shift+F3` | Vorheriger Suchtreffer |
+| `F3` | Nächster Suchtreffer |
+| `Ctrl+Up` | Alle Ordner schließen |
 
 ## Gut zu wissen
 

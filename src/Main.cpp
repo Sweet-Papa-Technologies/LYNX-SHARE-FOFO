@@ -1,17 +1,60 @@
+#include <cfenv>
+#include <random> // round 190sp (src/Undo190spCheck.inc)
+#if defined(__linux__)
+ #include <malloc.h> // round 190sp: mallinfo2 (src/Undo190spCheck.inc)
+#endif
+#if defined(__has_include)
+ #if __has_include(<valgrind/callgrind.h>) // round 190sp: --stoppedbench190sp marks its measured blocks for callgrind (no-ops outside valgrind)
+  #include <valgrind/callgrind.h>
+  #define LYNX_STOPPEDBENCH_CALLGRIND 1
+ #endif
+#endif
 #include <juce_gui_basics/juce_gui_basics.h>
+#if JUCE_LINUX
+ #include <fcntl.h> // (folderListingSkipsNamesThatAreNotUtf8)
+ #include <unistd.h>
+#endif
+#if JUCE_MAC
+ #include <CoreFoundation/CoreFoundation.h> // (rollup 0.1.32 step 6: the message pump of Stab190rpCheck.inc on macOS)
+ #include <signal.h>   // (round 190ur: src/Round190urCheck.inc, the helper processes it starts)
+ #include <sys/wait.h>
+ #include <unistd.h>
+#endif
+#include "engine/UniqueSamples.h"
 #include "engine/AraHost.h"
 #include "engine/FileSort.h"
 #include "platform/Paths.h"
+#include "core/ModifierMap.h" // (rollup 0.1.33: round190tp's key names per platform)
+#include "core/CacheCheck.h" // round 190tg (src/CacheCheck190tgCheck.inc)
+#include "core/SongBytes.h" // round 190rn (src/Perf190rnCheck.inc)
+#include "core/SectionOps.h"    // round 190ol (P1: the Sections lane)
+#include "core/SignatureEdit.h" // round 190ol (P6)
+#include "ui/SectionsLane190ol.h" // round 190ol (P1: the shot route drives the lane)
+#include "ui/ChordLane190pf.h"  // round 190pf (P13: the shot route drives the lane)
+#include "ui/SmartTempo190pf.h" // round 190pf (P12)
+#include "core/SmartTempo.h"
+#include "core/Offline.h"
 #include "core/GrooveAudio.h"
+#include "core/SmartDisableTip.h" // (round 190ok: --smarttipshot190ok)
+#include "core/SimpleTracks.h" // (round 190ot: --simpleduck190otshot)
+#include "core/TrackImport.h"   // (round 190pe: --tracks190peshot, --selftest tracks190pe)
+#include "core/TrackVersions.h"
+#include "ui/TrackImportDialog.h"
 #include "core/EditorScale.h"
 #include "core/SimplePads.h"
+#include "core/SimSynth.h" // (round 190om: the selftest's SimSynth channel)
 
 #include "core/ClipEnvelope.h"
 #include "core/ClipWarp.h"
 #include "core/KeyGuess.h"
 #include "core/EditorPolish.h"
+#include "core/FlatpakPlugins.h" // (round 190uo: PR #386 in --round190uotest)
 #include "core/FlpExport.h"
 #include "core/FruityBasicFx.h" // (round 190my: Fruity Balance in --details190myshot)
+#include "core/TrackClips.h"
+#include "core/TrackStates.h"
+#include "core/RangeEdit.h" // round 190pa (P14)
+#include "core/AutomationModes.h" // round 190pa (P21)
 #include "core/Groove.h"
 #include "core/DrawMode.h"
 #include "core/SessionOps.h"
@@ -44,8 +87,13 @@
 #include "core/ProjectSafety.h"
 #include "core/Patcher.h"
 #include "core/Rack.h"
+#include "core/LynxDrums.h"
 #include "ui/RackEditor.h"
 #include "ui/HelixEditor.h"
+#include "ui/LynxModelEditor.h"
+#include "core/physmod/LynxModel.h"
+#include "core/PluginCatalog.h"
+#include "engine/GeneratorCatalog.h"
 #include "core/AlsDevices.h"
 #include "core/XmlLite.h"
 #include "ui/DrumRackShot.h"
@@ -67,6 +115,7 @@
 #include "core/NoteEdit.h"
 #include "core/PlaylistTrackOps.h" // round 190jf (FoldersShot190jf.inc)
 #include "ui/DawProjectExport.h" // round 190jf (--dawprojcheck190jf)
+#include "ui/FlmExportDialog.h" // round 190og (--export-flm, --flmexportshot)
 #include "core/NoteNames.h"
 #include "core/MaximusFx.h"
 #include "core/ChainPresets.h"
@@ -74,7 +123,11 @@
 #include "core/MasterLooks.h"
 #include "core/Harmor.h"
 #include "core/KiloheartsDsp.h" // (rollup step 14: the copy for 0.1.28 self-test)
+#include "core/ThreeOsc.h" // (rollup 0.1.32 step 1: the copy for 0.1.31 self-test)
+#include "core/WavetableSynth.h" // (round 190oc: the copy for 0.1.30 self-test)
+#include "core/AutoLook.h" // (rollup 0.1.31 step 4: the copy for 0.1.30 self-test)
 #include "flp/Flp.h"
+#include "flp/FlpWrite.h" // round 190qs (issue #282 self-test)
 #include "core/DemoSongs.h"
 #include "core/FirstSongTour.h"
 #include "core/PerfProjects.h"
@@ -83,10 +136,19 @@
 #include "core/SynthPresets.h"
 #include "core/FlWrapper.h"
 #include "engine/AudioEngine.h"
+#include "engine/RecoveryTest.h" // round 190rp
+#include "engine/DeviceGuard.h" // round 190rp
 #include "engine/ProjectDowngrade.h"
+#include "engine/RemoteNotes.h" // (round 190pm: --selftest repeats190pm)
+#include "core/NoteConditions.h" // (round 190pm)
+#include "ui/TouchInput.h" // (round 190pm)
+#include "ui/TrackerComponent.h"
 #include "core/ClipLauncher.h"
+#include "core/SessionKeys.h" // round 190ug (src/Round190ugCheck.inc)
 #include "core/SimpleSteps.h"
 #include "core/DirectWaveState.h"
+#include "core/SamplerImport.h" // (round 190tf: src/Downgrade0132_190tfCheck.inc)
+#include "ui/SamplerImportUi.h"
 #include "core/MixSnapshots.h"
 #include "core/VoiceShift.h"
 #include "core/PeakShapes.h" // rollup step 7: the copy for 0.1.28 self-test
@@ -106,13 +168,43 @@
 #include "engine/AacEncoder.h"
 #include "engine/FlStudioExport.h"
 #include "engine/MidiFileIo.h"
+#include "core/MidiPreview.h" // round 190qi
+#include "core/PluginPicks.h" // round 190qi
 #include "engine/PluginHost.h"
 #include "engine/Vst3NoteTuning.h"
 #include "engine/PluginSandbox.h"
+#include "platform/HelperDock.h" // (round 190ur: #385)
+#include "core/HelperDock.h"
 #include "engine/Bridge32Test.h"
 #include "engine/ClapFormat.h"
+#include "engine/JsfxFormat.h"
 #include "engine/ClapTeardownTest.h"
+#include "engine/RenderAgainTest.h"
+#include "engine/Determinism190poTest.h"
+#include "ui/TiltViewport.h"
+#if JUCE_LINUX
+ #include <dlfcn.h> // (round 190ou: --hwheel254test presses X11 buttons through XTest)
+ #if __has_include(<execinfo.h>)
+  #include <execinfo.h> // (round 190sz: --undomem190sp --trace, where the history's shared containers are copied)
+ #endif
+namespace juce { void* lynxX11Display(); } // (JUCE fix 41's accessor of its X11 display; round 190rv's #319 check)
+#if JUCE_LINUX || JUCE_BSD
+namespace juce { extern unsigned long lynxX11WindowBackground; } // (JUCE fix 58, issue #337: round 190sk)
+namespace juce { extern int (*lynxFdWithQueuedEvents)(); } // (JUCE fix 59, issue #347: the event loop's queued X events)
+// (JUCE fix 60: #334's XDND relay into a plugin's editor, #290's touchpad pinch; for src/Batch334svCheck.inc)
+namespace juce { extern bool lynxXdndRelayOn; unsigned long lynxXdndRelayTargetForTest(); int lynxPinchOpcodeForTest (int*);
+                 void lynxPinchForTest (unsigned long, int, double, double, double, int); }
+#endif
+ #include <sys/prctl.h> // (round 190ou: --multieditor255test LYNX_ME_PTRACE=1)
+ #include <sys/socket.h> // (round 190rf: --qa190rfchild display)
+ #include <fcntl.h> // (round 190th: src/Children190thCheck.inc)
+ #include <signal.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+#endif
 #include "engine/HostingTests.h"
+#include "engine/Modulators190oxTest.h"
+#include "ui/ModRing.h"
 #include "core/EdisonFx.h"
 #include "engine/ProjectFile.h"
 #include "ui/RemoteControl.h"
@@ -120,8 +212,12 @@
 #include "core/PlaylistOps.h"
 #include "core/Sha256.h"
 #include "engine/SessionPack.h"
+#include "engine/LiveSessions.h"
 #include "engine/LiveTest.h"
 #include "engine/ShortExportTest.h"
+#include "engine/Export397Test.h" // (round 190uz, issue #397)
+#include "engine/Morphine399Test.h" // (round 190vd, issue #399)
+#include "engine/UnicodePath190viTest.h" // (round 190vi, issue #400)
 #include "core/SessionIds.h"
 #include "core/SessionParts.h"
 #include "engine/SampleLibrary.h"
@@ -130,12 +226,26 @@
 #include "platform/Package.h"
 #include "core/AlsExport.h"
 #include "core/AlsImport.h"
+#include "core/LmmsImport.h" // round 190tx
+#include "core/Inflate.h"     // round 190tx (zlibStored: the check's .mmpz)
+#include "core/LiveScaleControl.h" // round 190oo (--design190ooshot)
+#include "core/PlaylistViewOptions.h"
 #include "core/PianoRollScript.h"
 #include "ui/ScriptPanel.h"
 #include "ui/AlsExportDialog.h"
 #include "ui/LiveRemoteUi.h"
 #include "ui/GamepadInput.h"
 #include "ui/SettingsPages.h"
+#include "ui/ValueControl.h" // (round 190sr: #302 check)
+#include "ui/EditorTools.h" // (round 190ul: #379 check, the snap box)
+#include "ui/TextCache.h"   // (round 190ul: #379 check)
+#include "core/KnobWheel.h"
+#include "core/SlotAltClick.h"
+#include "core/TrackInserts.h"
+#include "core/ExtrasDefaults.h"
+#include "core/ExtrasDefaults.h" // round 190qk (--selftest extras190qk)
+#include "ui/Notices.h" // round 190qx (--selftest optionsux190qx)
+#include "ui/HowTo.h"
 #include "ui/ExtendedHintPanel.h"
 #include "core/FlSettings.h"
 #include "ui/OtherAppsExport.h"
@@ -160,6 +270,7 @@
 #include "ui/GeneratorPresetMenu.h"
 #include "core/GeneratorPresets.h"
 #include "ui/PluginWindow.h"
+#include "platform/NativeEmbed.h"
 #include "ui/Motion.h"
 #include "ui/ShotShowing.h"
 #include "ui/SimpleLook.h"
@@ -170,6 +281,7 @@
 #include "ui/PluginThumbs.h"
 #include "ui/ClipProperties.h"
 #include "ui/NewProjectDialog.h"
+#include "ui/SaveProjectDialog.h"
 #include "ui/PluginMonitorWindow.h"
 #include "ui/TouchKeyboard.h"
 #include "ui/AutomationUi.h"
@@ -184,6 +296,8 @@
 #include "ui/FruitySlicerEditor.h"
 #include "core/GrossBeat.h"
 #include "core/LynxBanks.h"
+#include "core/Morphine.h" // (round 190vd: --round190vdtest shot)
+#include "core/NativeData.h"
 #include "core/NativeEngines.h"
 #include "ui/ControllerEditors.h"
 #include "ui/NewtoneEditor.h"
@@ -200,6 +314,7 @@
 #include "ui/TrackIcons.h"
 #include "core/MeterScale.h"
 #include "core/RackOps.h"
+#include "core/RackAutomation.h" // round 190oo (PAT-7, --selftest rackauto190oo)
 #include "core/Layer.h"
 #include "core/XyController.h"
 #include "core/FlCurve.h"
@@ -215,6 +330,14 @@
 #include "core/EscClose.h"
 #include "ui/MainComponent.h"
 #include "ui/ProjectLoading.h"
+#include "ui/MixerRowsView.h" // round 190so
+#include "core/RulerGestures.h" // round 190vm (#409)
+#include "core/ViewExtras.h" // round 190so
+#include "core/PinnedTracks.h" // round 190so
+#include "core/MixerRows.h" // round 190so
+#include "core/MarkerJump.h" // round 190so
+#include "ui/LynxWindows.h"     // --tabs2test190nz (issue #232 stage 2)
+#include "ui/WindowClipboard.h"
 #include "ui/SimpleDock.h"
 #include "core/ScaleKeys.h"
 #include "core/KeyFollow.h"
@@ -225,17 +348,29 @@
 #include "ui/UiTrace.h"
 #include "core/MixerOps.h"
 #include "ui/QuickPick.h"
+#include "ui/InlineTypeIn.h"
+#include "core/NoLength.h"
+#include "core/ClipLinks.h"
 #include "core/FolderWatcher.h"
 #include "core/FruityDynamics.h"
 #include "core/PluginDbFolder.h"
 #include "core/NoteTools.h"
 #include "engine/ProjectPackage.h"
+#include "engine/SafeWrite.h" // round 190rm (src/Iox190rmCheck.inc)
+#include "core/FlVoiceBlock.h" // round 190rt (src/Issues190rtShot.inc)
 #include "ui/SetupWizard.h"
+#include "ui/DemoMode.h" // (round 190np)
+#if JUCE_LINUX || JUCE_WINDOWS // (rollup 0.1.31 step 2: Windows too, so --onboard190npshot runs its async callbacks there)
+namespace juce::detail { bool dispatchNextMessageOnSystemQueue (bool returnIfNoPendingMessages); } // juce_Messaging_linux / _windows.cpp (--onboard190npshot)
+#endif
+#include "ui/Onboarding.h"
 #include "engine/FlStudio.h"
 #include "ui/HistoryPanel.h"
+#include "ui/UndoNameText.h" // round 190td
 #include "ui/VersionsPanel.h"
 #include "ui/CleanVoiceMenu.h"
 #include "ui/LyricsPanel.h"
+#include "ui/NotesPanel.h" // round 190tj (src/Notes190tjCheck.inc)
 #include "ui/ReferenceMatchPanel.h"
 #include "ui/StartFromPanel.h"
 #include "ui/FirstSongTour.h"
@@ -244,16 +379,37 @@
 #include "ui/SettingsDialog.h"
 #include "ui/PluginManager.h"
 #include "ui/ShortcutManager.h"
+#include "ui/OsKeysUi.h" // round 190uk (issue #378)
+#include "ui/KeyText.h" // round 190uv (issue #393)
+#include "ui/ActionSearch.h" // (round 190sr: #351 check)
 #include "ui/NoteToolDialogs.h"
 #include "ui/ChordStripView.h" // round 190kd (--prchord190kd)
 #include "ui/ChordHelper.h" // round 190mc (--modal190mc)
+#include "core/KeyRegions.h" // round chord2_190nu (--selftest, --keys190nu)
 #include "core/TransistorBass.h" // round 190mc (--modal190mc)
 #include "core/ModelParams.h" // round 190mc (--modal190mc)
 #include "ui/EventEditor.h"
 #include "ui/AudioEditor.h"
 #include "ui/SampleProperties.h"
 #include "ui/TempoTapper.h"
+#include "core/Timecode.h" // round 190ta (src/Rea190taCheck.inc)
+#include "core/SlicexInstrument.h" // round 190ti (src/Round190tiCheck.inc)
+#include "core/NativeSlots.h" // round 190tn (src/Round190tnCheck.inc)
+#include "core/OsPaste.h"             // round 190tp (src/Round190tpCheck.inc)
+#include "core/TrackMoveDrag.h"       // round 190tp
+#include "platform/OsClipboardFiles.h" // round 190tp
+#include "core/FadeDefaults.h"   // round 190tr (src/Round190trCheck.inc)
+#include "core/TakeRecording.h"  // round 190tr
+#include "ui/MenuCustomUi.h"     // round 190tr
 #include "ui/ProjectPickerView.h" // (round 190my)
+#include "ui/WindowPlaces.h" // (round 190oa)
+#include "ui/HintBar.h" // (round 190oa)
+#include "ui/CouldNotOpen.h" // (round 190sq, issue #346)
+#include "core/SaveExtras.h" // (round 190sq, issue #251)
+#if JUCE_LINUX || JUCE_BSD
+ #include "ui/XdndTestSourceX11.h" // (round 190sk, issues #332 / #333)
+ #include <thread>
+#endif
 #include "core/EventEdit.h"
 #include "core/FacetEq.h"
 #include "core/LimiterLaw.h" // (rollup step 9: the copy for 0.1.28 self-test)
@@ -272,16 +428,41 @@
 #include "core/Vfx.h"
 #include "core/TransistorBass.h"
 #include "ui/Splash.h"
+#include "core/ExportDone.h"   // round 190qr (#280)
+#include "core/StartupSound.h" // round 190qr (#280)
+#include "core/ClipHandle.h"   // round 190qr (#274)
+#include "core/ZoomAnchor.h"   // round 190qr (#276)
 #include "ui/Theme.h"
 #include "ui/ThemeSettings.h"
+#include "ui/ChannelRackComponent.h" // (round 190qw: --polish190qwshot)
+#include "core/LynxExtras.h"          // (round 190qw: --polish190qwshot)
+#include "ui/AutoLookEditor.h" // (round 190od, issue #239)
+#include "core/StartPage.h" // (round 190oq, issue #252)
+#include "core/StartupGuard.h" // (round 190vu, issue #433: the safe start)
+#include "core/MuteKeys.h"
+#include "core/AraRegions.h"
+#include "ui/StartPage.h"
+#include "ui/DeleteFade.h"
+#include "ui/AraMenu.h"
 #include "ui/WaveformView.h"
 #include "ui/WindowOwner.h"
 #include "ui/PluginKeysTest.h"
 #include "ui/ZOrder191Test.h"
 #include "ui/Toolbar.h"
 #include "ui/ToolWindow.h"
+#include "ui/ToolsGuide.h" // round 190vg: --round190vgtest
+#include "core/Diptych.h" // round 190vk: --round190vktest
+#include "core/ClipLauncher.h" // round 190vo: src/Round190voCheck.inc
+#include "core/EventEdit.h"
+#include "core/LynxBanks.h"
+#include "core/Morphine.h"
+#include "core/ToolsGuideCatalog.h" // round 190vg
+#include "ui/AnalyseSample.h" // round 190vj: --round190vjtest
+#include "ui/RecentDownloads.h" // round 190vj
+#include "core/SampleAnalysis.h" // round 190vj
 #include "core/Details190mv.h" // (round 190mv)
 #include "platform/CrashGuard.h"
+#include "platform/ChildHygiene.h"
 #include "ui/CrashReporter.h"
 #include "ui/Updater.h"
 #include "ui/AudioCheck.h"
@@ -308,9 +489,17 @@
 #include "core/MidiDrop.h"
 #include "core/TakeCleanup.h"
 #include "core/TrackOnly.h"
+#include "core/SongWrap.h" // round 190uq: --round190uqtest
+#include "core/FontPreview.h" // round 190us: --round190ustest
+#include "core/Instruments.h" // (round 190us: hostTimeline)
+#include "ui/TypeAhead.h" // (round 190us)
 #include "core/WheelZones.h"
 #include "ui/WorkflowExtras.h"
+#include "core/LatencyTransport.h" // (round 190te, issue #356)
 #include "core/Links.h"
+#include "core/SliceExtras.h" // round 190st (#339, #340: src/AudioEdit190stShot.inc)
+#include "core/StretchGrip.h" // round 190st (#291: src/AudioEdit190stShot.inc)
+#include "core/ArrowKeys.h" // round 190tb (src/Details190tbCheck.inc)
 
 #include <algorithm>
 #include <set> // (round 190jf: --dawprojcheck190jf)
@@ -322,11 +511,62 @@
 #include <cstdlib>
 #include <future>
 #include <mutex>
+#include <deque>
 #include <thread>
 
 namespace
 {
 lynx::AudioEngine* crashEngine = nullptr;
+
+// --export-dawproject --stress (round 190ri, kainproctor's DAWproject export): a song as heavy as his imported FL project —
+// the arrangement repeated to past 1,200 bars, some clips muted, every kind of time marker (also two skips in a row), an
+// audio clip whose sample is not on this computer and a channel whose plugin is not installed
+void community190riStressSong (lynx::Song& s)
+{
+    const auto barTicks = (std::int64_t) 4 * lynx::ppq;
+    lynx::laneview::clipsToLanes (s); // (his: "many lanes made with clips to lanes")
+    auto end = std::max<std::int64_t> (s.songLength(), barTicks * 4);
+    const auto once = s.playlist;
+    for (std::int64_t at = end; at < barTicks * 1200 && ! once.empty(); at += end)
+        for (auto c : once)
+        {
+            c.start += at;
+            c.uid = 0;
+            s.playlist.push_back (c);
+        }
+    for (std::size_t i = 0; i < s.playlist.size(); i += 7)
+        s.playlist[i].muted = true;
+    int bar = 1;
+    for (const auto action : { lynx::Marker::none, lynx::Marker::start, lynx::Marker::markerSkip, lynx::Marker::markerSkip, lynx::Marker::markerLoop,
+                               lynx::Marker::markerPause, lynx::Marker::timeSignature, lynx::Marker::punchIn, lynx::Marker::punchOut, lynx::Marker::songLoop })
+    {
+        lynx::Marker m;
+        m.tick = barTicks * (bar += 8);
+        m.name = "m" + std::to_string (bar);
+        m.action = action;
+        if (action == lynx::Marker::timeSignature)
+            m.numerator = 3;
+        s.addMarker (m);
+    }
+    lynx::ChannelDef missing;
+    missing.name = "Missing sample";
+    missing.instrument = lynx::InstrumentKind::audioClip;
+    missing.samplePath = "/nonexistent/round190ri/kick.wav";
+    s.channels.push_back (missing);
+    lynx::Clip audio;
+    audio.kind = lynx::ClipKind::audio;
+    audio.channel = (int) s.channels.size() - 1;
+    audio.start = barTicks * 3;
+    audio.length = barTicks;
+    audio.track = 0;
+    s.playlist.push_back (audio);
+    lynx::ChannelDef plugin;
+    plugin.name = "Missing plugin";
+    plugin.instrument = lynx::InstrumentKind::plugin;
+    plugin.plugin.name = "Not Installed Synth";
+    plugin.plugin.id = "VST3-NotInstalledSynth-1a2b3c4d-5e6f7a8b";
+    s.channels.push_back (plugin);
+}
 
 // Startup trace (REA round 116): with LYNX_TRACE_STARTUP set, the time of each startup step since the C++ runtime
 // started is written to %APPDATA%\LYNX\startup.log (the loader's own time before that is not included).
@@ -367,6 +607,17 @@ struct StartupTrace
 StartupTrace startupTrace;
 void startupMarkHook (const char* step) { startupTrace.mark (step); }
 
+// Round 190rb: a sanitizer build (-DLYNX_SANITIZE) leaves SIGSEGV / SIGBUS / SIGFPE / SIGABRT to ASan and UBSan (their
+// report names the bad access and where the memory came from); LYNX_CRASHGUARD=1 installs LYNX's handlers anyway
+bool sanitizerOwnsSignals()
+{
+#if defined(LYNX_SANITIZER_BUILD)
+    return juce::SystemStats::getEnvironmentVariable ("LYNX_CRASHGUARD", {}) != "1";
+#else
+    return false;
+#endif
+}
+
 juce::File crashFolderForTest; // --faulttest / --fataltest: where the crash file goes instead of the settings' autosave folder
 // (round 190ci: once. The hook for stacks Windows cannot walk, crashguard::setUnwalkableFaultHandler, may have run the
 // crash handler before the top-level filter does; SWE-3: a fatal error's handler before abort() reaches it)
@@ -386,8 +637,12 @@ void writeCrashFile (const std::string& frames)
         thread << " (\"" << t->getThreadName() << "\")";
     // JUCE's backtrace (named frames only), then every frame of the faulting thread as module+offset (round 157a: a
     // release LYNX.exe has no symbols, so its own frames were missing from the file)
-    folder.getChildFile ("crash " + stamp + ".txt").replaceWithText (juce::SystemStats::getStackBacktrace() + "\n" + thread + "\n--- frames (module+offset)\n"
-                                                                    + juce::String::fromUTF8 (frames.c_str()));
+    // (round 190rp: an abort that is not a heap corruption names what the C library said and gets the emergency save)
+    const auto libraryMessage = juce::String::fromUTF8 (lynx::crashguard::abortMessage()).trim();
+    const auto crashFile = folder.getChildFile ("crash " + stamp + ".txt");
+    crashFile.replaceWithText (juce::SystemStats::getStackBacktrace() + "\n" + thread + "\n--- frames (module+offset)\n" + juce::String::fromUTF8 (frames.c_str())
+                               + (libraryMessage.isNotEmpty() ? "\n--- C library: " + libraryMessage + " (not a heap corruption: the emergency save is attempted)\n"
+                                                              : juce::String()));
     lynx::crashguard::note (("crashed: backtrace in autosave\\crash " + stamp + ".txt").toStdString());
     if (lynx::crashguard::hangInCrashHandlerForTest()) // (--faulttest hang: a handler that never returns; the watchdog ends it)
         for (;;)
@@ -396,13 +651,18 @@ void writeCrashFile (const std::string& frames)
     if (crashEngine != nullptr)
     {
         juce::String error;
-        lynx::ProjectFile::save (crashEngine->getSong(), folder.getChildFile ("recovered " + stamp + lynx::ProjectFile::extension), error);
+        const auto saved = lynx::ProjectFile::save (crashEngine->getSong(), folder.getChildFile ("recovered " + stamp + lynx::ProjectFile::extension), error);
+        crashFile.appendText ("--- emergency save: " + (saved ? "recovered " + stamp + lynx::ProjectFile::extension : "failed (" + error + ")") + "\n");
     }
 }
 
 // A processor fault (JUCE's crash handler; macOS / Linux: a signal)
 void onCrash (void* exceptionPointers)
 {
+    // round 190oh (Windows): a fault on a hosted plugin's own thread that nothing handled — that thread waits for good
+    // inside this call and the main window's timer switches the plugin off (crashguard::parkFaultingPluginThread)
+    if (lynx::crashguard::parkFaultingPluginThread (exceptionPointers))
+        return;
     if (crashReported.exchange (true))
         return;
     // rollup 0.1.30 step 12 (owner decision after round 190mo): whatever follows, the process ends within the watchdog's
@@ -426,6 +686,19 @@ void onFatalError (const char* report)
     lynx::crashguard::armCrashWatchdog (nullptr); // (the process ends after this handler whatever it does: within the watchdog's time)
     writeCrashFile (report);
 }
+// Round 190rf (Linux): the X server went away (crashguard::watchDisplayConnection): the project in memory is saved as a
+// recovered project, as after a crash, before the process ends (it cannot go on without a display)
+void onDisplayLost()
+{
+    if (crashEngine == nullptr)
+        return;
+    const auto folder = lynx::platform::settingsFile ("autosave");
+    folder.createDirectory();
+    juce::String error;
+    lynx::ProjectFile::save (crashEngine->getSong(), folder.getChildFile ("recovered " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S")
+                                                                         + lynx::ProjectFile::extension), error);
+}
+
 juce::File sessionsFolder()
 {
     return lynx::PluginHost::settingsFolder().getChildFile ("sessions");
@@ -493,6 +766,22 @@ UncleanCause uncleanCause()
         }
     }
     return cause;
+}
+
+// Round 190rp (crash reports since 0.1.31.2, G1): the device the newest unclean session was opening when it ended (its
+// last steps, after the hang watch's own lines, are AudioEngine::openingDeviceStep without "audio device opened"): the
+// driver hung or crashed in its open. "" when the session got past it.
+juce::String uncleanDeviceOpen()
+{
+    for (int i = uncleanSteps.size(); --i >= 0;)
+    {
+        const auto& step = uncleanSteps[i];
+        if (step.startsWith ("UI not responding") || step.startsWith ("UI responding again") || step.startsWith ("crashed: "))
+            continue;
+        return step.startsWith (lynx::AudioEngine::openingDeviceStep) ? step.fromFirstOccurrenceOf (lynx::AudioEngine::openingDeviceStep, false, false).trim()
+                                                                     : juce::String();
+    }
+    return {};
 }
 
 juce::String collectUncleanSessions()
@@ -687,6 +976,52 @@ private:
     }
 };
 
+// --uiperf (round 190ry, Q3 fluidity): input -> paint of single events — a click on a note, a knob turned, a clip dragged,
+// a key typed in a search box. `arm` before the event is sent (the place it changes, in the window's coordinates); the
+// first frame the window paints over that place ends the wait. An event that painted nothing there before the next one
+// counts as missed.
+struct UiPerfLatency
+{
+    double armedAt = -1.0;
+    juce::Rectangle<int> watch;
+    std::vector<double> ms;
+    int missed = 0;
+
+    void arm (juce::Rectangle<int> areaInWindow)
+    {
+        if (armedAt >= 0.0)
+            ++missed;
+        watch = areaInWindow;
+        armedAt = juce::Time::getMillisecondCounterHiRes();
+    }
+
+    void framePainted (double now, juce::Rectangle<int> area)
+    {
+        if (armedAt >= 0.0 && area.intersects (watch))
+        {
+            ms.push_back (now - armedAt);
+            armedAt = -1.0;
+        }
+    }
+
+    juce::String take (const juce::String& what)
+    {
+        if (armedAt >= 0.0)
+            ++missed;
+        auto v = ms;
+        std::sort (v.begin(), v.end());
+        const auto at = [&v] (double q) { return v[std::min (v.size() - 1, (std::size_t) (q * (double) v.size()))]; };
+        const auto text = "    input -> paint (" + what + "): " + (v.empty() ? juce::String ("none")
+                                                                               : "p50 " + juce::String (at (0.5), 1) + " / p95 " + juce::String (at (0.95), 1)
+                                                                                     + " / max " + juce::String (v.back(), 1) + " ms")
+                          + ", " + juce::String ((int) v.size()) + " events shown, " + juce::String (missed) + " missed\n";
+        ms.clear();
+        missed = 0;
+        armedAt = -1.0;
+        return text;
+    }
+};
+
 class LynxApplication final : public juce::JUCEApplication
 {
 public:
@@ -719,6 +1054,20 @@ public:
 
     void initialise (const juce::String& commandLine) override
     {
+        // issue #385 (round 190ur): a helper copy of LYNX (plugin sandbox, scan, Browser indexer, plugin pictures...) stays
+        // out of macOS's Dock and ⌘Tab: its activation policy before any window or event loop (platform/HelperDock.h)
+        lynx::platform::applyHelperDockPolicy (commandLine);
+       #if JUCE_LINUX || JUCE_BSD
+        // issue #337 (round 190sk, JUCE fix 58): new X windows get LYNX's background colour, filled by the X server when
+        // they are mapped, instead of showing the screen under them until the first paint
+        juce::lynxX11WindowBackground = (unsigned long) lynx::theme::colour::bg1.getARGB() | 0xFF000000ul;
+       #endif
+        // issue #378 (round 190uk): the key map's defaults are this platform's (core/OsKeys.h: the keys the system keeps moved),
+        // before anything builds a key map
+        lynx::oskeys::setKeymapPlatform (lynx::oskeys::hostPlatform());
+        // round 190nx: --offline (or LYNX_OFFLINE=1) = no network connection of LYNX's own, before anything can start one
+        if (juce::StringArray::fromTokens (commandLine, true).contains ("--offline"))
+            lynx::offline::set (true);
         // round 166b: the copy of LYNX.exe that installs an update (ui/Updater.h) waits, installs, starts LYNX again
         if (commandLine.contains ("--apply-update") && lynx::updater::runApplyHelper (juce::StringArray::fromTokens (commandLine, true)))
         {
@@ -736,8 +1085,11 @@ public:
             return;
         }
 
-        // a crash in any mode (UI, command line) writes its backtrace to %APPDATA%\LYNX\autosave
-        juce::SystemStats::setApplicationCrashHandler (onCrash);
+        // a crash in any mode (UI, command line) writes its backtrace to %APPDATA%\LYNX\autosave. A sanitizer build
+        // (-DLYNX_SANITIZE, round 190rb) leaves the fault signals to ASan / UBSan, whose reports name the bad access,
+        // unless LYNX_CRASHGUARD=1 asks for LYNX's own handlers (their tests)
+        if (! sanitizerOwnsSignals())
+            juce::SystemStats::setApplicationCrashHandler (onCrash);
         // rollup step 12: the crash handler's watchdog and its allocation-free crash file (platform/CrashGuard.h)
         lynx::crashguard::prepareCrashWatchdog (lynx::platform::settingsFile ("autosave").getFullPathName().toStdString());
         // rollup 0.1.28 (REA 190hb action 4, FL's "Init DWM"): the compositor on MMCSS, steadier frames under CPU load
@@ -745,6 +1097,8 @@ public:
         lynx::powerhints::enableCompositorMmcss();
         // round als190ka (issue #193): a video's sound track for the sample library (a Live set's video clips)
         lynx::SampleLibrary::setVideoSoundDecoder ([] (const juce::File& video) { return lynx::videotracks::soundTrackWav (video); });
+        // round 190ud (issue #375): M4A / AAC samples through the system's decoder (Windows) or the user's ffmpeg (Linux)
+        lynx::SampleLibrary::setSoundFileDecoder ([] (const juce::File& file) { return lynx::videotracks::soundFileWav (file); });
         // round 190ci: also for a fault on a stack Windows cannot walk, which never reaches that handler (Windows)
         lynx::crashguard::setUnwalkableFaultHandler (onCrash);
         if (const auto args = juce::StringArray::fromTokens (commandLine, true); args.contains ("--faulttest"))
@@ -758,6 +1112,30 @@ public:
             // rollup step 12: heap = the C library's heap-corruption abort (no recovered project may be written: an
             // engine is set for the emergency save on purpose); hang = a crash handler that never returns (the watchdog
             // must end the process: LYNX_CRASH_WATCHDOG_S makes the test short)
+            // round 190rp: recovery = the project <folder>/before.lynx in an engine, then a crash: the crash handler's
+            // emergency save is what the recovery round trip (engine/RecoveryTest.cpp) opens and compares
+            // round 190rp: abort / terminate / unwind = aborts that are not a heap corruption (the emergency save runs:
+            // an engine with <folder>/before.lynx, if any, is set for it)
+            if (args[i + 1] == "abort" || args[i + 1] == "terminate" || args[i + 1] == "unwind")
+            {
+                static lynx::AudioEngine* engine = new lynx::AudioEngine (false);
+                juce::String error;
+                if (auto song = lynx::ProjectFile::load (crashFolderForTest.getChildFile ("before.lynx"), error))
+                    engine->setSong (std::move (*song));
+                crashEngine = engine;
+                if (! sanitizerOwnsSignals())
+                    lynx::crashguard::hardenSignals(); // (Windows: abort() reaches the crash handler through it)
+                lynx::crashguard::abortForTest (args[i + 1] == "terminate" ? 1 : args[i + 1] == "unwind" ? 2 : 0);
+            }
+            if (args[i + 1] == "recovery")
+            {
+                static lynx::AudioEngine* engine = new lynx::AudioEngine (false);
+                juce::String error;
+                if (auto song = lynx::ProjectFile::load (crashFolderForTest.getChildFile ("before.lynx"), error))
+                    engine->setSong (std::move (*song));
+                crashEngine = engine;
+                lynx::crashguard::faultForTest (false);
+            }
             if (args[i + 1] == "heap" || args[i + 1] == "hang")
             {
                 static lynx::AudioEngine* engine = new lynx::AudioEngine (false);
@@ -787,7 +1165,8 @@ public:
         }
         // SWE-3: std::terminate, abort() / SIGABRT, pure virtual calls and invalid CRT parameters write the same crash
         // file and session step (they never reach the handler above; on Windows abort() fast-fails past it)
-        lynx::crashguard::setFatalErrorHandler (onFatalError);
+        if (! sanitizerOwnsSignals())
+            lynx::crashguard::setFatalErrorHandler (onFatalError);
         if (const auto args = juce::StringArray::fromTokens (commandLine, true); args.contains ("--fataltest"))
         {
             // LYNX.exe --fataltest <kind> <folder>: ends by that failure on purpose (crashguard::fatalForTest), so that
@@ -799,7 +1178,17 @@ public:
             lynx::crashguard::fatalForTest (args[i + 1].toStdString());
             lynx::crashguard::exitNow (2); // (an unknown kind, or none on this system)
         }
-        lynx::crashguard::hardenSignals(); // issue #115: stack overflows and SIGTERM / SIGHUP leave a trace (Linux / macOS)
+        // round 190rp: LYNX --recoverychild autosave|save|take <folder> (engine/RecoveryTest.cpp): writes until killed
+        if (const auto args = juce::StringArray::fromTokens (commandLine, true); args.contains ("--recoverychild"))
+        {
+            lynx::crashguard::quietCrashReports();
+            lynx::runRecoveryChild (args);
+        }
+        if (! sanitizerOwnsSignals())
+            lynx::crashguard::hardenSignals(); // issue #115: stack overflows and SIGTERM / SIGHUP leave a trace (Linux / macOS)
+        // issue #359 (round 190th): what LYNX opened so far (JUCE's message socket pair, the end-signal pipe, ...) is not
+        // handed on to the programs plugins start (Linux)
+        lynx::childhygiene::closeOnExecForOwnDescriptors();
 
         // SFZ instruments (round 167o): their FLAC / OGG / AIFF / MP3 samples through JUCE's readers
         lynx::sfz::setDecoder ([] (const std::string& path, lynx::sfz::Audio& out) {
@@ -827,11 +1216,27 @@ public:
             sandboxChild = true;
             return;
         }
+        // issue #385 (round 190ur): a plugin process that cannot join its LYNX (gone, or its pipe failed) ends here; before, it
+        // went on as a whole second LYNX
+        if (commandLine.contains (juce::String ("--") + lynx::pluginSandboxId + ":"))
+            lynx::crashguard::exitNow (1);
 
         // --shot-scale <v> / --shot-suffix <text> (round 190bi, ui/ShotScale.h): the pixel scale and file-name suffix of every
         // picture route, taken out here so the routes' own arguments keep their places
         const auto args = lynx::shot::takeArguments (juce::StringArray::fromTokens (commandLine, true));
+        // round 190qw: --soft-look (picture routes, tests): this run draws in Options › Theme › Appearance › Soft (not saved)
+        if (args.contains ("--soft-look"))
+        {
+            auto soft = lynx::themeui::current();
+            soft.soft = true;
+            lynx::themeui::apply (soft, false);
+        }
 
+        // round 190np: whether this profile already had LYNX's UI settings before this start (an upgrade keeps what it had:
+        // no welcome card), and --demo (ui/DemoMode.h: the tutorial-video pipeline's automation mode)
+        lynx::onboardui::profileExistedAtStart() = lynx::PluginHost::settingsFolder().getChildFile ("ui-options.txt").existsAsFile();
+        if (args.contains ("--demo"))
+            lynx::demo::setActive (true);
         // interface language: saved in %APPDATA%\LYNX\language.txt; --lang pt-BR overrides it for this run
         lynx::i18n::initialise (args);
         // interface font: saved in Settings › General; --uifont "Name" overrides it for this run
@@ -889,7 +1294,8 @@ public:
 
         // round 190jg (BUILD-LIST 11 + 18, engine/HostingTests.h): grouped plugin processes, CLAP extensions, timing
         if (args.contains ("--sandboxgrouptest") || args.contains ("--sandboxbench") || args.contains ("--clapext")
-            || args.contains ("--automationtimingtest"))
+            || args.contains ("--automationtimingtest") || args.contains ("--pluginbench") || args.contains ("--temposynctest")
+            || args.contains ("--latency356test"))
         {
             const auto value = [&args] (const char* name, int fallback) {
                 return args.contains (name) ? args[args.indexOf (name) + 1].getIntValue() : fallback;
@@ -901,10 +1307,30 @@ public:
             else if (const auto b = args.indexOf ("--sandboxbench"); b >= 0)
                 code = lynx::runSandboxBench (args[b + 1].unquoted(), args[b + 2].unquoted(), value ("--plugins", 8), value ("--block", 256),
                                               args.contains ("--seconds") ? args[args.indexOf ("--seconds") + 1].getDoubleValue() : 5.0);
+            else if (const auto pb = args.indexOf ("--pluginbench"); pb >= 0) // round 190of: per-plugin cost (engine/HostingTests.h)
+                code = lynx::runPluginBench (args[pb + 1].unquoted(), args[pb + 2].unquoted(), value ("--block", 256),
+                                             args.contains ("--rate") ? args[args.indexOf ("--rate") + 1].getDoubleValue() : 48000.0,
+                                             args.contains ("--seconds") ? args[args.indexOf ("--seconds") + 1].getDoubleValue() : 4.0, value ("--types", 8),
+                                             args.contains ("--names") ? args[args.indexOf ("--names") + 1].unquoted() : juce::String(),
+                                             args.contains ("--editors"));
             else if (const auto c = args.indexOf ("--clapext"); c >= 0)
                 code = lynx::runClapExtTest (args[c + 1].unquoted(), args[c + 2].unquoted());
             else if (const auto t = args.indexOf ("--automationtimingtest"); t >= 0)
                 code = lynx::runAutomationTimingTest (args[t + 1].unquoted(), args[t + 2].unquoted());
+            else if (const auto ts = args.indexOf ("--temposynctest"); ts >= 0) // round 190sj (Discord 10.net): engine/HostingTests.h
+            {
+                juce::StringArray plugins;
+                for (int k = ts + 2; k < args.size() && ! args[k].startsWith ("--"); ++k)
+                    plugins.add (args[k].unquoted());
+                code = lynx::runTempoSyncTest (plugins, args[ts + 1].unquoted());
+            }
+            else if (const auto lt = args.indexOf ("--latency356test"); lt >= 0) // round 190te (issue #356): engine/HostingTests.h
+            {
+                juce::StringArray plugins;
+                for (int k = lt + 2; k < args.size() && ! args[k].startsWith ("--"); ++k)
+                    plugins.add (args[k].unquoted());
+                code = lynx::runLatencyTransportTest (plugins, args[lt + 1].unquoted());
+            }
             setApplicationReturnValue (code);
             quit();
             return;
@@ -934,6 +1360,34 @@ public:
             const auto option = [&args] (const char* name) { return args.contains (name) ? args[args.indexOf (name) + 1].unquoted() : juce::String(); };
             runRealtimeStress (juce::File (args[i + 1].unquoted()), juce::File (args[i + 2].unquoted()), seconds > 0.0 ? seconds : 30.0, buffer,
                                option ("--type"), option ("--device"), option ("--record"));
+            return;
+        }
+
+        if (args.contains ("--stoppedbench190sp"))
+        {
+            // LYNX --stoppedbench190sp project report [--blocks N] [--warmup W] [--settle S] [--buffer B] [--rate R] (round 190sp,
+            // src/StoppedBench190sp.inc): the engine's device callback while stopped, for instruction-count compares
+            const auto i = args.indexOf ("--stoppedbench190sp");
+            const auto value = [&args] (const char* name, double fallback) {
+                return args.contains (name) ? args[args.indexOf (name) + 1].getDoubleValue() : fallback;
+            };
+            runStoppedBench190sp (juce::File (args[i + 1].unquoted()), juce::File (args[i + 2].unquoted()), (int) value ("--blocks", 400),
+                                  (int) value ("--warmup", 400), value ("--settle", 3.0), juce::jlimit (16, 4096, (int) value ("--buffer", 256)),
+                                  juce::jlimit (8000.0, 384000.0, value ("--rate", 44100.0)));
+            return;
+        }
+
+        if (args.contains ("--hostmem190ts"))
+        {
+            // LYNX --hostmem190ts plugin report [--counts 1,8,16,32] [--how lynx|raw] [--blocks B] [--buffer N] (round 190ts,
+            // src/HostMem190ts.inc): the memory of N instances of one hosted plugin
+            const auto i = args.indexOf ("--hostmem190ts");
+            const auto option = [&args] (const char* name, const char* fallback) {
+                return args.contains (name) ? args[args.indexOf (name) + 1].unquoted() : juce::String (fallback);
+            };
+            runHostMem190ts (juce::File (args[i + 1].unquoted()), juce::File (args[i + 2].unquoted()), option ("--counts", "1,8,16,32"),
+                             option ("--how", "lynx"), juce::jlimit (1, 100000, option ("--blocks", "400").getIntValue()),
+                             juce::jlimit (16, 4096, option ("--buffer", "256").getIntValue()));
             return;
         }
 
@@ -1312,6 +1766,52 @@ public:
             // LYNX --livepeer host|guest|rejoin <folder> [--relay URL] [--code CODE|@file]: one computer's side of a live
             // session between two real computers, no window (round 190ah)
             setApplicationReturnValue (lynx::livetest::runPeer (args));
+            quit();
+            return;
+        }
+
+        if (args.contains ("--offlinetest"))
+        {
+            // LYNX --offlinetest report.txt [--offline] (round 190nx): with LYNX_OFFLINE=1 or --offline every place that
+            // would use the network refuses and says so. The test script runs it under `unshare -rn` with strace and counts
+            // the connect() calls of internet sockets: zero (tests/offline-network-test.sh)
+            const auto report = juce::File::getCurrentWorkingDirectory().getChildFile (args[args.indexOf ("--offlinetest") + 1].unquoted());
+            juce::String log;
+            bool ok = true;
+            auto check = [&] (bool good, const juce::String& what) {
+                ok = ok && good;
+                log << (good ? "ok   " : "FAIL ") << what << "\n";
+            };
+            check (lynx::offline::enabled(), "offline mode is on");
+            {
+                std::string why;
+                check (! lynx::livelink::Connection::available (&why) && why.find ("offline") != std::string::npos, "live link unavailable: " + juce::String (why));
+                check (lynx::livelink::http ("GET", "https://relay.lynx-share.com/v1/health", {}, {}, "LYNX-test", 2).status == 0, "relay HTTP gives no answer, no connection tried");
+            }
+            {
+                lynx::AudioEngine offlineEngine (false);
+                lynx::LiveSessionManager live (offlineEngine);
+                lynx::LiveSessionManager::Options o;
+                o.relay = "https://relay.lynx-share.com";
+                o.name = "Offline test";
+                o.inlineWork = true;
+                live.start (o);
+                check (live.getState() == lynx::LiveSessionManager::State::ended && ! live.isActive(), "Start live session refused: " + live.getStatus());
+                lynx::LiveSessionManager joiner (offlineEngine);
+                joiner.join ("LYNX-AAAA-AAAA-AAAA-AAAA-AAAA", o);
+                check (joiner.getState() == lynx::LiveSessionManager::State::ended && ! joiner.isActive(), "Join live session refused: " + joiner.getStatus());
+            }
+            {
+                const auto err = lynx::crashreporter::sendNow ("{\"offline\":\"test\"}");
+                check (err.containsIgnoreCase ("offline"), "crash report upload refused: " + err);
+            }
+            lynx::updater::startAutomaticCheck();
+            lynx::updater::checkNow();
+            lynx::updater::goBack();
+            check (true, "update check, update dialog and go-back opened no connection (see strace)");
+            log << (ok ? "RESULT OK\n" : "RESULT FAIL\n");
+            report.replaceWithText (log);
+            setApplicationReturnValue (ok ? 0 : 1);
             quit();
             return;
         }
@@ -1770,6 +2270,90 @@ public:
             return;
         }
 
+        if (args.contains ("--wrappershot190oh"))
+        {
+            // LYNX --wrappershot190oh plugin <folder> [--open] (round 190oh, P3: FL's wrapper Settings › GUI): the
+            // plugin (any format; an effect on insert 1) and its wrapper Settings tab drawn offscreen at 100 % and 150 %,
+            // with FL's defaults and with "DPI aware" off + "Scale editor dimensions" on; --open also opens its editor
+            // with each setting (a real window: Windows reports the editor windows' DPI awareness) -> report.txt
+            const auto i = args.indexOf ("--wrappershot190oh");
+            runWrapperShot190oh (args[i + 1].unquoted(), args[i + 2].unquoted(), args.contains ("--open"));
+            return;
+        }
+
+        if (args.contains ("--hotfix190ra"))
+        {
+            // LYNX --hotfix190ra <prefix> [--part name]... [--plugin file]... (hotfix 0.1.31.2, round 190ra): src/Hotfix190ra.inc;
+            // <prefix>-checks.txt, result=OK
+            const auto i = args.indexOf ("--hotfix190ra");
+            juce::StringArray parts, plugins;
+            for (int k = 0; k + 1 < args.size(); ++k)
+            {
+                if (args[k] == "--part")
+                    parts.add (args[k + 1].unquoted());
+                if (args[k] == "--plugin")
+                    plugins.add (args[k + 1].unquoted());
+            }
+            runHotfix190ra (args[i + 1].unquoted(), parts, plugins);
+            return;
+        }
+
+        if (args.contains ("--sweep190retracks"))
+        {
+            // LYNX --sweep190retracks <report.txt> (round 190re, Discord 11-25): a clip dragged onto another instrument's track in
+            // Track-only, Simple and the Pattern layout (src/Sweep190re.inc sweep190reTrackMove); result=OK / FAIL
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::StringArray errors, log;
+            sweep190reTrackMove (errors, log);
+            log.add (errors.isEmpty() ? "result=OK" : "result=FAIL");
+            juce::File (args[args.indexOf ("--sweep190retracks") + 1].unquoted()).replaceWithText (log.joinIntoString ("\n") + "\n");
+            setApplicationReturnValue (errors.isEmpty() ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--sweep190re"))
+        {
+            // LYNX --sweep190re <folder> [project]... [--fast] (round 190re, the 0.1.32 regression sweep): each project opened
+            // through File › Open, the layouts and panels switched, saved and reopened, ten edit kinds undone and redone
+            // (src/Sweep190re.inc); <folder>/checks.txt, result=OK
+            const auto i = args.indexOf ("--sweep190re");
+            juce::StringArray projects;
+            for (int k = i + 2; k < args.size(); ++k)
+                if (! args[k].startsWith ("--"))
+                    projects.add (args[k].unquoted());
+            setApplicationReturnValue (runSweep190re (args[i + 1].unquoted(), projects, args.contains ("--fast")) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--hotfixui190qp"))
+        {
+            // LYNX --hotfixui190qp <prefix> [--plugin file]... (hotfix 0.1.31.1, round 190qp): the Clip-launch Arrangement's
+            // track selection reaching the Device View, and channel / plugin windows opened and closed again and again
+            // (src/HotfixUi190qp.inc); <prefix>-checks.txt, result=OK
+            const auto i = args.indexOf ("--hotfixui190qp");
+            juce::StringArray plugins;
+            for (int k = 0; k + 1 < args.size(); ++k)
+                if (args[k] == "--plugin")
+                    plugins.add (args[k + 1].unquoted());
+            runHotfixUi190qp (args[i + 1].unquoted(), plugins);
+            return;
+        }
+
+        if (args.contains ("--pertabshot259"))
+        {
+            // LYNX --pertabshot259 <prefix> [--plugin file]... [--shot-scale 1.5 --shot-suffix @150] (round 190pw, PR #259:
+            // channel and plugin windows the size of the tab they show): src/PerTabShot259.inc
+            const auto i = args.indexOf ("--pertabshot259");
+            juce::StringArray plugins;
+            for (int k = 0; k + 1 < args.size(); ++k)
+                if (args[k] == "--plugin")
+                    plugins.add (args[k + 1].unquoted());
+            runPerTabShot259 (args[i + 1].unquoted(), plugins);
+            return;
+        }
+
         if (args.contains ("--wrappershot"))
         {
             const auto i = args.indexOf ("--wrappershot");
@@ -1799,6 +2383,14 @@ public:
         {
             const auto i = args.indexOf ("--vst2test");
             runVst2Test (args[i + 1].unquoted(), args[i + 2].unquoted());
+            return;
+        }
+
+        if (args.contains ("--issuesshot190qr"))
+        {
+            // --issuesshot190qr <prefix> (round 190qr, issues #274-#281): src/IssuesShot190qr.inc
+            setApplicationReturnValue (runIssuesShot190qr (args[args.indexOf ("--issuesshot190qr") + 1].unquoted()) ? 0 : 1);
+            quit();
             return;
         }
 
@@ -1865,6 +2457,1219 @@ public:
             // LYNX.exe --claprestarttest "LYNX Test Restart.clap" report.txt (tools/testplugin/lynx_test_restart.c)
             const auto i = args.indexOf ("--claprestarttest");
             runClapRestartTest (args[i + 1].unquoted(), args[i + 2].unquoted());
+            return;
+        }
+
+        if (args.contains ("--multieditor255test"))
+        {
+            // LYNX --multieditor255test report.txt <plugin>[::Name] ... (round 190ou, issue #255): several plugin editors open
+            // and in use while a keyboard plays; the audio must keep running (src/MultiEditor255Test.inc)
+            const auto i = args.indexOf ("--multieditor255test");
+            juce::StringArray plugins;
+            for (int k = i + 2; k < args.size() && ! args[k].startsWith ("--"); ++k)
+                plugins.add (args[k].unquoted());
+            runMultiEditor255Test (args[i + 1].unquoted(), plugins);
+            return;
+        }
+
+        if (args.contains ("--issue258test"))
+        {
+            // LYNX --issue258test report.txt (round 190pv, issue #258): a cloned channel's own automation clip drives its
+            // sound, through the app's engine with render-ahead off and on (src/Issue258Test.inc; Transistor Bass needs
+            // FL Studio, LYNX_FL_INSTALL on Linux)
+            runIssue258Test (args[args.indexOf ("--issue258test") + 1].unquoted());
+            return;
+        }
+
+        if (args.contains ("--autolive190qp"))
+        {
+            // LYNX --autolive190qp <project.flp|.lynx> report.txt [--per-kind N] [--all-modes] (round 190qp, issue #253): the
+            // project's automated mixer volumes, send levels and effect parameters heard and shown through the app's engine
+            // (src/Hotfix190qpTest.inc)
+            const auto i = args.indexOf ("--autolive190qp");
+            const auto perKind = args.contains ("--per-kind") ? args[args.indexOf ("--per-kind") + 1].getIntValue() : 2;
+            runAutoLive190qpTest (args[i + 1].unquoted(), args[i + 2].unquoted(), perKind, args.contains ("--all-modes"));
+            return;
+        }
+
+        if (args.contains ("--feel190qetest"))
+        {
+            // LYNX --feel190qetest report.txt [shot prefix [project]] (round 190qe, TOP-NEXT R1): edge scroll, view stack, zoom
+            // glide and anchor, Restore selection, Keep labels on screen, off screen (src/Feel190qeTest.inc)
+            const auto i = args.indexOf ("--feel190qetest");
+            const auto arg = [&args] (int k) { return k < args.size() && ! args[k].startsWith ("--") ? args[k].unquoted() : juce::String(); };
+            setApplicationReturnValue (runFeel190qeTest (arg (i + 1), arg (i + 2), arg (i + 3)) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--issues190rtshot"))
+        {
+            // LYNX --issues190rtshot <prefix> <sample.wav> [--shot-scale 1.5 --shot-suffix @150] (round 190rt, issues #309 /
+            // #311: the channel windows of the Sampler, 3x Osc, DX10, Granulizer, BeepMap, every tab): src/Issues190rtShot.inc
+            const auto i = args.indexOf ("--issues190rtshot");
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            runIssues190rtShot (args[i + 1].unquoted(), args[i + 2].unquoted());
+            return;
+        }
+        if (args.contains ("--issues190rttest"))
+        {
+            // LYNX --issues190rttest report.txt (round 190rt; also in --selftest): src/Issues190rtShot.inc
+            juce::String log;
+            const auto result = issues190rtCheck (log);
+            juce::File (args[args.indexOf ("--issues190rttest") + 1].unquoted()).replaceWithText (log + "issues190rt=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--iox190rmtest"))
+        {
+            // LYNX --iox190rmtest report.txt (round 190rm, the import / export sweep; also in --selftest): src/Iox190rmCheck.inc
+            juce::String log;
+            const auto result = iox190rmCheck (log);
+            juce::File (args[args.indexOf ("--iox190rmtest") + 1].unquoted()).replaceWithText (log + "iox190rm=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--menuwindows190sktest"))
+        {
+            // LYNX --menuwindows190sktest report.txt (round 190sk, every File-menu "..." item opens its window, DAWproject /
+            // FLM written through the menu; also in --selftest): src/MenuWindows190skCheck.inc
+            juce::String log;
+            const auto result = menuWindows190skCheck (log);
+            juce::File (args[args.indexOf ("--menuwindows190sktest") + 1].unquoted()).replaceWithText (log + "menuwindows190sk=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--details190tdshot"))
+        {
+            // LYNX --details190tdshot <prefix> (round 190td): the pictures of the visible changes (src/Details190tdCheck.inc)
+            setApplicationReturnValue (runDetails190tdShot (args[args.indexOf ("--details190tdshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--details190tdtest"))
+        {
+            // LYNX --details190tdtest report.txt (round 190td: undo names per layout, the Esc switch, undo reselects, Live's
+            // Esc in a clip drag; also in --selftest): src/Details190tdCheck.inc
+            juce::String log;
+            const auto result = details190tdCheck (log);
+            juce::File (args[args.indexOf ("--details190tdtest") + 1].unquoted()).replaceWithText (log + "details190td=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--batch334svtest"))
+        {
+            // LYNX --batch334svtest report.txt (round 190sv: #334 the XDND relay into plugin editors, #290 touchpad pinch, #304
+            // command markers; also in --selftest): src/Batch334svCheck.inc
+            juce::String log;
+            const auto result = batch334svCheck (log);
+            juce::File (args[args.indexOf ("--batch334svtest") + 1].unquoted()).replaceWithText (log + "batch334sv=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tktest"))
+        {
+            // LYNX --round190tktest report.txt (round 190tk: FL's automation timing for imported FL projects against FL's
+            // renders, the PPQ through the project file; also in --selftest): src/Round190tkCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190tktest");
+            const auto result = round190tkCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190tk=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190txtest"))
+        {
+            // LYNX --round190txtest report.txt (round 190tx, issue #362 / QUEUE 0.1.34 item 9: LMMS .mmp / .mmpz projects through
+            // the app's open path, the open / drop filter, the Browser's details; also in --selftest): src/Round190txCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190txtest");
+            const auto result = round190txCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190tx=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tvtest"))
+        {
+            // LYNX --round190tvtest report.txt (round 190tv, issue #364 / QUEUE 0.1.33 item 99: FL's tempo display drag and
+            // wheel per digit, FL's number wheel (the rack's target mixer track box), a wheel spin = one undo step, FL's
+            // History names; also in --selftest): src/Round190tvCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190tvtest");
+            const auto result = round190tvCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190tv=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190untest"))
+        {
+            // LYNX --round190untest report.txt [seconds] (round 190un, issue #381: a tempo change never blocks the message thread
+            // on a long warped clip's stretch; also in --selftest): src/Round190unCheck.inc, src/engine/TempoStretch190unTest.cpp
+            juce::String log;
+            const auto i = args.indexOf ("--round190untest");
+            // (only a number counts: Windows' command line can carry other words after the report)
+            const auto seconds = i + 2 < args.size() && args[i + 2].unquoted().trim().containsOnly ("0123456789.") && args[i + 2].unquoted().trim().isNotEmpty()
+                                     ? juce::jlimit (20.0, 600.0, args[i + 2].unquoted().getDoubleValue())
+                                     : 233.0;
+            const auto result = round190unCheck (log, seconds);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190un=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vqtest"))
+        {
+            // LYNX --round190vqtest report.txt [--round190vqshot prefix] (round 190vq, issues #411 / #407 / #412: FL's Piano roll
+            // Chopper window, Clone keeps the other patterns' names, the "Live / Reaper style" shortcut set; also in --selftest):
+            // src/Round190vqCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190vqtest");
+            const auto s = args.indexOf ("--round190vqshot");
+            const auto result = round190vqCheck (log, s >= 0 ? args[s + 1].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vq=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vytest"))
+        {
+            // LYNX --round190vytest report.txt (round 190vy, issue #437: scrolling Settings > Theme with the wheel does not turn the
+            // Adjustments knobs the pointer passes over; also in --selftest): src/Round190vyCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190vytest");
+            const auto result = round190vyCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vy=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vttest"))
+        {
+            // LYNX --round190vttest report.txt [shot prefix] (round 190vt, the 0.1.34 REA quick wins: FL's, Live's and FL Studio
+            // Mobile's small gaps; also in --selftest): src/Round190vtCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190vttest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190vtCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vt=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vutest"))
+        {
+            // LYNX --round190vutest report.txt (round 190vu, issue #433: a start that does not finish never stops the next one
+            // -- the safe start; the start-up project's fallbacks: a default template gone or damaged, a last project gone, a
+            // damaged new-project.txt; also in --selftest): src/Round190vuCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190vutest");
+            const auto result = round190vuCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vu=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vltest"))
+        {
+            // LYNX --round190vltest report.txt [--round190vlshot prefix] (round 190vl, issues #401 / #403: the pointer on a
+            // quick tip's bubble, the second readout's menus, the Master row on / off with undo / redo; #402: About and the
+            // other dialogs at small heights; also in --selftest): src/Round190vlCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190vltest");
+            const auto s = args.indexOf ("--round190vlshot");
+            const auto result = round190vlCheck (log, s >= 0 ? args[s + 1].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vl=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vmtest"))
+        {
+            // LYNX --round190vmtest report.txt [--round190vmshot prefix] (round 190vm, 0.1.34 UI round: #405 menu keys in the key
+            // column, #412 the Playlist's Ctrl+B / C / V / Z and Live's Ctrl+D; also in --selftest): src/Round190vmCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel); // (LYNX's menus: their rows and their windows)
+            juce::String log;
+            const auto i = args.indexOf ("--round190vmtest");
+            const auto s = args.indexOf ("--round190vmshot");
+            const auto result = round190vmCheck (log, s >= 0 && s + 1 < args.size() ? args[s + 1].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vm=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vhtest"))
+        {
+            // LYNX --round190vhtest report.txt (round 190vh, issue #375 follow-up: the Browser lists m4a / aac and every
+            // "audio LYNX can load" list equals sampleFileExtensions; also in --selftest): src/Round190vhCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190vhtest");
+            const auto result = round190vhCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vh=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vdtest"))
+        {
+            // LYNX --round190vdtest report.txt [--round190vdshot prefix] (round 190vd, issue #399: Morphine's chords and Mono,
+            // notes deleted while they play; also in --selftest): src/engine/Morphine399Test.cpp
+            juce::String log;
+            const auto i = args.indexOf ("--round190vdtest");
+            auto result = lynx::morphine399SelfTest ([&log] (const juce::String& line) { log << line << "\n"; }, true);
+            // --round190vdshot <prefix> with it: Morphine's channel window with FL's Polyphony ("Mono") and Glide mode
+            // lists, 1x and @150
+            if (const auto shotAt = args.indexOf ("--round190vdshot"); shotAt >= 0 && shotAt + 1 < args.size())
+            {
+                juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+                lynx::AudioEngine offline (false);
+                if (auto c = lynx::banks::defaultChannel (lynx::InstrumentKind::morphine, "Morphine"))
+                {
+                    if (const auto at = lynx::morphineParamOffset (c->pluginState, 3); at >= 0)
+                        std::memset (c->pluginState.data() + at, 0, 4); // Polyphony: Mono
+                    offline.editSong ([&c] (lynx::Song& s) {
+                        s.channels.clear();
+                        s.channels.push_back (*c);
+                    });
+                    offline.dispatchPendingMessages();
+                    for (const auto scale : { 1.0f, 1.5f })
+                        if (auto frame = lynx::makeChannelFrame (offline, 0, 0))
+                        {
+                            const auto file = args[shotAt + 1].unquoted() + (scale > 1.0f ? "-morphine@150.png" : "-morphine.png");
+                            savePng (frame->createComponentSnapshot (frame->getLocalBounds(), true, scale), file);
+                            log << "shot " << file << "\n";
+                        }
+                }
+                else
+                    result = "ERROR no Morphine channel for the shot";
+            }
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vd=" + result + "\n");
+            setApplicationReturnValue (result.startsWith ("OK") ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vitest"))
+        {
+            // LYNX --round190vitest report.txt (round 190vi, issue #400: every export and save into folders and files named
+            // with ä ö ü ß é, CJK and an emoji; also in --selftest): src/engine/UnicodePath190viTest.cpp
+            juce::String log;
+            const auto i = args.indexOf ("--round190vitest");
+            const auto result = lynx::unicodePath190viSelfTest ([&log] (const juce::String& line) { log << line << "\n"; });
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vi=" + result + "\n");
+            setApplicationReturnValue (result.startsWith ("OK") ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uztest"))
+        {
+            // LYNX --round190uztest report.txt [project.flp|.lynx] (round 190uz, issue #397: the export against playback through
+            // FL natives on the Master; also in --selftest): src/engine/Export397Test.cpp
+            juce::String log;
+            const auto i = args.indexOf ("--round190uztest");
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
+            const auto result = lynx::export397SelfTest ([&log] (const juce::String& line) { log << line << "\n"; }, project, true);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uz=" + result + "\n");
+            setApplicationReturnValue (result.startsWith ("OK") ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190udtest"))
+        {
+            // LYNX --round190udtest report.txt (round 190ud, issue #375: the channel's pitch reaches sounding notes and audio
+            // clips; M4A / AAC samples; also in --selftest): src/Round190udCheck.inc, src/engine/SamplerPitch190udTest.cpp
+            juce::String log;
+            const auto i = args.indexOf ("--round190udtest");
+            const auto result = round190udCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ud=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190ubtest"))
+        {
+            // LYNX --round190ubtest report.txt (round 190ub, issue #371: armed inserts record their routed audio without an
+            // input device; also in --selftest): src/Round190ubCheck.inc, src/engine/InsertRecord190ubTest.cpp
+            juce::String log;
+            const auto i = args.indexOf ("--round190ubtest");
+            const auto result = round190ubCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ub=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190ugtest"))
+        {
+            // LYNX --round190ugtest report.txt [shot prefix] (round 190ug, the 0.1.34 Ableton Live study: MIDI clip envelopes as
+            // pattern events and back in .als, Live's Create Follow Action Chain; also in --selftest): src/Round190ugCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190ugtest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190ugCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ug=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uetest"))
+        {
+            // LYNX --round190uetest report.txt [shot prefix] (round 190ue, PR #373: FL's Save as window for a new project,
+            // driven through the real window; also in --selftest): src/Round190ueCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190uetest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190ueCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ue=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uktest"))
+        {
+            // LYNX --round190uktest report.txt [shot prefix] (round 190uk, issue #378: the keys each system keeps reach it; also
+            // in --selftest): src/Round190ukCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190uktest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190ukCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uk=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uatest"))
+        {
+            // LYNX --round190uatest report.txt [shot prefix] [--plugin <file>]... (round 190ua, issue #370: an effect dragged
+            // from a mixer slot onto another insert is copied, FL's "Save preset as..." drag and the LYNX extra; hosted VST3 /
+            // CLAP files given with --plugin are copied with their running state, in-process and in a separate process;
+            // also in --selftest without plugins): src/Round190uaCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190uatest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            juce::StringArray plugins;
+            for (int k = 0; k + 1 < args.size(); ++k)
+                if (args[k] == "--plugin")
+                    plugins.add (args[k + 1].unquoted());
+            const auto result = round190uaCheck (log, shots, plugins);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ua=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190totest"))
+        {
+            // LYNX --round190totest report.txt [shot prefix] (round 190to, QUEUE 0.1.33 item 96: FL's per-insert effects switch,
+            // the Master's and the Current column's icons, FL's Extra large icon places; also in --selftest): src/Round190toCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190totest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190toCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190to=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tmtest"))
+        {
+            // LYNX --round190tmtest report.txt [shot prefix] (round 190tm, QUEUE 0.1.33 items 91 and 93: Channel settings › Reload
+            // reads a changed file again, the Playlist ▾ menu's Time markers, a Playlist key marker in Song mode, muted clips;
+            // also in --selftest): src/Round190tmCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190tmtest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190tmCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190tm=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uptest"))
+        {
+            // LYNX --round190uptest report.txt [<shot prefix>] (round 190up, PR #384: FL's Shift and Ctrl selection in the Piano
+            // roll, and the PR's Shift extra; also in --selftest): src/Round190upCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190uptest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190upCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190up=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190ustest"))
+        {
+            // LYNX --round190ustest report.txt [<shot prefix>] (round 190us: issue #388, the Interface font list draws each
+            // family in itself; queue item 134, the Clip-launch layout plays on past the song's end, as Live, and plugins see
+            // the transport that plays; also in --selftest): src/Round190usCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190ustest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190usCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190us=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vjtest"))
+        {
+            // LYNX --round190vjtest report.txt (round 190vj, 0.1.34 block C: the Analyse sample panel, Recent downloads and Get
+            // from a link; also in --selftest): src/Round190vjCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190vjtest");
+            const auto result = round190vjCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vj=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vjshot"))
+        {
+            // LYNX --round190vjshot <prefix> (round 190vj): the panel and the Browser's Recent downloads, 100 % and 150 %
+            setApplicationReturnValue (runRound190vjShot (args[args.indexOf ("--round190vjshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vgtest"))
+        {
+            // LYNX --round190vgtest report.txt (round 190vg, 0.1.34 block D: the Tools guide, Show me and the tour of the main
+            // windows in the three layouts, all 15 languages; also in --selftest): src/Round190vgCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190vgtest");
+            const auto result = round190vgCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vg=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vgshot"))
+        {
+            // LYNX --round190vgshot <prefix> (round 190vg): the Tools guide's window, Show me and the tour, 100 % and 150 %
+            setApplicationReturnValue (runRound190vgShot (args[args.indexOf ("--round190vgshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190votest"))
+        {
+            // LYNX --round190votest report.txt [<folder>] (round 190vo: File > Save a copy for LYNX SHARE 0.1.33; the round trip's
+            // files are left in <folder>; also in --selftest): src/Round190voCheck.inc
+            const auto i = args.indexOf ("--round190votest");
+            const auto folder = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            setApplicationReturnValue (runRound190voTest (args[i + 1].unquoted(), folder));
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vktest"))
+        {
+            // LYNX --round190vktest report.txt [<shot prefix>] (round 190vk, issue #398: Diptych, the dimension chorus, in the
+            // live engine, the project file, the menus and its editor at 100 % / 150 %; also in --selftest): src/Round190vkCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190vktest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190vkCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vk=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vetest"))
+        {
+            // LYNX --round190vetest report.txt (rollup 0.1.34, round 190ve: JUCE fix 66, the arrow keys scroll a long menu or
+            // list; also in --selftest): src/Round190veCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190vetest");
+            const auto result = round190veCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ve=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uqtest"))
+        {
+            // LYNX --round190uqtest report.txt [<shot prefix>] (round 190uq, Discord 12-03 sidthenugget: a double-click opens the
+            // clip's notes in the Simple layout, the "+" row under the last track and Add › tracks, an empty Song mode never
+            // wraps; also in --selftest): src/Round190uqCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190uqtest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190uqCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uq=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uttest"))
+        {
+            // LYNX --round190uttest report.txt [<shot prefix>] (round 190ut: #389 a linked track's M and the Mixer's switch agree,
+            // #390 a multi-selection's rack knobs (LYNX extras), item 132 FL's Playlist Ctrl / Shift selection and Slice Shift;
+            // also in --selftest): src/Round190utCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190uttest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190utCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ut=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uvtest"))
+        {
+            // LYNX --round190uvtest report.txt [shot prefix] (round 190uv, issue #393: every text naming a key shows the platform's
+            // key: macOS ⌘ / ⌥, the key map's keys; also in --selftest): src/Round190uvCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190uvtest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190uvCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uv=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190urtest"))
+        {
+            // LYNX --round190urtest report.txt (round 190ur, issues #385 and #387: LYNX's helper processes stay out of macOS's
+            // Dock and ⌘Tab; the command palette's Esc wherever its keys are; also in --selftest): src/Round190urCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190urtest");
+            const auto result = round190urCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ur=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190ultest"))
+        {
+            // LYNX --round190ultest report.txt [<shot prefix>] (round 190ul, issue #379: text that doesn't fit is cut with "…",
+            // never squeezed; also in --selftest): src/Round190ulCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190ultest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190ulCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ul=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uytest"))
+        {
+            // LYNX --round190uytest report.txt (round 190uy: an Online session's version notice also names a 0.1.32 guest to a
+            // 0.1.33 host, and a 0.1.32 host to a 0.1.33 guest; also in --selftest): src/Round190uyCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190uytest");
+            const auto result = round190uyCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uy=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190vztest"))
+        {
+            // LYNX --round190vztest report.txt (round 190vz: an Online session's version notice also names a 0.1.33 peer, Diptych; also in --selftest): src/Round190vzCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190vztest");
+            const auto result = round190vzCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190vz=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uotest"))
+        {
+            // LYNX --round190uotest report.txt [<shot prefix>] (round 190uo, issue #383: a plain click on the overview strip
+            // above the ruler no longer moves the view, only a drag does; also in --selftest): src/Round190uoCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190uotest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190uoCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uo=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uftest"))
+        {
+            // LYNX --round190uftest report.txt [<shot prefix>] (round 190uf, Discord sidthenugget: stretched clips repeat
+            // right after their notes; render-based repeat positions against FL's rule, the Playlist's drawing, the
+            // reporter's gestures, the file / .flp / 0.1.32 copy; also in --selftest): src/Round190ufCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190uftest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190ufCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uf=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190uctest"))
+        {
+            // LYNX --round190uctest report.txt [full] [<keep folder>] (round 190uc, issue #372: Newtone's knobs follow a drag;
+            // its preview, Send to Playlist and slave playback through a stand-in device at 44.1 / 48 / 96 kHz and blocks of
+            // 64-2048 against offline renders; also in --selftest): src/Round190ucCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190uctest");
+            const auto full = args.contains ("full");
+            juce::String keep;
+            for (int k = i + 2; k < args.size(); ++k)
+                if (args[k] != "full" && args[k] != "realdevice" && ! args[k].startsWith ("--"))
+                    keep = args[k].unquoted();
+            const auto result = round190ucCheck (log, full, keep, args.contains ("realdevice"));
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190uc=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tytest"))
+        {
+            // LYNX --round190tytest report.txt [shot prefix] (round 190ty, issue #369: the Chord helper reads the key from all the
+            // chords and the scale set where the selection is; also in --selftest): src/Round190tyCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190tytest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190tyCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ty=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tptest"))
+        {
+            // LYNX --round190tptest report.txt [shot prefix] (round 190tp, issues #365 / #366: a plain drag on a Playlist track
+            // header moves the track, Alt+Up / Down, Ctrl+V of files copied in the file manager, File › Import › Audio file...;
+            // also in --selftest): src/Round190tpCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190tptest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190tpCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190tp=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190trtest"))
+        {
+            // LYNX --round190trtest report.txt [shot prefix] (round 190tr: #300 Customize › Menus, #349 the defaults for clip fades
+            // and crossfades; also in --selftest): src/Round190trCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190trtest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190trCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190tr=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tntest"))
+        {
+            // LYNX --round190tntest report.txt [shot prefix] (round 190tn, issue #363: the native effects' preset box and LYNX's own
+            // banks; also in --selftest): src/Round190tnCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--round190tntest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190tnCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190tn=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190titest"))
+        {
+            // LYNX --round190titest report.txt [shot prefix] (round 190ti: Slicex's pitch automation paths, the Playlist's Add key
+            // marker; also in --selftest): src/Round190tiCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--round190titest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = round190tiCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "round190ti=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--rea190tatest"))
+        {
+            // LYNX --rea190tatest report.txt (round 190ta, the 0.1.33 REA gap-hunt's small FL-exact fixes; also in --selftest):
+            // src/Rea190taCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--rea190tatest");
+            const auto shots = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            const auto result = rea190taCheck (log, shots);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "rea190ta=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--yannik190sqtest"))
+        {
+            // LYNX --yannik190sqtest report.txt (round 190sq, yannik's #346 / #251 / #347; also in --selftest): src/Yannik190sqCheck.inc
+            juce::String log;
+            const auto result = yannik190sqCheck (log);
+            juce::File (args[args.indexOf ("--yannik190sqtest") + 1].unquoted()).replaceWithText (log + "yannik190sq=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--drumsynth190sypaint"))
+        {
+            // LYNX --drumsynth190sypaint report.txt <mode> [n] (round 190sy: the drum pages' paint cost; src/DrumSynth190syCheck.inc)
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            const auto i = args.indexOf ("--drumsynth190sypaint");
+            const auto result = drumSynth190syPaint (args[i + 2].unquoted(), args.size() > i + 3 ? args[i + 3].getIntValue() : 50);
+            juce::File (args[i + 1].unquoted()).replaceWithText (result + "\n");
+            setApplicationReturnValue (result.startsWith ("OK") ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--drumsynth190sytest"))
+        {
+            // LYNX --drumsynth190sytest report.txt [shotPrefix] (round 190sy: the drums' editors and docked racks; also in
+            // --selftest): src/DrumSynth190syCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--drumsynth190sytest");
+            const auto result = drumSynth190syCheck (log, args.size() > i + 2 ? args[i + 2].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "drumsynth190sy=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--audioedit190sttest"))
+        {
+            // LYNX --audioedit190sttest report.txt [shotPrefix] (round 190st, issues #339 / #340; also in --selftest): src/AudioEdit190stShot.inc
+            juce::String log;
+            const auto i = args.indexOf ("--audioedit190sttest");
+            const auto result = audioedit190stCheck (log, args.size() > i + 2 ? args[i + 2].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "audioedit190st=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--smallbugs190srtest"))
+        {
+            // LYNX --smallbugs190srtest report.txt (round 190sr: #350, #349, QUEUE 0.1.33 items 42 / 43; also in --selftest):
+            // src/SmallBugs190srCheck.inc
+            juce::String log;
+            const auto result = smallBugs190srCheck (log);
+            juce::File (args[args.indexOf ("--smallbugs190srtest") + 1].unquoted()).replaceWithText (log + "smallbugs190sr=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--quickwins190srtest"))
+        {
+            // LYNX --quickwins190srtest report.txt (round 190sr's quick wins: #318 ...; also in --selftest): src/QuickWins190srCheck.inc
+            juce::String log;
+            const auto result = quickWins190srCheck (log);
+            juce::File (args[args.indexOf ("--quickwins190srtest") + 1].unquoted()).replaceWithText (log + "quickwins190sr=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tstest"))
+        {
+            // LYNX --round190tstest report.txt (round 190ts: sleep while stopped; also in --selftest): src/Round190tsCheck.inc
+            juce::String log;
+            const auto result = round190tsCheck (log);
+            juce::File (args[args.indexOf ("--round190tstest") + 1].unquoted()).replaceWithText (log + "round190ts=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--round190tetest"))
+        {
+            // LYNX --round190tetest report.txt (round 190te: #356 effects told their own audio's position, item 58 XDND drops
+            // finished as accepted, item 82 Time markers › Delete; also in --selftest): src/Round190teCheck.inc
+            juce::String log;
+            const auto result = round190teCheck (log);
+            juce::File (args[args.indexOf ("--round190tetest") + 1].unquoted()).replaceWithText (log + "round190te=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--batch292test190sw"))
+        {
+            // LYNX --batch292test190sw report.txt [picture prefix] (round 190sw: #292 routing cables, #322 macOS's menu bar, #289
+            // the hardware outputs export; also in --selftest): src/Batch292Check190sw.inc
+            const auto at = args.indexOf ("--batch292test190sw");
+            juce::String log;
+            const auto result = batch292Check190sw (log, at + 2 < args.size() && ! args[at + 2].startsWith ("--") ? args[at + 2].unquoted() : juce::String());
+            juce::File (args[at + 1].unquoted()).replaceWithText (log + "batch292_190sw=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--quickwins190srshot"))
+        {
+            setApplicationReturnValue (runQuickWins190srShot (args[args.indexOf ("--quickwins190srshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--smallbugs190srshot"))
+        {
+            setApplicationReturnValue (runSmallBugs190srShot (args[args.indexOf ("--smallbugs190srshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--smallbugs190srflpinfo"))
+        {
+            const auto i = args.indexOf ("--smallbugs190srflpinfo");
+            setApplicationReturnValue (runSmallBugs190srFlpInfo (juce::File (args[i + 1].unquoted()), juce::File (args[i + 2].unquoted())) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--smallbugs190srmake"))
+        {
+            setApplicationReturnValue (runSmallBugs190srMake (juce::File (args[args.indexOf ("--smallbugs190srmake") + 1].unquoted())) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--issues330sktest"))
+        {
+            // LYNX --issues330sktest report.txt (round 190sk, audio2000's Linux issues #330-#342; also in --selftest): src/Issues330skCheck.inc
+            juce::String log;
+            const auto result = issues330skCheck (log);
+            juce::File (args[args.indexOf ("--issues330sktest") + 1].unquoted()).replaceWithText (log + "issues330sk=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--undo190sptest"))
+        {
+            // LYNX --undo190sptest report.txt (round 190sp, the undo history's shared copies; also in --selftest): src/Undo190spCheck.inc
+            juce::String log;
+            const auto result = undo190spCheck (log);
+            juce::File (args[args.indexOf ("--undo190sptest") + 1].unquoted()).replaceWithText (log + "undo190sp=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--undomem190sp"))
+        {
+            // LYNX --undomem190sp project report.txt [--steps N] (round 190sp, QUEUE item 13): the undo history's memory after
+            // N edits of the usual kinds (src/Undo190spCheck.inc)
+            const auto i = args.indexOf ("--undomem190sp");
+            const auto steps = args.contains ("--steps") ? args[args.indexOf ("--steps") + 1].getIntValue() : 100;
+            // round 190sz: --kinds 12 adds the mixer slot, plugin state, slot list and channel name edits (the default 7 =
+            // 190sp's sequence, for its numbers); --trace prints where every shared container was copied (the audit)
+            const auto kinds = args.contains ("--kinds") ? args[args.indexOf ("--kinds") + 1].getIntValue() : 7;
+            runUndoMemory190sp (juce::File (args[i + 1].unquoted()), juce::File (args[i + 2].unquoted()), juce::jlimit (1, 1000, steps),
+                                juce::jlimit (1, undoKinds190sz, kinds), args.contains ("--trace"));
+            return;
+        }
+        if (args.contains ("--cachecheck190tgtest"))
+        {
+            // LYNX --cachecheck190tgtest report.txt (round 190tg, the disk caches' integrity check; also in --selftest):
+            // src/CacheCheck190tgCheck.inc
+            juce::String log;
+            const auto result = cachecheck190tgCheck (log);
+            juce::File (args[args.indexOf ("--cachecheck190tgtest") + 1].unquoted()).replaceWithText (log + "cachecheck190tg=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--perf190sbtest"))
+        {
+            // LYNX --perf190sbtest report.txt (round 190sb, FL's plugin database kept between starts; also in --selftest): src/Perf190sbCheck.inc
+            juce::String log;
+            const auto result = perf190sbCheck (log);
+            juce::File (args[args.indexOf ("--perf190sbtest") + 1].unquoted()).replaceWithText (log + "perf190sb=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--perf190rntest"))
+        {
+            // LYNX --perf190rntest report.txt (round 190rn, the undo history's memory cap; also in --selftest): src/Perf190rnCheck.inc
+            juce::String log;
+            const auto result = perf190rnCheck (log);
+            juce::File (args[args.indexOf ("--perf190rntest") + 1].unquoted()).replaceWithText (log + "perf190rn=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--backlog190rctest"))
+        {
+            // LYNX --backlog190rctest report.txt (round 190rc, the 0.1.32 backlog; also in --selftest): src/Backlog190rcCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto result = backlog190rcCheck (log);
+            juce::File (args[args.indexOf ("--backlog190rctest") + 1].unquoted()).replaceWithText (log + "backlog190rc=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--qa190rfchild"))
+        {
+            // LYNX --qa190rfchild exit|display <folder> (round 190rf; --qa190rbtest starts it): a process with the hang
+            // watch's thread running that ends through exit() ("exit": exit code 3 expected; the static hang watch's
+            // destructor called std::terminate before) or whose display connection breaks ("display", Linux: exit code 1
+            // through crashguard::watchDisplayConnection, its session file names the lost display)
+            const auto i = args.indexOf ("--qa190rfchild");
+            const auto mode = args[i + 1];
+            const juce::File folder (args[i + 2].unquoted());
+            folder.createDirectory();
+            lynx::crashguard::beginSession (folder.getChildFile ("session.txt").getFullPathName().toStdString(), "LYNX session\n");
+            lynx::crashguard::startHangWatch (folder.getFullPathName().toStdString());
+            if (mode == "exit")
+                std::exit (3);
+           #if JUCE_LINUX
+            if (mode == "display")
+                if (auto* xlib = dlopen ("libX11.so.6", RTLD_LAZY | RTLD_LOCAL))
+                {
+                    using OpenDisplay = void* (*) (const char*);
+                    using ConnectionNumber = int (*) (void*);
+                    using Sync = int (*) (void*, int);
+                    const auto open = (OpenDisplay) dlsym (xlib, "XOpenDisplay");
+                    const auto number = (ConnectionNumber) dlsym (xlib, "XConnectionNumber");
+                    const auto sync = (Sync) dlsym (xlib, "XSync");
+                    if (auto* display = open != nullptr && number != nullptr && sync != nullptr ? open (nullptr) : nullptr)
+                    {
+                        lynx::crashguard::watchDisplayConnection (nullptr);
+                        ::shutdown (number (display), SHUT_RDWR); // (the server "went away")
+                        sync (display, 0);
+                    }
+                }
+           #endif
+            std::_Exit (2); // (not reached when the display part ran)
+        }
+        if (args.contains ("--uhe190sjtest"))
+        {
+            // LYNX --uhe190sjtest report.txt plugin [plugin ...] (round 190sj, issues #329 / #255): src/KeySheetCheck190sj.inc
+            const auto i = args.indexOf ("--uhe190sjtest");
+            juce::StringArray plugins;
+            for (int k = i + 2; k < args.size() && ! args[k].startsWith ("--"); ++k)
+                plugins.add (args[k].unquoted());
+            runUhe190sjTest (args[i + 1].unquoted(), plugins);
+            return;
+        }
+        if (args.contains ("--keyroute190sjtest"))
+        {
+            // LYNX --keyroute190sjtest report.txt (round 190sj, issue #327): src/KeySheetCheck190sj.inc (a window; Windows: GUI lock)
+            runKeyRoute190sj (args[args.indexOf ("--keyroute190sjtest") + 1].unquoted());
+            return;
+        }
+        if (args.contains ("--children190thtest"))
+        {
+            // LYNX --children190thtest report.txt (round 190th, issue #359; also in --selftest): src/Children190thCheck.inc
+            juce::String log;
+            const auto i = args.indexOf ("--children190thtest");
+            const auto result = children190thCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "children190th=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--notes190tjtest"))
+        {
+            // LYNX --notes190tjtest report.txt (round 190tj, issue #358, the Notes window; also in --selftest): src/Notes190tjCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--notes190tjtest");
+            const auto result = notes190tjCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "notes190tj=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--details190tbtest"))
+        {
+            // LYNX --details190tbtest report.txt (round 190tb, 0.1.33 details pass; also in --selftest): src/Details190tbCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--details190tbtest");
+            const auto result = details190tbCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "details190tb=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--keysheet190sjtest"))
+        {
+            // LYNX --keysheet190sjtest report.txt (round 190sj, issue #327; also in --selftest): src/KeySheetCheck190sj.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--keysheet190sjtest");
+            const auto result = keySheet190sjCheck (log);
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "keysheet190sj=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--issue325test"))
+        {
+            // LYNX --issue325test report.txt [shot prefix] (round 190sg, issue #325; also in --selftest): src/Issue325Check190sg.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--issue325test");
+            const auto result = issue325Check (log, i + 2 < args.size() ? args[i + 2].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "issue325=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--q6190satest"))
+        {
+            // LYNX --q6190satest report.txt [shot prefix] (round 190sa, 0.1.32 Q6 + the Simple layout's sound drop; also in
+            // --selftest): src/Q6Check190sa.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--q6190satest");
+            const auto result = q6190saCheck (log, i + 2 < args.size() ? args[i + 2].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "q6190sa=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--bugs190rvtest"))
+        {
+            // LYNX --bugs190rvtest report.txt [shot prefix] (round 190rv, the 0.1.32 open bug issues; also in --selftest): src/Bugs190rvCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--bugs190rvtest");
+            const auto result = bugs190rvCheck (log, i + 2 < args.size() ? args[i + 2].unquoted() : juce::String());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "bugs190rv=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--flparity190tctest"))
+        {
+            // LYNX --flparity190tctest report.txt [shot prefix] (round 190tc, FL parity block D part 1; also in --selftest):
+            // src/FlParity190tcCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--flparity190tctest");
+            const auto result = flParity190tcCheck (log, args[i + 2].unquoted());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "flparity190tc=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--community190ritest"))
+        {
+            // LYNX --community190ritest report.txt [shot prefix] (round 190ri, the community batch of 0.1.32; also in --selftest):
+            // src/Community190riCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto i = args.indexOf ("--community190ritest");
+            const auto result = community190riCheck (log, args[i + 2].unquoted());
+            juce::File (args[i + 1].unquoted()).replaceWithText (log + "community190ri=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--recoverytest"))
+        {
+            // LYNX --recoverytest report.txt (round 190rp, 0.1.32 Q4 stability; also in --selftest): src/Stab190rpCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto result = stab190rpCheck (log);
+            juce::File (args[args.indexOf ("--recoverytest") + 1].unquoted()).replaceWithText (log + "stab190rp=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--qa190rbtest"))
+        {
+            // LYNX --qa190rbtest report.txt (round 190rb, the 0.1.32 quality round's crash / memory fixes; also in
+            // --selftest): src/Qa190rbCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto result = qa190rbCheck (log);
+            juce::File (args[args.indexOf ("--qa190rbtest") + 1].unquoted()).replaceWithText (log + "qa190rb=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--issues190qrtest"))
+        {
+            // LYNX --issues190qrtest report.txt (round 190qr, issues #274-#281; also in --selftest): src/Issues190qrCheck.inc
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            juce::String log;
+            const auto result = issues190qrCheck (log);
+            juce::File (args[args.indexOf ("--issues190qrtest") + 1].unquoted()).replaceWithText (log + "issues190qr=" + result + "\n");
+            setApplicationReturnValue (result == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--hwheel254test"))
+        {
+            // LYNX --hwheel254test report.txt (round 190ou, issue #254): the horizontal wheel in the Playlist (three layouts),
+            // Piano roll, Mixer and Browser, off screen (src/HWheel254Test.inc)
+            const auto i = args.indexOf ("--hwheel254test");
+            setApplicationReturnValue (runHWheel254Test (args[i + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--determinismtest190po"))
+        {
+            // LYNX --determinismtest190po report.txt (round 190po, engine/Determinism190poTest.cpp): a render is the same
+            // bit for bit on one thread and on several, and two exports have one hash (Windows: the x87 precision)
+            const auto i = args.indexOf ("--determinismtest190po");
+            juce::String lines;
+            const auto result = lynx::determinism190po::check ([&lines] (const juce::String& line) { lines << line << "\n"; });
+            juce::File (args[i + 1].unquoted()).replaceWithText (lines + "determinism190po=" + result + "\n");
+            setApplicationReturnValue (result.startsWith ("OK") ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--renderagaintest"))
+        {
+            // LYNX --renderagaintest report.txt (round 190ou, engine/RenderAgainTest.cpp): offline renders made again
+            const auto i = args.indexOf ("--renderagaintest");
+            juce::String lines;
+            const auto result = lynx::renderagain::check ([&lines] (const juce::String& line) { lines << line << "\n"; });
+            juce::File (args[i + 1].unquoted()).replaceWithText (lines + "renderagain190ou=" + result + "\n");
+            setApplicationReturnValue (result.startsWith ("OK") ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--jsfxtest") || args.contains ("--jsfxbench"))
+        {
+            // LYNX --jsfxtest <folder>: the JSFX format end to end (round 190pj, issue #241; also in --selftest), report in
+            // <folder>/jsfx-selftest.txt. LYNX --jsfxbench <out.txt>: CPU per instance of every bundled script.
+            const auto test = args.contains ("--jsfxtest");
+            const auto i = args.indexOf (test ? "--jsfxtest" : "--jsfxbench");
+            const juce::File out (args[i + 1].unquoted());
+            juce::String result;
+            if (test)
+            {
+                out.createDirectory();
+                result = lynx::jsfx::selfTest (out);
+                out.getChildFile ("report.txt").replaceWithText ("jsfx190pj=" + result + "\n");
+            }
+            else
+                result = lynx::jsfx::bench (out);
+            std::cout << result << std::endl;
+            setApplicationReturnValue (result.startsWith ("OK") ? 0 : 1);
+            quit();
             return;
         }
 
@@ -2280,6 +4085,13 @@ public:
             quit();
             return;
         }
+        // --keys190nu <folder> (round chord2_190nu: key regions, the Scale degree chord, pinned Chord helper relationships)
+        if (args.contains ("--keys190nu"))
+        {
+            setApplicationReturnValue (runKeysShot190nu (juce::File (args[args.indexOf ("--keys190nu") + 1].unquoted())) ? 0 : 1);
+            quit();
+            return;
+        }
         // --modal190mc <folder> (round 190mc: the Chord helper, Transistor Bass's program row): src/ModalShot190mc.inc
         if (args.contains ("--modal190mc"))
         {
@@ -2291,6 +4103,14 @@ public:
         if (args.contains ("--trimshot190jv"))
         {
             setApplicationReturnValue (runTrimShot190jv (juce::File (args[args.indexOf ("--trimshot190jv") + 1].unquoted())) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --q1a190rwtest <report.txt> (round 190rw: the song replaced under a held drag; also in --selftest): src/Q1a190rwCheck.inc
+        if (args.contains ("--q1a190rwtest"))
+        {
+            setApplicationReturnValue (runQ1a190rwTest (juce::File (args[args.indexOf ("--q1a190rwtest") + 1].unquoted())) ? 0 : 1);
             quit();
             return;
         }
@@ -2335,6 +4155,14 @@ public:
         if (args.contains ("--loopshot190kf"))
         {
             setApplicationReturnValue (runLoopShot190kf (juce::File (args[args.indexOf ("--loopshot190kf") + 1].unquoted())) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--lynxmodelshot190ni"))
+        {
+            // LYNX --lynxmodelshot190ni prefix: round 190ni, LYNX Model's window per preset, its Browser entry, checks
+            setApplicationReturnValue (runLynxModelShot190ni (args[args.indexOf ("--lynxmodelshot190ni") + 1].unquoted()) ? 0 : 1);
             quit();
             return;
         }
@@ -2443,6 +4271,42 @@ public:
             return;
         }
 
+        if (args.contains ("--leftovers190nrtest"))
+        {
+            // round 190nr: going back to an older version removes what newer versions added to the install folder
+            // (the --apply-update helper's step after the installer). Prints "result=OK" or the failing check.
+            const auto root = juce::File::createTempFile ("lynx-leftovers190nr");
+            juce::StringArray fails;
+            auto run = [&] (const juce::String& version, bool licensesGone, bool listGone) {
+                root.deleteRecursively();
+                root.getChildFile ("install/licenses").createDirectory();
+                root.getChildFile ("install/licenses/onnxruntime-LICENSE.txt").replaceWithText ("x");
+                root.getChildFile ("install/LYNX.exe").replaceWithText ("x");
+                root.getChildFile ("install/installed-files.txt").replaceWithText ("LYNX.exe\r\nlicenses\r\n");
+                root.getChildFile ("install/My notes.txt").replaceWithText ("x");
+                root.getChildFile ("update/installing.txt").create();
+                if (version.isNotEmpty())
+                    root.getChildFile ("update/installing.txt").replaceWithText ("from=0.1.31\nrollback=1\nversion=" + version + "\n");
+                const auto removed = lynx::updater::removeNewerLeftovers (root.getChildFile ("install"), root.getChildFile ("update/installing.txt"));
+                const auto in = root.getChildFile ("install");
+                if (in.getChildFile ("licenses").exists() == licensesGone) fails.add (version + ": licenses");
+                if (in.getChildFile ("installed-files.txt").exists() == listGone) fails.add (version + ": installed-files.txt");
+                if (! in.getChildFile ("LYNX.exe").existsAsFile() || ! in.getChildFile ("My notes.txt").existsAsFile()) fails.add (version + ": removed too much");
+                std::printf ("%s -> removed [%s]\n", version.toRawUTF8(), removed.joinIntoString (", ").toRawUTF8());
+            };
+            run ("0.1.29-alpha", true, true);   // going back to 0.1.29: both newer entries go
+            run ("0.1.28.1-alpha", true, true);
+            run ("0.1.30-alpha", false, true);  // 0.1.30 installs licenses itself
+            run ("0.1.31-alpha", false, false); // same or newer: nothing goes
+            run ("0.1.32", false, false);
+            run ("", false, false);             // unreadable note: nothing goes
+            root.deleteRecursively();
+            std::printf ("result=%s%s\n", fails.isEmpty() ? "OK" : "FAILED ", fails.joinIntoString ("; ").toRawUTF8());
+            setApplicationReturnValue (fails.isEmpty() ? 0 : 1);
+            quit();
+            return;
+        }
+
         if (args.contains ("--send-test-report"))
         {
             // LYNX.exe --send-test-report out.txt [--dry]: builds a crash report marked "test" from the newest crash /
@@ -2479,6 +4343,22 @@ public:
             const auto i = args.indexOf ("--symbolize");
             const auto text = juce::File (args[i + 1].unquoted()).loadFileAsString();
             juce::File (args[i + 2].unquoted()).replaceWithText (juce::String::fromUTF8 (lynx::crashguard::symbolizeOwnFrames (text.toStdString()).c_str()));
+            quit();
+            return;
+        }
+
+        if (args.contains ("--windowopentime"))
+        {
+            // LYNX --windowopentime report.txt [plugin file ...] (round 190rd, perf 9): every built-in effect and instrument
+            // window opened as the Mixer / Channel rack open them, and each plugin file's editor in LYNX's plugin window,
+            // each twice (the first and the second open), timed from the call to its first frame painted (wall ms,
+            // message thread CPU ms, instructions on Linux)
+            const auto i = args.indexOf ("--windowopentime");
+            juce::StringArray plugins;
+            for (int k = i + 2; k < args.size() && ! args[k].startsWith ("--"); ++k)
+                plugins.add (args[k].unquoted());
+            runWindowOpenTime (args[i + 1].unquoted(), plugins);
+            setApplicationReturnValue (0);
             quit();
             return;
         }
@@ -2785,7 +4665,10 @@ public:
         {
             // LYNX.exe --freezetest prefix [project]: round 190ay's Freeze end to end, off-screen (see runFreezeTest)
             const auto i = args.indexOf ("--freezetest");
-            const auto project = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
             // a word after the project: "keep" = freeze, save prefix-frozen.lynx and stop (the audio stays);
             // "measure" = only load and render the project, for the memory and time of a process of its own
             const auto mode = i + 3 < args.size() && ! args[i + 3].startsWith ("--") ? args[i + 3].unquoted() : juce::String();
@@ -2882,6 +4765,63 @@ public:
             return;
         }
 
+        if (args.contains ("--demo190qxcheck"))
+        {
+            // LYNX --demo190qxcheck prefix: round 190qx, the --demo targets of tutorial batch 3 (src/Demo190qxCheck.inc)
+            const auto i = args.indexOf ("--demo190qxcheck");
+            setApplicationReturnValue (runDemoCheck190qx (args[i + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--demo190plcheck"))
+        {
+            // LYNX --demo190plcheck prefix: round 190pl, the --demo operations of tutorial batch 2 (src/Demo190plCheck.inc)
+            const auto i = args.indexOf ("--demo190plcheck");
+            setApplicationReturnValue (runDemoCheck190pl (args[i + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--demo190pgcheck"))
+        {
+            // LYNX --demo190pgcheck prefix project.lynx: round 190pg, the --demo operations of the tutorial videos (src/Demo190pgCheck.inc)
+            const auto i = args.indexOf ("--demo190pgcheck");
+            setApplicationReturnValue (runDemoCheck190pg (args[i + 1].unquoted(), juce::File (i + 2 < args.size() ? args[i + 2].unquoted() : juce::String())) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--onboard190npshot"))
+        {
+            // LYNX --onboard190npshot prefix: round 190np off screen (src/OnboardShot190np.inc): the welcome card, the choices,
+            // the Next-3 card, the empty-state hints, the tips and the Help menu, 100 % and @150, with <prefix>-checks.txt
+            const auto i = args.indexOf ("--onboard190npshot");
+            setApplicationReturnValue (runOnboardShot190np (args[i + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--details190tbshot"))
+        {
+            // LYNX --details190tbshot prefix project.flp: round 190tb's hint-bar pictures (src/DetailsSweep190tb.inc)
+            const auto i = args.indexOf ("--details190tbshot");
+            setApplicationReturnValue (runDetailsShot190tb (args[i + 1].unquoted(), i + 2 < args.size() ? args[i + 2].unquoted() : juce::String()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--details190tbsweep"))
+        {
+            // LYNX --details190tbsweep prefix project.flp: round 190tb's hover sweep (src/DetailsSweep190tb.inc)
+            const auto i = args.indexOf ("--details190tbsweep");
+            setApplicationReturnValue (runDetailsSweep190tb (args[i + 1].unquoted(), i + 2 < args.size() ? args[i + 2].unquoted() : juce::String()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--details190oashot"))
+        {
+            // LYNX --details190oashot prefix project.flp: round 190oa off screen (src/DetailsShot190oa.inc)
+            const auto i = args.indexOf ("--details190oashot");
+            setApplicationReturnValue (runDetailsShot190oa (args[i + 1].unquoted(), i + 2 < args.size() ? args[i + 2].unquoted() : juce::String()) ? 0 : 1);
+            quit();
+            return;
+        }
         if (args.contains ("--details190myshot"))
         {
             // LYNX --details190myshot prefix project.flp: round 190my off screen (src/DetailsShot190my.inc)
@@ -2908,6 +4848,14 @@ public:
             return;
         }
 
+        if (args.contains ("--rack190ncshot") && args.indexOf ("--rack190ncshot") + 1 < args.size())
+        {
+            // LYNX --rack190ncshot prefix: round 190nc off screen (src/RackShot190nc.inc): Live's rack with its devices
+            // inline and the Macro Map overlay (DL-95), the Session mixer's Solo / Cue (DL-110)
+            setApplicationReturnValue (runRackShot190nc (args[args.indexOf ("--rack190ncshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
         if (args.contains ("--details190mpshot"))
         {
             // LYNX --details190mpshot prefix project.flp: round 190mp off screen (src/DetailsShot190mp.inc)
@@ -2988,6 +4936,21 @@ public:
             return;
         }
 
+        if (args.contains ("--toolbarshot190qg"))
+        {
+            // LYNX --toolbarshot190qg prefix [project]: round 190qg off screen — the toolbar walk (every preset, icon size,
+            // Interface size and window width: each item on the toolbar or in its overflow), every preset's toolbar at
+            // 80-175 % on 1280 / 1920 px screens, the overflow menus; exit 0 = the walk passed (src/ToolbarShot190qg.inc)
+            const auto i = args.indexOf ("--toolbarshot190qg");
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
+            setApplicationReturnValue (runToolbarShot190qg (args[i + 1].unquoted(), project) ? 0 : 1);
+            quit();
+            return;
+        }
+
         if (args.contains ("--toolbarshot190iv"))
         {
             // LYNX --toolbarshot190iv prefix [project.als]: round 190iv off screen — the toolbar of each layout style (Pattern,
@@ -2995,7 +4958,10 @@ public:
             // recording, the "Last saved" status in its four states, Live's control bar with every button idle / hover /
             // pressed / lit, the "⋯" menus, and a report of the parts' bounds
             const auto i = args.indexOf ("--toolbarshot190iv");
-            const auto project = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
             runToolbarShot190iv (args[i + 1].unquoted(), project);
             quit();
             return;
@@ -3007,7 +4973,10 @@ public:
             // clips, some playing and waiting, at the size of LYNX_SNAPSHOT_SIZE (round 181a); with a project (.lynx,
             // .flp, .als), that project's grid instead (round 181c: a Live set's Session view as LYNX imports it)
             const auto i = args.indexOf ("--gridshot");
-            const auto project = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
             runGridShot (args[i + 1].unquoted(), project);
             quit();
             return;
@@ -3212,6 +5181,22 @@ public:
             return;
         }
 
+        // --chordlane190pfshot <prefix> (round 190pf, research190oe P13 / P12): src/ChordLaneShot190pf.inc
+        if (args.contains ("--chordlane190pfshot"))
+        {
+            setApplicationReturnValue (runChordLaneShot190pf (args[args.indexOf ("--chordlane190pfshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --sections190olshot <prefix> (round 190ol, research190oe P1 / P6): src/SectionsShot190ol.inc
+        if (args.contains ("--sections190olshot"))
+        {
+            setApplicationReturnValue (runSectionsShot190ol (args[args.indexOf ("--sections190olshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
         // --playlistshot190jq <prefix> (round 190jq, issues #164 and #191): src/PlaylistShot190jq.inc
         if (args.contains ("--playlistshot190jq"))
         {
@@ -3227,10 +5212,260 @@ public:
             quit();
             return;
         }
+        // --mixerqolshot190qh <prefix> [project.flp] (round 190qh, research190qa R5 Mixer QoL): src/MixerQolShot190qh.inc
+        if (args.contains ("--mixerqolshot190qh"))
+        {
+            const auto i = args.indexOf ("--mixerqolshot190qh");
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
+            setApplicationReturnValue (runMixerQolShot190qh (args[i + 1].unquoted(), project) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --slots260shot <prefix> (round 190qf, PR #260: FL 2026.2's mixer slots): src/Slots260Shot190qf.inc
+        if (args.contains ("--slots260shot"))
+        {
+            setApplicationReturnValue (runSlots260Shot (args[args.indexOf ("--slots260shot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
         // --mixer221shot190ng <prefix> (round 190ng, issue #221): src/Mixer221Shot190ng.inc
         if (args.contains ("--mixer221shot190ng"))
         {
             setApplicationReturnValue (runMixer221Shot190ng (args[args.indexOf ("--mixer221shot190ng") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --research190onshot <prefix> (round 190on: research190oe P2, P8, P10): src/Research190onShot.inc
+        if (args.contains ("--research190onshot"))
+        {
+            setApplicationReturnValue (runResearchShot190on (args[args.indexOf ("--research190onshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --issuesshot190nq <prefix> (round 190nq, issues #193, #225-#230): src/IssuesShot190nq.inc
+        if (args.contains ("--issuesshot190nq"))
+        {
+            setApplicationReturnValue (runIssuesShot190nq (args[args.indexOf ("--issuesshot190nq") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --design190ojshot <prefix> [project] (round 190oj, design review): src/Design190ojShot.inc
+        if (args.contains ("--design190ojshot"))
+        {
+            const auto i = args.indexOf ("--design190ojshot");
+            setApplicationReturnValue (runDesign190ojShot (args[i + 1].unquoted(), i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --rackauto190owshot <prefix> [project.flp] [probe.flp] (round 190ow, PAT-7 rest / DE-123): src/RackAuto190owShot.inc
+        if (args.contains ("--rackauto190owshot"))
+        {
+            const auto i = args.indexOf ("--rackauto190owshot");
+            const auto arg = [&args] (int k) { return k < args.size() && ! args[k].startsWith ("--") ? args[k].unquoted() : juce::String(); };
+            setApplicationReturnValue (runRackAuto190owShot (args[i + 1].unquoted(), arg (i + 2), arg (i + 3)) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --settingsshots190qx <prefix> (round 190qx): the Settings pages at 100 % and @150 (src/SettingsShots190qx.inc)
+        if (args.contains ("--settingsshots190qx"))
+        {
+            runSettingsShots190qx (args[args.indexOf ("--settingsshots190qx") + 1].unquoted());
+            quit();
+            return;
+        }
+
+        // --copy0132test190tf <folder> (round 190tf): the Save-a-copy-for-0.1.32 check, leaving the round trip's files
+        // (original / copy / expected .lynx) in <folder>: src/Downgrade0132_190tfCheck.inc
+        if (args.contains ("--copy0132test190tf"))
+        {
+            setApplicationReturnValue (runCopy0132Test190tf (args[args.indexOf ("--copy0132test190tf") + 1].unquoted()));
+            quit();
+            return;
+        }
+
+        if (args.contains ("--nofl190rhlynx"))
+        {
+            const auto i = args.indexOf ("--nofl190rhlynx");
+            setApplicationReturnValue (runNoFl190rhLynx (args[i + 1].unquoted(), args[i + 2].unquoted(), args[i + 3].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --nofl190rhshot <prefix> (round 190rh: Settings > Files > FL Studio folder): src/NoFl190rhCheck.inc
+        if (args.contains ("--nofl190rhshot"))
+        {
+            runNoFl190rhShot (args[args.indexOf ("--nofl190rhshot") + 1].unquoted());
+            return;
+        }
+
+        // --optionsux190qxshot <prefix> (round 190qx: Settings reset / grouping / palette index, How-to guides, tips, notices)
+        if (args.contains ("--optionsux190qxshot"))
+        {
+            setApplicationReturnValue (runOptionsux190qxShot (args[args.indexOf ("--optionsux190qxshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --emptyhint313shot <prefix> (issue #313, round 190rs): the empty-state card while the view zooms: src/Q5fix190rsShot.inc
+        if (args.contains ("--emptyhint313shot"))
+        {
+            setApplicationReturnValue (runEmptyHint313Shot (args[args.indexOf ("--emptyhint313shot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --q5fix190rsshot <prefix> <project.flp> (round 190rs, 0.1.32 stage Q5 fixes): src/Q5fix190rsShot.inc
+        if (args.contains ("--q5fix190rsshot"))
+        {
+            const auto at = args.indexOf ("--q5fix190rsshot");
+            setApplicationReturnValue (runQ5fix190rsShot (args[at + 1].unquoted(), args[at + 2].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --playlistview190soshot <prefix> [project] (round 190so, 0.1.33 block A3: the Playlist view group): src/PlaylistView190soShot.inc
+        // --custom190ssshot <prefix> (round 190ss, 0.1.33 block C: toolbar presets, pinned actions, track header elements):
+        // src/Custom190ssShot.inc
+        if (args.contains ("--custom190ssshot"))
+        {
+            setApplicationReturnValue (runCustom190ssShot (args[args.indexOf ("--custom190ssshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--playlistview190soshot"))
+        {
+            const auto i = args.indexOf ("--playlistview190soshot");
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
+            setApplicationReturnValue (runPlaylistView190soShot (args[i + 1].unquoted(), project) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --extras190roshot <prefix> (round 190ro: LYNX extras review 2, the gain handle in view, the Mixer at FL's height, the
+        // Clip-launch strips of new projects): src/Extras190roShot.inc
+        if (args.contains ("--extras190roshot"))
+        {
+            setApplicationReturnValue (runExtras190roShot (args[args.indexOf ("--extras190roshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --extras190qkshot <prefix> (round 190qk: the LYNX extras on by default, FL-exact / Recommended): src/Extras190qkShot.inc
+        if (args.contains ("--extras190qkshot"))
+        {
+            setApplicationReturnValue (runExtras190qkShot (args[args.indexOf ("--extras190qkshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --polish190qwshot <prefix> [project] (round 190qw, design polish + the Soft look): src/Polish190qwShot.inc
+        if (args.contains ("--polish190qwshot"))
+        {
+            const auto i = args.indexOf ("--polish190qwshot");
+            setApplicationReturnValue (runPolish190qwShot (args[i + 1].unquoted(), i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --design190ooshot <prefix> [project] (round 190oo, design review 2): src/Design190ooShot.inc
+        if (args.contains ("--design190ooshot"))
+        {
+            const auto i = args.indexOf ("--design190ooshot");
+            setApplicationReturnValue (runDesign190ooShot (args[i + 1].unquoted(), i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --rollup031s3shot <prefix> (rollup 0.1.31 step 3, round 190ny): src/Rollup031S3Shot.inc
+        if (args.contains ("--rollup031s3shot"))
+        {
+            setApplicationReturnValue (runRollup031S3Shot (args[args.indexOf ("--rollup031s3shot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --tabs2test190nz <a|b> <folder> (round 190nz, issue #232 stage 2: copy and paste between two LYNX windows):
+        // src/Tabs2Test190nz.inc
+        if (args.contains ("--tabs2test190nz"))
+        {
+            const auto i = args.indexOf ("--tabs2test190nz");
+            setApplicationReturnValue (runTabs2Test190nz (args[i + 1].unquoted(), juce::File (args[i + 2].unquoted())) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --headergearshot248 <prefix> (rollup 0.1.31 step 7, PRs #248 / #256): src/HeaderGearShot248.inc
+        if (args.contains ("--headergearshot248"))
+        {
+            setApplicationReturnValue (runHeaderGearShot (args[args.indexOf ("--headergearshot248") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --hotfix190qpwfshot <prefix> (round 190qp, 0.1.31.1 hotfix): src/Hotfix190qpWf.inc, its checks and pictures
+        if (args.contains ("--hotfix190qpwfshot"))
+        {
+            const auto prefix = args[args.indexOf ("--hotfix190qpwfshot") + 1].unquoted();
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            const auto r = hotfix190qpWfCheck (prefix);
+            juce::File (prefix + "-checks.txt").replaceWithText ("hotfix190qp_wf=" + r + "\n");
+            setApplicationReturnValue (r == "OK" ? 0 : 1);
+            quit();
+            return;
+        }
+        // --pickerpaint190qi <report> (round 190qi): the plugin lists' and the Browser's paint cost, src/PickerPaintBench190qi.inc
+        if (args.contains ("--pickerpaint190qi"))
+        {
+            runPickerPaint190qi (juce::File (args[args.indexOf ("--pickerpaint190qi") + 1].unquoted()));
+            setApplicationReturnValue (0);
+            quit();
+            return;
+        }
+        // --picker190qishot <folder> (round 190qi, picker and Browser quality of life): src/Picker190qiShot.inc
+        if (args.contains ("--picker190qishot"))
+        {
+            setApplicationReturnValue (runPicker190qiShot (juce::File (args[args.indexOf ("--picker190qishot") + 1].unquoted())) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --issuesshot190qo <prefix> (round 190qo, issues #239, #215, #251, #270): src/IssuesShot190qo.inc
+        if (args.contains ("--issuesshot190qo"))
+        {
+            setApplicationReturnValue (runIssuesShot190qo (args[args.indexOf ("--issuesshot190qo") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --issuesshot190qb <prefix> (round 190qb, follow-ups of issues #206 and #215): src/IssuesShot190qb.inc
+        if (args.contains ("--issuesshot190qb"))
+        {
+            setApplicationReturnValue (runIssuesShot190qb (args[args.indexOf ("--issuesshot190qb") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --issuesshot190oq <prefix> (round 190oq, issues #243-#252): src/IssuesShot190oq.inc
+        if (args.contains ("--issuesshot190oq"))
+        {
+            setApplicationReturnValue (runIssuesShot190oq (args[args.indexOf ("--issuesshot190oq") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --issuesshot190od <prefix> (round 190od, issues #236-#242): src/IssuesShot190od.inc
+        if (args.contains ("--issuesshot190od"))
+        {
+            setApplicationReturnValue (runIssuesShot190od (args[args.indexOf ("--issuesshot190od") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --issuesshot190ns <prefix> (round 190ns, issues #231-#235): src/IssuesShot190ns.inc
+        if (args.contains ("--issuesshot190ns"))
+        {
+            setApplicationReturnValue (runIssuesShot190ns (args[args.indexOf ("--issuesshot190ns") + 1].unquoted()) ? 0 : 1);
             quit();
             return;
         }
@@ -3241,6 +5476,43 @@ public:
             quit();
             return;
         }
+        // --tracker190nwshot <prefix> [module] (round 190nw, 0.1.31: the built-in tracker): src/TrackerShot190nw.inc
+        if (args.contains ("--tracker190nwshot"))
+        {
+            const auto i = args.indexOf ("--tracker190nwshot");
+            setApplicationReturnValue (runTrackerShot190nw (args[i + 1].unquoted(), i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --automodes190pashot <prefix> (round 190pa, 0.1.32: automation write modes, range edits on chosen tracks): src/AutoModesShot190pa.inc
+        if (args.contains ("--automodes190pashot"))
+        {
+            setApplicationReturnValue (runAutoModesShot190pa (args[args.indexOf ("--automodes190pashot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --trackstates190opshot <prefix> (round 190op, 0.1.31: Hide / Deactivate tracks, Capture automation): src/TrackStatesShot190op.inc
+        // --tracks190peshot <prefix> (round 190pe, 0.1.32: Track versions, Import tracks from another project): src/Tracks190peShot.inc
+        if (args.contains ("--tracks190peshot"))
+        {
+            setApplicationReturnValue (runTracks190peShot (args[args.indexOf ("--tracks190peshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        if (args.contains ("--trackstates190opshot"))
+        {
+            setApplicationReturnValue (runTrackStatesShot190op (args[args.indexOf ("--trackstates190opshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --trackclips190neshot <prefix> (round 190ne, 0.1.31: track clips): src/TrackClipsShot190ne.inc
+        if (args.contains ("--trackclips190neshot"))
+        {
+            setApplicationReturnValue (runTrackClipsShot190ne (args[args.indexOf ("--trackclips190neshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
         // --issueshot190mq <prefix> (round 190mq, issues #211, #212, #213): src/IssuesShot190mq.inc
         if (args.contains ("--issueshot190mq"))
         {
@@ -3252,6 +5524,17 @@ public:
         if (args.contains ("--issueshot190lw"))
         {
             setApplicationReturnValue (runIssuesShot190lw (args[args.indexOf ("--issueshot190lw") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+        // --audioedit190stshot <prefix> <project.lynx> [pixelsPerBar] [trackHeight] (round 190st): src/AudioEdit190stShot.inc
+        if (args.contains ("--audioedit190stshot"))
+        {
+            const auto i = args.indexOf ("--audioedit190stshot");
+            const auto bar = args.size() > i + 3 ? args[i + 3].getDoubleValue() : 0.0;
+            const auto height = args.size() > i + 4 ? args[i + 4].getIntValue() : 0;
+            setApplicationReturnValue (runAudioEdit190stShot (args[i + 1].unquoted(), juce::File (args[i + 2].unquoted()), bar > 0.0 ? bar : 280.0,
+                                                              height > 0 ? height : 90) ? 0 : 1);
             quit();
             return;
         }
@@ -3335,6 +5618,13 @@ public:
         }
 
         // --bandlabshot <prefix> (round 190ch): Lyrics / Notes, Reference match, Start from and Clean voice, offscreen
+        if (args.contains ("--notes190tjshot"))
+        {
+            // LYNX --notes190tjshot <prefix> (round 190tj, issue #358): the Notes window's pictures (src/Notes190tjCheck.inc)
+            runNotes190tjShot (args[args.indexOf ("--notes190tjshot") + 1].unquoted());
+            quit();
+            return;
+        }
         if (args.contains ("--bandlabshot"))
         {
             runBandlabShot (args[args.indexOf ("--bandlabshot") + 1].unquoted());
@@ -3401,6 +5691,15 @@ public:
             // the Matrix page (macros, Helix+'s rows); --shot-scale 1.5 --shot-suffix @150 for the 150 % pictures.
             const auto i = args.indexOf ("--helixshot190mi");
             runHelixShot190mi (args[i + 1].unquoted(), i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String ("Growl FM"));
+            quit();
+            return;
+        }
+        if (args.contains ("--helixshot190oc"))
+        {
+            // LYNX --helixshot190oc prefix: round 190oc off-screen: the Pattern layout's Helix channel window with round 4's
+            // row (Grain Swarm, Spectral Ensemble; Frozen Choir and Triple Stack for the side by side with 190mt), the strip's
+            // row alone; paint costs in prefix-checks.txt
+            runHelixShot190oc (args[args.indexOf ("--helixshot190oc") + 1].unquoted());
             quit();
             return;
         }
@@ -3629,6 +5928,27 @@ public:
             return;
         }
 
+        if (args.contains ("--modshot190ox"))
+        {
+            // LYNX.exe --modshot190ox prefix [--shot-scale 1.5 --shot-suffix @150] (round 190ox, modulators stage 2): the
+            // Modulators window, rings on knobs, the Modulate with menu; checks in prefix-checks.txt
+            runModShot190ox (args[args.indexOf ("--modshot190ox") + 1].unquoted());
+            quit();
+            return;
+        }
+
+        if (args.contains ("--gapshot190og"))
+        {
+            // LYNX.exe --gapshot190og prefix [--shot-scale 1.5 --shot-suffix @150] (round gap190og, coverage rows still open on
+            // 0.1.31): in the Clip-launch layout, the Edit menu's Live block on the Device View (deviceview-0012), the Clip
+            // panel's Duplicate (Loop) button (detail-019), the clip menu's Crop Clip and Ctrl+Shift+J (detail-020), the
+            // Velocity lane's Randomize footer (detail-047), Key Map Mode on the transport switches (mapping-0028);
+            // checks in prefix-checks.txt
+            runGapShot190og (args[args.indexOf ("--gapshot190og") + 1].unquoted());
+            quit();
+            return;
+        }
+
         if (args.contains ("--undoshot190mz"))
         {
             // LYNX.exe --undoshot190mz prefix [--shot-scale 1.5 --shot-suffix @150] (round 190mz, issue #214): the main
@@ -3646,7 +5966,10 @@ public:
             // playing, a launch waiting (both blink phases), a stop waiting, recording, the status pie at 25 / 50 / 75 % —
             // and the same with Animations off, then round 181a's look (the option); prefix-checks.txt
             const auto i = args.indexOf ("--design190igs4shot");
-            const auto project = i + 2 < args.size() && ! args[i + 2].startsWith ("--") ? args[i + 2].unquoted() : juce::String();
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
             runDesign190igS4Shot (args[i + 1].unquoted(), project);
             quit();
             return;
@@ -3680,6 +6003,84 @@ public:
             return;
         }
 
+        if (args.contains ("--repeats190pmshot"))
+        {
+            // LYNX --repeats190pmshot <folder> (round 190pm, research190oe P19 / P23): Note Repeats and Conditions, Touch mode
+            setApplicationReturnValue (runRepeatsShot190pm (args[args.indexOf ("--repeats190pmshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--discord190qushot"))
+        {
+            // LYNX --discord190qushot <folder> [lanes.flp] (round 190qu, Discord 11-24): keys, Clip View, lanes, Simple, Track-only
+            const auto i = args.indexOf ("--discord190qushot");
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
+            setApplicationReturnValue (runDiscordShot190qu (args[i + 1].unquoted(), project) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--simpleduck190otshot"))
+        {
+            // LYNX --simpleduck190otshot <folder> (round 190ot, research190oe P5): "Duck under..." and the Echo send at 100 / 150 %
+            setApplicationReturnValue (runSimpleDuckShot190ot (args[args.indexOf ("--simpleduck190otshot") + 1].unquoted()) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--smarttipshot190ok"))
+        {
+            // LYNX --smarttipshot190ok <folder> [project.flp] (round 190ok, D1): the smart-disable tip at 100 / 150 %
+            const auto i = args.indexOf ("--smarttipshot190ok");
+            // (only an .flp / .lynx counts: Windows' command line can carry other words after the report)
+            const auto project = i + 2 < args.size() && (args[i + 2].unquoted().endsWithIgnoreCase (".flp") || args[i + 2].unquoted().endsWithIgnoreCase (".lynx"))
+                                     ? args[i + 2].unquoted()
+                                     : juce::String();
+            setApplicationReturnValue (runSmartTipShot190ok (args[i + 1].unquoted(), project) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--monitorshot190of"))
+        {
+            // LYNX --monitorshot190of <folder> (round 190of): the Plugin performance monitor with its sample numbers
+            // (Longest, Spikes) at 100 % and 150 %, off screen
+            const juce::File dir (args[args.indexOf ("--monitorshot190of") + 1].unquoted());
+            dir.createDirectory();
+            juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+            {
+                lynx::AudioEngine offline (false);
+                lynx::MainComponent ui (offline, false);
+                offline.dispatchPendingMessages();
+                for (const auto scale : { 1.0f, 1.5f })
+                {
+                    auto panel = lynx::makePluginMonitorPanel (offline);
+                    juce::Component frame;
+                    frame.setSize (panel->getWidth(), panel->getHeight());
+                    frame.setOpaque (true);
+                    frame.addAndMakeVisible (*panel);
+                    savePng (frame.createComponentSnapshot (frame.getLocalBounds(), true, scale),
+                             dir.getChildFile (scale > 1.0f ? "plugin-monitor@150.png" : "plugin-monitor.png").getFullPathName());
+                }
+            }
+            setApplicationReturnValue (0);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--jsfxshots"))
+        {
+            // LYNX --jsfxshots <folder> [--shot-scale 1.5 --shot-suffix @150] (round 190pj): the JSFX slider panels of
+            // bundled scripts, the Browser's JSFX category and Settings › File with the JSFX folders, off screen
+            const auto i = args.indexOf ("--jsfxshots");
+            runJsfxShots (args[i + 1].unquoted());
+            return;
+        }
+
         if (args.contains ("--snapshot"))
         {
             const auto i = args.indexOf ("--snapshot");
@@ -3700,6 +6101,78 @@ public:
             std::fprintf (stderr, "stemsplit: %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - started);
             juce::File (args[i + 2].unquoted()).getSiblingFile ("stemsplit.txt").replaceWithText (error.isEmpty() ? "result=OK\n" : "result=FAIL " + error + "\n");
             setApplicationReturnValue (error.isEmpty() ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--saveprojectcheck"))
+        {
+            // PR #373: the Save as window's own check: an empty folder -> <folder>/SaveTest/SaveTest.lynx, a second time ->
+            // SaveTest_2 (round 190ue: the folder must be empty or new; nothing in it is deleted)
+            const auto folder = juce::File (args[args.indexOf ("--saveprojectcheck") + 1].unquoted());
+            folder.createDirectory();
+            const auto empty = folder.isDirectory() && folder.findChildFiles (juce::File::findFilesAndDirectories, false).isEmpty();
+            auto run = [&folder] (lynx::SaveProjectRequest& got) {
+                bool fired = false;
+                lynx::SaveProjectSetup setup;
+                setup.folder = folder;
+                setup.name = "SaveTest";
+                setup.copySamples = false;
+                auto panel = lynx::makeSaveProjectPanel (setup, [&] (lynx::SaveProjectRequest r) { got = r; fired = true; });
+                panel->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+                if (fired)
+                    got.file.getParentDirectory().createDirectory(); // (the project folder is taken, as a save would)
+                return fired;
+            };
+            lynx::SaveProjectRequest first, second;
+            const auto firstFired = empty && run (first);
+            const auto secondFired = empty && run (second);
+            const auto ok = firstFired && secondFired
+                            && first.file == folder.getChildFile ("SaveTest").getChildFile ("SaveTest.lynx")
+                            && second.file == folder.getChildFile ("SaveTest_2").getChildFile ("SaveTest_2.lynx")
+                            && first.ownFolder && second.ownFolder && ! first.copySamples;
+            juce::File (folder.getChildFile ("saveprojectcheck.txt")).replaceWithText (ok ? "result=OK\n" : "result=FAIL\n");
+            setApplicationReturnValue (ok ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (args.contains ("--saveprojectwrite"))
+        {
+            // PR #373: the Save as window end to end: an open project saved through it (the name filled in, its own folder,
+            // the file written). Round 190ue: a saved project's Save as... is FL's file dialog, so this uses the LYNX extra
+            // "file.saveWindowAlways"; the folder must be empty or new (nothing in it is deleted)
+            const auto folder = juce::File (args[args.indexOf ("--saveprojectwrite") + 1].unquoted());
+            folder.createDirectory();
+            const auto empty = folder.isDirectory() && folder.findChildFiles (juce::File::findFilesAndDirectories, false).isEmpty();
+            const auto old = folder.getChildFile ("Old");
+            old.createDirectory();
+            const auto original = old.getChildFile ("Old.lynx");
+            juce::String error;
+            const auto written = empty && lynx::ProjectFile::save (lynx::makeNewProject(), original, error);
+            const auto extraBefore = lynx::saveextras::saveWindowAlways();
+            lynx::saveextras::setSaveWindowAlways (true);
+            bool pressed = false;
+            {
+                lynx::AudioEngine offline (false);
+                lynx::MainComponent ui (offline, false);
+                ui.setSize (1280, 720);
+                ui.openFile (original);
+                offline.dispatchPendingMessages();
+                ui.saveForSnapshot (true); // (the Save as window)
+                offline.dispatchPendingMessages();
+                if (auto* w = lynx::findToolWindow ("save-project"))
+                    if (auto* content = w->getContentComponent())
+                        pressed = content->keyPressed (juce::KeyPress (juce::KeyPress::returnKey));
+                offline.dispatchPendingMessages();
+                ui.finishPendingSave(); // (round 190sp: the file is written on a worker)
+                lynx::closeAllToolWindows();
+            }
+            lynx::saveextras::setSaveWindowAlways (extraBefore);
+            const auto expected = folder.getChildFile ("Old_2").getChildFile ("Old_2.lynx");
+            const auto ok = written && pressed && expected.existsAsFile();
+            juce::File (folder.getChildFile ("saveprojectwrite.txt")).replaceWithText (ok ? "result=OK\n" : "result=FAIL\n");
+            setApplicationReturnValue (ok ? 0 : 1);
             quit();
             return;
         }
@@ -3823,6 +6296,93 @@ public:
             return;
         }
 
+        // --export-dawproject <in> <out.dawproject> [--stress] (round 190ri, kainproctor's "Doesn't work"): File › Export ›
+        // DAWproject without the window; the time, the size, the notes and the result to "<out>.txt". --stress makes the song
+        // like his: the arrangement repeated to 1,200+ bars, the automation clips as lanes, every kind of marker, some clips
+        // muted, a sample and a plugin that are not on this computer
+        if (args.contains ("--export-dawproject"))
+        {
+            const auto i = args.indexOf ("--export-dawproject");
+            const juce::File input (args[i + 1].unquoted()), output (args[i + 2].unquoted());
+            juce::String error, report;
+            auto ok = false;
+            {
+                lynx::AudioEngine loader (false);
+                if (input.hasFileExtension ("flp;als;flm;songtmpl;band;blx;mod;xm;s3m;it;dawproject;mmp;mmpz"))
+                    ok = loader.importFlpFile (input, error);
+                else if (auto song = lynx::ProjectFile::load (input, error))
+                {
+                    loader.setSong (std::move (*song));
+                    ok = true;
+                }
+                if (ok && args.contains ("--stress"))
+                    loader.editSong ([] (lynx::Song& s) { community190riStressSong (s); });
+                if (ok)
+                {
+                    loader.capturePluginStates();
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    juce::StringArray notes;
+                    ok = lynx::writeDawProjectFile (loader.getSong(), &loader.getPluginHost(), output, notes, error);
+                    report << "ms=" << juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 0) << "\nbytes=" << output.getSize()
+                           << "\nbars=" << loader.getSong().barAt (loader.getSong().songLength()).number << "\nclips=" << (int) loader.getSong().playlist.size()
+                           << "\nnotes=" << notes.size() << "\n" << notes.joinIntoString ("\n") << "\n";
+                }
+            }
+            report << "result=" << (ok ? "OK" : "ERROR " + error) << "\n";
+            juce::File (output.getFullPathName() + ".txt").replaceWithText (report);
+            setApplicationReturnValue (ok ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // --export-flm <in.lynx|.flp|.als|.flm|...> <out.flm> (round 190og, FLM coverage app-0003): File › "Save a copy as FL
+        // Studio Mobile project" without the window; the samples go beside it, the losses and the result to "<out>.txt".
+        // --flmexportshot <prefix> <project> [--shot-scale 1.5 --shot-suffix @150]: the window with that project's losses
+        if (args.contains ("--export-flm") || args.contains ("--flmexportshot"))
+        {
+            const auto shot = args.contains ("--flmexportshot");
+            const auto i = args.indexOf (shot ? "--flmexportshot" : "--export-flm");
+            const juce::File input (args[i + (shot ? 2 : 1)].unquoted());
+            juce::String error, report;
+            auto ok = false;
+            {
+                lynx::AudioEngine loader (false);
+                if (input.hasFileExtension ("flp;als;flm;songtmpl;band;blx;mod;xm;s3m;it;dawproject;mmp;mmpz"))
+                    ok = loader.importFlpFile (input, error);
+                else if (auto song = lynx::ProjectFile::load (input, error))
+                {
+                    loader.setSong (std::move (*song));
+                    ok = true;
+                }
+                if (ok && shot)
+                {
+                    juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+                    lynx::FlmExportOptions o;
+                    o.title = input.getFileNameWithoutExtension().toStdString();
+                    const auto dry = lynx::exportFlm (loader.getSong(), o);
+                    auto list = std::make_shared<juce::TextEditor>();
+                    std::unique_ptr<juce::AlertWindow> w (lynx::buildFlmExportWindow (dry, list));
+                    saveSnapshot (*w, args[i + 1].unquoted() + "-flmexport.png");
+                    report << lynx::flmExportLossText (dry) << "\n";
+                }
+                else if (ok)
+                {
+                    loader.capturePluginStates();
+                    lynx::FlmExportResult result;
+                    const juce::File out (args[i + 2].unquoted());
+                    ok = lynx::writeFlmCopy (loader.getSong(), out, result, error);
+                    report << "bytes=" << (int) result.bytes.size() << "\nsamples=" << (int) result.samples.size() << "\n";
+                    for (const auto& l : result.lost)
+                        report << (l.sound ? "sound: " : "other: ") << juce::String::fromUTF8 (l.text.c_str()).replace ("{0}", juce::String::fromUTF8 (l.detail.c_str())) << "\n";
+                }
+            }
+            report << "result=" << (ok ? "OK" : "ERROR " + error) << "\n";
+            juce::File (args[i + (shot ? 1 : 2)].unquoted() + (shot ? "-flmexport.txt" : ".txt")).replaceWithText (report);
+            setApplicationReturnValue (ok ? 0 : 1);
+            quit();
+            return;
+        }
+
         // --gamepadshot <prefix> (round 184a, S16): the game controller's hints overlay and the MIDI settings page with
         // the option on, offscreen, plus the poller fed fake pad states ("<prefix>-gamepad.txt")
         if (args.contains ("--gamepadshot"))
@@ -3867,6 +6427,11 @@ public:
         {
             const auto i = args.indexOf ("--export");
             const auto insert = args.contains ("--insert") ? args[args.indexOf ("--insert") + 1].getIntValue() : 0;
+            // (round 190te, issue #356: --latency356on renders with the LYNX extra "Tempo-synced effects follow the latency
+            // before them" on, to measure what it changes in FL projects; the export never reads ui-options.txt)
+            if (args.contains ("--latency356on"))
+                lynx::latencytransport::patternOn = true;
+            lynx::SampleLibrary::setInlineCacheChecks (true); // (round 190tg: an export reads only checked cache files)
             runExport (args[i + 1].unquoted(), args[i + 2].unquoted(), args.contains ("--pattern"), insert);
             return;
         }
@@ -3908,6 +6473,15 @@ public:
             return;
         }
 
+        // --convert190rm <in> <out> [--savecopyfor <release>] (round 190rm): open as File › Open does, write as the export
+        // does (src/Iox190rmCheck.inc); before --savecopyfor, which it can take as an option
+        if (args.contains ("--convert190rm"))
+        {
+            const auto i = args.indexOf ("--convert190rm");
+            runConvert190rm (args[i + 1].unquoted(), args[i + 2].unquoted());
+            return;
+        }
+
         if (args.contains ("--savecopyfor"))
         {
             // LYNX --savecopyfor <in.lynx> <release> <out.lynx> (round 190hq, B20): File › "Save a copy for an older
@@ -3942,12 +6516,22 @@ public:
 
         // session breadcrumb: a fail-fast (no crash handler runs) still leaves the last steps behind (round 111)
         uncleanLastStep = collectUncleanSessions();
+        // round 190rp: the saved audio device hung (or crashed) the last start: not this time (see AudioEngine::skipSavedDevice)
+        if (uncleanLastStep.isNotEmpty())
+            if (uncleanDevice = uncleanDeviceOpen(); uncleanDevice.isNotEmpty())
+                lynx::AudioEngine::skipSavedDevice = true;
+        // issue #433 (round 190vu): the last session ended before its start finished (or LYNX --safe-mode): a safe start
+        // (core/StartupGuard.h), decided before the engine and the window read anything of the last session
+        beginSafeStartIfNeeded (args.contains ("--safe-mode"));
         sessionsFolder().createDirectory();
         lynx::crashguard::beginSession (
             sessionsFolder().getChildFile ("session-" + juce::String (lynx::crashguard::processId()) + ".txt").getFullPathName().toStdString(),
             ("LYNX session\nversion=" + getApplicationVersion() + "\npid=" + juce::String (lynx::crashguard::processId())
              + "\nstart=" + juce::String ((juce::int64) lynx::crashguard::processStartTime())
-             + "\nstarted=" + juce::Time::getCurrentTime().toISO8601 (true) + "\n").toStdString());
+             + "\nstarted=" + juce::Time::getCurrentTime().toISO8601 (true) + "\n"
+             + juce::String (lynx::startupguard::headerLine.data(), lynx::startupguard::headerLine.size()) + "\n").toStdString());
+        if (lynx::startupguard::active())
+            lynx::crashguard::note (std::string (lynx::startupguard::safeStartStep));
         startHangWatch();
         // LYNX_PROFILE_MAIN=<file> (round 174f): the message thread sampled every millisecond, 5-second windows
         if (const auto profile = juce::SystemStats::getEnvironmentVariable ("LYNX_PROFILE_MAIN", {}); profile.isNotEmpty())
@@ -3970,18 +6554,34 @@ public:
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
         lynx::themeui::loadSaved(); // the user's theme (Options › Theme, round 162d)
         startupOptions = lynx::StartupOptions::load();
+        if (lynx::demo::active()) // (round 190np: --demo records from the first frame: no splash card, no start-up sound)
+            startupOptions.splash = startupOptions.sound = false;
         lynx::registerFileTypes();
         startupTrace.mark ("options + file types");
         // Double-clicking a .lynx/.flp opens LYNX with the file as an argument; a path typed in a terminal may be relative
         // (D#92, round 180a: it was ignored, leaving the blank project with no message). A missing file gets "Could not open".
-        if (args.size() > 0 && lynx::safety::isFileArgument (args[0].unquoted().toStdString()))
-            fileToOpen = juce::File::getCurrentWorkingDirectory().getChildFile (args[0].unquoted());
+        // Issue #346 (round 190sq): a desktop-entry field code left in the command ("<AppImage> %F" run from a keyboard
+        // shortcut) is no file, and an escaped "%%" is a "%" when only that names a file
+        const auto startupFile = [] (const juce::String& argument) {
+            const auto cwd = juce::File::getCurrentWorkingDirectory();
+            const auto path = lynx::safety::fileArgumentPath (argument.unquoted().toStdString(), [&cwd] (const std::string& p) {
+                return cwd.getChildFile (juce::String::fromUTF8 (p.c_str())).exists();
+            });
+            return cwd.getChildFile (juce::String::fromUTF8 (path.c_str()));
+        };
+        {
+            std::vector<std::string> unquoted;
+            for (const auto& a : args)
+                unquoted.push_back (a.unquoted().toStdString());
+            if (const auto i = lynx::safety::startupFileArgument (unquoted); i >= 0)
+                fileToOpen = startupFile (args[i]);
+        }
         // LYNX --no-plugins project.lynx (round 190ap): File › "Open without third-party plugins..." from the command
         // line, for a project a plugin keeps from opening — no hosted plugin is created, each keeps its settings
         if (const auto i = args.indexOf ("--no-plugins"); i >= 0)
         {
             if (i + 1 < args.size() && lynx::safety::isFileArgument (args[i + 1].unquoted().toStdString()))
-                fileToOpen = juce::File::getCurrentWorkingDirectory().getChildFile (args[i + 1].unquoted());
+                fileToOpen = startupFile (args[i + 1]);
             startWithoutPlugins = fileToOpen.hasFileExtension ("lynx");
         }
         // LYNX_TEST_MODE=1 LYNX --open-event-test <ms> <file>: the file arrives the way macOS's Finder delivers it (a Linux
@@ -4028,7 +6628,7 @@ public:
             mainWindow->whenPainted ([this] {
                 openAudioDevice();
                 openMidiDevices();
-                startAfterWindow (false);
+                startAfterWindow (lynx::demo::active()); // (round 190np: --demo has no splash; its first run still gets the welcome card)
             });
             return;
         }
@@ -4123,9 +6723,10 @@ public:
             playStartupSound();
         splash->setStatus (lynx::tr ("Loading the workspace..."));
         splash->startClock();
-        // the minimum counts from the process start (the window and the audio device took part of it already); a card
-        // on its own thread stays for the drop (round 190hd)
-        splashDuration = ownThread ? landingSeconds : lynx::SplashScreen::remainingDuration (startupTrace.seconds());
+        // the card stays for the logo's drop, then the window shows (round 190hd: a card on its own thread; round 190rn:
+        // the card on the message thread too, so Linux and macOS no longer hold a window that is ready for a 2.1 s
+        // minimum counted from the process start: the window was built at 0.15 s and the audio device open at 0.87 s)
+        splashDuration = landingSeconds;
         splash->setBarDuration (splashDuration);
 
         splash->whenLanded (splashDuration, [this] {
@@ -4171,22 +6772,138 @@ public:
         startupTrace.mark ("after the window: unclean-session notice");
         openStartupFile();
         startupTrace.mark ("startup file opened");
+        noteStartFinished();
         startOpenTimeProbe();
-        startUpdateCheck();
-        startSupportNote(); // (round 190fq)
+        if (! lynx::demo::active()) // (round 190np: --demo records videos: no update prompt, no support note)
+        {
+            startUpdateCheck();
+            startSupportNote(); // (round 190fq)
+        }
         startupTrace.mark ("after the window: probes, update check scheduled");
         juce::MessageManager::callAsync ([] { startupTrace.mark ("first message loop turn"); });
         markSettled(); // (round 190gd)
         // first run: language, audio, plugin folders (FL Studio's included) and a background scan
         if (! offerSetupWizard)
             return;
-        if (! lynx::setupWizardDone() && lynx::platform::testMode())
-            lynx::platform::testModeLog ("setup wizard");
-        else if (! lynx::setupWizardDone())
+        // round 190np: a fresh profile gets the welcome card ("Where are you coming from?"); a profile that had LYNX's
+        // settings and never finished the old wizard keeps the old wizard; an answered one gets nothing (core/Onboarding.h)
+        const auto action = lynx::onboarding::startAction (lynx::setupWizardDone(), lynx::onboardui::profileExistedAtStart(),
+                                                           mainWindow->getContent().onboardingStateForCheck().pending);
+        using StartAction = lynx::onboarding::StartAction;
+        if (action != StartAction::none && lynx::platform::testMode())
+            lynx::platform::testModeLog (action == StartAction::welcomeCard ? "setup wizard: welcome card" : "setup wizard");
+        else if (action == StartAction::welcomeCard)
+        {
+            mainWindow->getContent().showWelcomeCard (true);
+            startupTrace.mark ("after the window: welcome card shown");
+        }
+        else if (action == StartAction::setupWizard)
         {
             mainWindow->showSetupWizard();
             startupTrace.mark ("after the window: setup wizard shown");
         }
+        // issue #252 (round 190oq; on by default as FL's Welcome window, rollup 0.1.31 step 6): the start page over the start-up project, never over the
+        // first run's card, never when a file was given to open
+        // issue #433 (round 190vu): never in a safe start
+        if (lynx::startpage::showAtStart (lynx::startpage::enabled(), fileToOpen != juce::File(), action != StartAction::none,
+                                          openTimeReport != juce::File() || lynx::platform::testMode())
+            && ! lynx::startupguard::active())
+        {
+            mainWindow->getContent().showStartPage();
+            startupTrace.mark ("after the window: start page shown");
+        }
+    }
+
+    // Issue #433 (round 190vu, core/StartupGuard.h): decides whether this start is a safe start (LYNX --safe-mode, or the
+    // newest session that ended without closing never finished its start) and, if so, sets the main window's place and the
+    // panel layout aside (renamed "<name> (before safe start).txt": kept for the user, not read). Before the engine.
+    void beginSafeStartIfNeeded (bool askedOnCommandLine)
+    {
+        std::vector<std::string> steps;
+        for (const auto& step : uncleanSteps)
+            steps.push_back (step.toStdString());
+        safeStartWhy = lynx::startupguard::decide (askedOnCommandLine, uncleanSessionText.toStdString(), steps);
+        // (scripted runs under LYNX_TEST_MODE are often stopped while they start: no automatic safe start there, unless
+        // LYNX_TEST_SAFE_START=1; --safe-mode still works)
+        if ((safeStartWhy == lynx::startupguard::Why::unfinishedStart || safeStartWhy == lynx::startupguard::Why::unfinishedSafe)
+            && lynx::platform::testMode()
+            && juce::SystemStats::getEnvironmentVariable ("LYNX_TEST_SAFE_START", {}) != "1")
+        {
+            lynx::platform::testModeLog ("safe start: the last start did not finish (no automatic safe start in test mode)");
+            safeStartWhy = lynx::startupguard::Why::none;
+        }
+        lynx::startupguard::active() = safeStartWhy != lynx::startupguard::Why::none;
+        if (! lynx::startupguard::active())
+            return;
+        if (safeStartWhy == lynx::startupguard::Why::unfinishedSafe)
+            cleanStartFolder = moveForCleanStart (lynx::PluginHost::settingsFolder(), juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S"));
+        else
+            safeStartSetAside = setAsideForSafeStart (lynx::PluginHost::settingsFolder());
+        startupTrace.mark (safeStartWhy == lynx::startupguard::Why::asked             ? "safe start (--safe-mode)"
+                           : safeStartWhy == lynx::startupguard::Why::unfinishedSafe ? "clean start (the safe start did not finish either)"
+                                                                                       : "safe start (the last start did not finish)");
+    }
+
+    // Issue #433 (round 190vu): the settings files a safe start does not read, renamed in `folder` (an older set-aside copy is
+    // replaced); returns the new names
+    static juce::StringArray setAsideForSafeStart (const juce::File& folder)
+    {
+        juce::StringArray names;
+        for (const auto& name : lynx::startupguard::setAsideFiles())
+            if (const auto file = folder.getChildFile (juce::String::fromUTF8 (name.c_str())); file.existsAsFile())
+            {
+                const auto aside = folder.getChildFile (juce::String::fromUTF8 (lynx::startupguard::setAsideName (name).c_str()));
+                aside.deleteFile();
+                if (file.moveFileTo (aside))
+                    names.add (aside.getFileName());
+            }
+        return names;
+    }
+
+    // Issue #433 (round 190vu): a clean start (the safe start did not finish either): every settings file of `folder` but the
+    // kept ones (core/StartupGuard.h keptByCleanStart) and the Windows folder move into "Settings before the clean start
+    // <when>" inside it; nothing is deleted. Returns that folder's name ("" when nothing moved).
+    static juce::String moveForCleanStart (const juce::File& folder, const juce::String& when)
+    {
+        const auto target = folder.getChildFile (juce::String::fromUTF8 (lynx::startupguard::cleanStartFolder (when.toStdString()).c_str()));
+        auto moved = 0;
+        for (const auto& entry : folder.findChildFiles (juce::File::findFilesAndDirectories, false, "*"))
+        {
+            if (entry == target || lynx::startupguard::keptByCleanStart (entry.getFileName().toStdString(), entry.isDirectory()))
+                continue;
+            if (! target.isDirectory() && ! target.createDirectory())
+                return {};
+            if (entry.moveFileTo (target.getChildFile (entry.getFileName())))
+                ++moved;
+        }
+        return moved > 0 ? target.getFileName() : juce::String();
+    }
+
+    // Issue #433 (round 190vu): the start is through (the window is on the screen, the start-up project opened): noted in
+    // the session file a moment later, so that a hang or crash in the first seconds still counts as an unfinished start
+    static void noteStartFinished()
+    {
+        juce::Timer::callAfterDelay (2000, [] { lynx::crashguard::note (std::string (lynx::startupguard::finishedStep)); });
+    }
+
+    // Issue #433 (round 190vu): what a safe start skipped, for the notices (English source, translated)
+    juce::String safeStartText() const
+    {
+        if (safeStartWhy == lynx::startupguard::Why::unfinishedSafe)
+            return lynx::tr ("The last two starts of LYNX SHARE did not finish, so this one is a clean start: LYNX SHARE started with "
+                             "its default settings, as on a new computer (your language stays). Your settings were moved, not deleted, "
+                             "into the folder {0} in the settings folder; your projects are not touched. Copy files back from it one "
+                             "at a time to find the one that stopped the start.",
+                             { cleanStartFolder.isNotEmpty() ? cleanStartFolder : juce::String ("-") });
+        auto text = safeStartWhy == lynx::startupguard::Why::asked
+                        ? lynx::tr ("LYNX SHARE was started in safe mode (--safe-mode).")
+                        : lynx::tr ("The last start of LYNX SHARE did not finish, so this one is a safe start.");
+        text << " "
+             << lynx::tr ("It opened LYNX SHARE's default project instead of the start-up project, without the start page, the window's saved "
+                          "place and panel layout or the start-up plugin scan. The next start is a normal one.");
+        if (! safeStartSetAside.isEmpty())
+            text << " " << lynx::tr ("The window and layout settings were kept as {0} in the settings folder.", { safeStartSetAside.joinIntoString (", ") });
+        return text;
     }
 
     // round 190fq: the start-up support note (ui/SupportLynx.h) counts this start and, from the 10th on, may show its
@@ -4278,6 +6995,22 @@ public:
             playStartupSound();
     }
 
+    // issue #280 (round 190qr): the LYNX extra "Play a sound when an export finishes" (core/ExportDone.h)
+    void bindExportDoneSound()
+    {
+        lynx::exportdone::playSound = [this] {
+            if (engine != nullptr)
+            {
+                auto sound = lynx::startup::makeDoneSound (48000.0);
+                auto sample = std::make_shared<lynx::SampleData>();
+                sample->left = std::move (sound.left);
+                sample->right = std::move (sound.right);
+                sample->sampleRate = sound.sampleRate;
+                engine->previewSample (sample);
+            }
+        };
+    }
+
     void playStartupSound()
     {
         if (startupOptions.sound && ! std::exchange (startupSoundPlayed, true) && engine != nullptr)
@@ -4299,10 +7032,47 @@ public:
             engine->openMidiDevices(); // (its own line in the start-up trace: "engine: MIDI inputs")
     }
 
+    // issue #378 (round 190uk): macOS's reserved keys reach the system (ui/OsKeysUi.h): ⌘Q quits through the save question,
+    // ⌘W closes the focused secondary window, ⌥⌘W all of them; a key the user bound himself stays his
+    void installOsKeys()
+    {
+        lynx::oskeysui::Hooks hooks;
+        hooks.quit = [] {
+            if (auto* app = JUCEApplicationBase::getInstance())
+                app->systemRequestedQuit();
+        };
+        hooks.closeFocusedWindow = [this] {
+            auto* active = juce::TopLevelWindow::getActiveTopLevelWindow();
+            if (active == nullptr || active == mainWindow.get())
+                return false; // (the main window stays: ⌘Q quits)
+            if (auto* window = dynamic_cast<juce::DocumentWindow*> (active))
+            {
+                window->closeButtonPressed();
+                return true;
+            }
+            return false;
+        };
+        hooks.closeAllWindows = [this] {
+            if (mainWindow != nullptr)
+                mainWindow->getContent().runActionForSnapshot ("view.closeWindows");
+        };
+        hooks.userBinds = [this] (const lynx::keys::Chord& c) { return mainWindow != nullptr && mainWindow->getContent().keyMapForOsKeys().userBinds (c); };
+        lynx::oskeysui::setHooks (std::move (hooks));
+        lynx::oskeysui::installMacKeyMonitor();
+    }
+
     void createMainWindow()
     {
+        bindExportDoneSound(); // (round 190qr, #280)
         mainWindow = std::make_unique<MainWindow> ("LYNX SHARE", *engine); // the brand; getApplicationName() stays "LYNX" (an id: instance lock, X11 WM_CLASS, ALSA client)
+        // round 190rp (decision O-2): the recovery box (MainComponent::checkPreviousSession, 2.5 s after the session
+        // starts) names the plugin whose window was open when the last session ended and opens the backup without
+        // third-party plugins by default
+        if (uncleanLastStep.isNotEmpty())
+            mainWindow->getContent().setRecoveryPlugin (uncleanCause().editorPlugin);
         lynx::setMainWindowForOwnership (mainWindow.get());
+        installOsKeys();
+        lynx::crashguard::watchDisplayConnection (onDisplayLost); // (round 190rf, Linux: the display is open now)
         lynx::applyRenderingChoice (*mainWindow); // (GPU rendering off: GDI; round 157a)
         lynx::startRenderingWatch();
         startupTrace.mark ("main window built");
@@ -4319,6 +7089,12 @@ public:
                 });
             lynx::remoteui::setRuntimeStatus (remoteControl != nullptr && remoteControl->active());
         });
+        if (lynx::demo::active()) // round 190np: --demo's view operations (ui.find, ui.click, ui.layout...) on the API
+            lynx::RemoteControl::setExtension (lynx::demo::operations(), [this] (const juce::String& op, const juce::var& args) -> juce::var {
+                if (mainWindow == nullptr)
+                    throw std::runtime_error ("No main window");
+                return mainWindow->getContent().handleDemoOp (op, args);
+            });
         markGraphicsDevice();
     }
 
@@ -4326,21 +7102,43 @@ public:
     // Settings › General › "Crash reports" says (round 159), ask whether to send a report, send it unasked, or not
     void showUncleanNotice()
     {
+        if (uncleanDevice.isNotEmpty())
+            lynx::platform::testModeLog ("saved audio device skipped: the last session ended while it opened (" + uncleanDevice + ")");
         if (lynx::platform::testMode()) // LYNX_TEST_MODE: no prompt, no report sent (written to test-mode.log)
         {
             if (uncleanLastStep.isNotEmpty())
                 lynx::platform::testModeLog ("\"closed unexpectedly\" notice (last step: " + uncleanLastStep + ")");
+            if (lynx::startupguard::active()) // (round 190vu)
+                lynx::platform::testModeLog ("safe start notice: " + safeStartText());
             return;
         }
         if (uncleanLastStep.isEmpty())
         {
             lynx::crashreporter::retryPending(); // (reports an earlier run could not send: once more)
+            // issue #433 (round 190vu): LYNX --safe-mode on a clean session: a notice of its own
+            if (lynx::startupguard::active())
+            {
+                lynx::ui::Notice n;
+                n.kind = lynx::ui::Notice::Kind::info;
+                n.id = "safeStart";
+                n.text = lynx::tr ("Safe start");
+                n.detail = safeStartText();
+                n.holdMs = 15000;
+                lynx::ui::notify (std::move (n));
+            }
             return;
         }
         auto message = lynx::tr ("The last session ended without closing normally. Last step: {0}. Backup copies of your project are in "
                                  "LYNX SHARE's autosave folder; details in crash-history.log.",
                                  { uncleanLastStep });
         uncleanLastStep.clear();
+        if (lynx::startupguard::active()) // issue #433 (round 190vu): it stopped before its start finished
+            message << "\n\n" << safeStartText();
+        if (uncleanDevice.isNotEmpty()) // (round 190rp)
+            message << "\n\n"
+                    << lynx::tr ("It stopped while the audio device {0} was opening, so LYNX SHARE started with the default device this time. "
+                                 "Choose {0} again in Options > Audio settings when its driver works (after an update or a restart, for example).",
+                                 { uncleanDevice.fromFirstOccurrenceOf (": ", false, false) });
         const auto cause = uncleanCause();
         // round 157a: a plugin's editor was opening — it crashed (often in the graphics driver, inside the plugin's own
         // OpenGL window): offer to keep that plugin in its own process, where a crash takes only the plugin down
@@ -4529,7 +7327,8 @@ public:
         startupFileHandled = true;
         if (fileToOpen != juce::File() && mainWindow != nullptr)
         {
-            if (std::exchange (startWithoutPlugins, false)) // --no-plugins (round 190ap)
+            // --no-plugins (round 190ap); issue #433 (round 190vu): a safe start opens a given .lynx without third-party plugins too
+            if (std::exchange (startWithoutPlugins, false) || (lynx::startupguard::active() && fileToOpen.hasFileExtension ("lynx")))
                 mainWindow->getContent().openNextWithoutPlugins (true);
             mainWindow->openFile (fileToOpen);
             mainWindow->getContent().openNextWithoutPlugins (false); // (a file that did not open leaves nothing behind)
@@ -4545,6 +7344,9 @@ public:
             return; // the copy that ran owns the session (its crash notes stay for the next start)
 
         lynx::crashguard::note ("closing");
+        // round 190rn: with LYNX_TRACE_STARTUP the quit's steps go to startup.log too (where a slow quit's time goes)
+        const auto quitMark = [] (const char* step) { if (startupTrace.eachStep) startupTrace.mark (step); };
+        quitMark ("quit: starts");
         lynx::shutdownPluginSandboxWorker();
         splash = nullptr;
         lynx::shutdownStemExtraction(); // (a separation in flight stops before its window and the engine go)
@@ -4552,12 +7354,16 @@ public:
         if (mainWindow != nullptr && mainWindow->isVisible())
             mainWindow->saveState();
         lynx::remoteui::shutdown();
+        lynx::closeModalWindows(); // (round 190rf: a call-out box or dialog still open goes before the UI and the engine)
         remoteControl = nullptr; // cancels queued control work before its engine and UI go
+        quitMark ("quit: window state saved, remote control closed");
         mainWindow = nullptr; // the UI goes before the engine
+        quitMark ("quit: main window deleted");
         graphicsDeviceJob = {}; // (round 190hd: the graphics device's holder, after every window)
         lynx::updater::shutdown(); // (a check or download in flight stops)
         crashEngine = nullptr;
         engine = nullptr;
+        quitMark ("quit: engine deleted");
         // separate-process plugins end on threads of their own (issue #159): a moment for them, never the 10 s a dead
         // child's pipe can take
         lynx::finishSandboxTeardowns (2000);
@@ -4569,6 +7375,7 @@ public:
         lynx::crashguard::stopHangWatch();
         lynx::crashguard::stopMainProfiler();
         lynx::crashguard::endSession(); // a clean exit: no breadcrumb left behind
+        quitMark ("quit: done");
 
         // everything is saved and closed: a process that loaded third-party plugins ends here, before the DLLs' own
         // teardown runs (some crash in it at exit, round 111)
@@ -4609,6 +7416,9 @@ private:
     bool relaunched = false; // relaunchFromAsciiPath ran LYNX from its short path: this process only waited
     bool updateHelper = false; // --apply-update (round 166b)
     juce::String uncleanLastStep; // last step of a previous run that ended without closing
+    lynx::startupguard::Why safeStartWhy = lynx::startupguard::Why::none; // issue #433 (round 190vu): this start is a safe start, why
+    juce::StringArray safeStartSetAside; // the settings files it renamed (beginSafeStartIfNeeded)
+    juce::String cleanStartFolder; // a clean start: the folder the settings moved into (moveForCleanStart)
 
     // LYNX_PROFILE_DIR=<folder> LYNX --lv2scantest report.txt (Linux, issue #85): the LV2 scan's promise, with real child
     // processes. A new PluginHost per step, as every start of LYNX has. The LV2 folders of the machine are read too.
@@ -4947,6 +7757,53 @@ private:
         lynx::AudioEngine offline (false);
         const auto peak = offline.renderOffline (2.0, 48000.0);
         const auto audioOk = peak > 0.01f && peak < 10.0f;
+
+        // round 190qk (core/ExtrasDefaults.h, the owner's policy 11-23): first, before any item switches an option — every
+        // LYNX extra starts at the default the list names (the visual four on, FL's own two on, the rest off); a 0.1.31
+        // ui-options.txt keeps what the user changed and takes the new defaults for the rest; a file with the user-set
+        // list keeps a choice that differs from the default; the page's two buttons' values
+        juce::String extras190qkResult = "OK";
+        {
+            lynx::SettingsHooks hooks;
+            hooks.getGeneral = [] { return lynx::GeneralOptions {}; };
+            for (const auto& item : lynx::extras::items)
+            {
+                const auto now = item.id == "general.stretchedClipsLoop" ? lynx::stretchedClipsLoop()
+                                                                        : lynx::lynxExtraOn (offline, hooks, item.id);
+                if (now != lynx::extras::defaultOn (item.id))
+                    extras190qkResult = "ERROR default of " + juce::String (std::string (item.id));
+            }
+            const auto kept = lynx::extras::userSet();
+            std::vector<std::string> old { "wheelZones=1", "shadeFadedAudio=0", "hoverValues=0", "escClosesWindows=0", "liveScaleControl=1" };
+            lynx::extras::followDefaults (old);
+            const std::vector<std::string> expected { "wheelZones=1", "shadeFadedAudio=0", "hoverValues=0", "escClosesWindows=0", "liveScaleControl=1" };
+            if (old != expected || lynx::extras::userSet() != std::set<std::string> { "controlBar.liveScale", "general.escCloses", "playlist.wheelZones" })
+                extras190qkResult = "ERROR 0.1.31 file";
+            std::vector<std::string> mine { "trackInserts=0", "prChordHighlight=0", "extrasUserSet=playlist.trackInserts" };
+            lynx::extras::followDefaults (mine);
+            if (mine[0] != "trackInserts=0" || mine[1] != "prChordHighlight=1")
+                extras190qkResult = "ERROR user-set list";
+            if (lynx::extras::noteUserChoices ("\nshadeFadedAudio=0\ntrackInserts=0\nwheelZones=1") != "\nextrasUserSet=playlist.trackInserts,playlist.wheelZones")
+                extras190qkResult = "ERROR noting the choices";
+            if (! lynx::extras::flExactOn ("general.escCloses") || lynx::extras::flExactOn ("playlist.shadeFadedAudio") || lynx::extras::flExactOn ("general.stretchedClipsLoop"))
+                extras190qkResult = "ERROR FL-exact values";
+            lynx::extras::userSet() = kept;
+        }
+        // round 190ro (src/Extras190roShot.inc, no pictures): the defaults it changed, a press on and beside the gain handle
+        // that stays in view, the Mixer at FL's height, a new Clip-launch project's strips
+        juce::String extras190roResult;
+        runExtras190roShot ({}, &extras190roResult);
+        // round 190so (src/PlaylistView190soShot.inc, no pictures): pinned tracks, the mixer rows, wide meters, FL's Playlist
+        // digits and the marker keys, the toolbar's numbers and second readout, the empty workspace's double click
+        juce::String playlistview190soResult;
+        runPlaylistView190soShot ({}, {}, &playlistview190soResult);
+        // round 190ss (src/Custom190ssShot.inc, no pictures): toolbar presets, pinned actions, the working time panel, widths
+        // by hand, the Customize dialog, the linked headers' elements, the keyboard button's middle click
+        juce::String custom190ssResult;
+        runCustom190ssShot ({}, &custom190ssResult);
+        // round 190qx (src/Optionsux190qx.inc): the extras page by area, the Settings options for the palette, tooltips,
+        // Reset this page, the window tips, the How-to guides, the notices
+        const auto optionsux190qxResult = runOptionsux190qxSelftest (offline);
 
         // project format round trip, with accents in the name
         auto original = lynx::Song::makeDefault();
@@ -5892,6 +8749,8 @@ private:
         }();
 
         const auto hostedStateContentionResult = lynx::pluginStateContentionSelfTest();
+        const auto modulators190oxResult = lynx::modulators190oxSelfTest(); // round 190ox: modulators stage 2
+        const auto generatorSmartResult = lynx::generatorSmartDisableSelfTest(); // (round 190ok, D2)
 
         // recording from the PC keyboard: a one-beat note lands in the pattern, in a single undo step
         // (Blend on: this checks that the take joins the pattern's notes; a new install starts with Blend off)
@@ -6031,6 +8890,9 @@ private:
                             && blockedError.isNotEmpty() && lynx::ProjectFile::withProjectExtension (named) == named;
             dir.deleteRecursively();
         }
+
+        juce::String folderNamesDetail;
+        const auto folderNamesOk = folderListingSkipsNamesThatAreNotUtf8 (folderNamesDetail);
 
         // Online Sessions (round 168a): a project sent as a .lynxpack (one sample used twice is stored once, the uids
         // survive), a stand-in rendered through an ExportJob, the guest's part sent back and merged by the host
@@ -6303,7 +9165,7 @@ private:
             lynx::PatchNode midiOutNode;
             midiOutNode.generator = true;
             midiOutNode.channel.instrument = lynx::InstrumentKind::midiOut;
-            lynx::midictl::writeMidiOut (midiOutNode.channel.pluginState, { 4, 0, 0, -1, -1 });
+            lynx::midictl::writeMidiOut (midiOutNode.channel.pluginState.edit(), { 4, 0, 0, -1, -1 });
             ch.patcher.nodes.push_back (midiOutNode);
             lynx::PatchWire portIn, portOut;
             portIn.kind = portOut.kind = lynx::PatchWire::Kind::midi;
@@ -6709,6 +9571,29 @@ private:
 
         // round 177b: a plugin's sidechain bus gets the slot's sidechain (one-click sidechain)
         const auto sidechainResult = lynx::pluginSidechainSelfTest();
+        // round 190pj (issue #241): JSFX scripts in slots, their state, PDC, MIDI, file policy, the copy for older releases
+        // (rollup 0.1.31 step 7: the message thread's floating-point environment before and after it, reported and put back:
+        // the Linux arm64 self-test's float round trips, renders and paint tiles after this item differed from x86's: EEL2's
+        // code left FPCR at round-toward-minus-infinity; ysfx_lynx_fp_guard in third_party/ysfx/sources/ysfx.cpp now puts the
+        // caller's environment back, and this check counts in result=)
+        std::fenv_t fpBeforeJsfx {};
+        std::fegetenv (&fpBeforeJsfx);
+        const auto fpModeNow = [] {
+           #if defined (__aarch64__) && ! defined (_MSC_VER)
+            juce::uint64 fpcr = 0; // (an instruction, not GCC's __builtin_aarch64_get_fpcr: Apple clang has no such builtin)
+            asm volatile ("mrs %0, fpcr" : "=r" (fpcr));
+            return fpcr;
+           #else
+            return (juce::uint64) std::fegetround();
+           #endif
+        };
+        const auto fpModeBeforeJsfx = fpModeNow();
+        const auto jsfxResult = lynx::jsfx::selfTest ({});
+        const auto fpModeAfterJsfx = fpModeNow();
+        std::fesetenv (&fpBeforeJsfx);
+        const auto jsfxFpResult = fpModeAfterJsfx == fpModeBeforeJsfx ? juce::String ("OK")
+                                                                      : "CHANGED 0x" + juce::String::toHexString ((juce::int64) fpModeBeforeJsfx) + " -> 0x"
+                                                                            + juce::String::toHexString ((juce::int64) fpModeAfterJsfx) + " (put back)";
 
         // phase 2.2: loop-take markers in the audio recorder (sample-accurate Take 1..N markers on loop wrap,
         // click-to-select take by marker or region, project save/load and undo/redo persistence)
@@ -6954,6 +9839,9 @@ private:
             }
         }
 
+        // round 190qi: the slot menu's Recent section, a plugin hidden from the lists, one row per plugin's formats, a MIDI
+        // file's preview schedule (src/Picker190qiShot.inc)
+        const auto picker190qiResult = picker190qiSelfTest (juce::File::getSpecialLocation (juce::File::tempDirectory));
         // round 190ap: the Versions panel's list of files, and its labels on disk beside them
         const auto versionsResult = lynx::versionsSelfTest();
         // round 190ap: a project opened with its plugins off creates none of them and saves their settings unchanged
@@ -7718,6 +10606,35 @@ private:
                 song.patterns[0].events.push_back (knob);
             }
 
+            // round 190qf (PR #260): a copy for 0.1.30 / 0.1.28 keeps 10 effect slots per insert (those releases hold 10) and
+            // leaves the rest out. The effects [10] … [40] this test lays on insert 16 move to inserts of their own, 10 each
+            // (added at the end), so every law above still reaches the copy; m16[k] below finds effect k where it went.
+            std::vector<int> spread16;
+            for (std::size_t from = 10; from < song.mixer[16].effects.size(); from += 10)
+            {
+                auto& added = song.mixer.emplace_back();
+                added.name = "Insert " + std::to_string (song.mixer.size() - 1);
+                const auto end = std::min (from + 10, song.mixer[16].effects.size());
+                added.effects.assign (song.mixer[16].effects.begin() + (std::ptrdiff_t) from, song.mixer[16].effects.begin() + (std::ptrdiff_t) end);
+                for (auto& fx : added.effects)
+                    fx.row = -1;
+                spread16.push_back ((int) song.mixer.size() - 1);
+            }
+            if (song.mixer[16].effects.size() > 10)
+                song.mixer[16].effects.resize (10);
+            struct Spread16
+            {
+                const juce::var& root;
+                const std::vector<int>& inserts;
+                juce::var operator[] (int k) const
+                {
+                    if (k < 10)
+                        return root["mixer"][16]["effects"][k];
+                    const auto chunk = (std::size_t) (k / 10 - 1);
+                    return chunk < inserts.size() ? root["mixer"][inserts[chunk]]["effects"][k % 10] : juce::var();
+                }
+            };
+
             const auto copy = lynx::olderlynx::forRelease (song, "0.1.28");
             juce::String why;
             const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
@@ -7826,14 +10743,14 @@ private:
                      || parsed["mixer"][16]["effects"][0]["params"].size() > lynx::dyn::crest::busLaw
                      || copy.json.contains ("lockState") || copy.json.contains ("playlistTakeLanes") || copy.json.contains ("recordOwnNotes"))
                 rollup030Result = "ERROR step-7 items";
-            else if (const auto& m16 = parsed["mixer"][16]["effects"];
+            else if (const Spread16 m16 { parsed, spread16 };
                      ! said ("Crest Compressor's styles play their earlier laws") || ! said ("Crest Compressor's FET law")
                      || ! said ("Ridge Strip's measured SSL 4K G / 4K E filters") || ! said ("Echoform's Timeless 3 line law")
                      || ! said ("Lock states of effect slots and Playlist tracks") || copy.json.contains ("playlistTrackSoloLocks")
                      || m16[1]["params"].size() > lynx::dyn::crest::busLaw || m16[2]["params"].size() > lynx::dyn::crest::busLaw
                      || m16[3]["params"].size() > lynx::mixsuite::ridge::k4Pink || m16[4]["params"].size() > lynx::echosuite::echoform::revision)
                 rollup030Result = "ERROR step-8 items";
-            else if (const auto& m16 = parsed["mixer"][16]["effects"];
+            else if (const Spread16 m16 { parsed, spread16 };
                      ! said ("Ember's Saturn styles") || ! said ("Prism Multiband's Pro-MB band law") || ! said ("The Limiter's L2 law")
                      || ! said ("Glow Leveler's cell law") || ! said ("Reeverb 2's measured direct sound") || ! said ("Quell's zero law")
                      || ! said ("Facet EQ's all-pass dispersion") || ! said ("Echoform's H-Delay loop law")
@@ -7843,14 +10760,14 @@ private:
                      || m16[9]["params"].size() > lynx::reeverb2DirectLaw || m16[10]["params"].size() > lynx::voicetools::quell::zeroLaw
                      || m16[11]["params"].size() > lynx::facet::autoThresholdParam0 || m16[12]["params"].size() > lynx::echosuite::echoform::revision)
                 rollup030Result = "ERROR step-9 items";
-            else if (const auto& m16 = parsed["mixer"][16]["effects"];
+            else if (const Spread16 m16 { parsed, spread16 };
                      ! said ("Apex Limiter's styles") || ! said ("Sentry Gate plays its earlier") || ! said ("LuxeVerb's Space engine plays")
                      || ! said ("Echoform's ValhallaDelay loop law") || ! said ("Spiral Echo's Measured loop") || ! said ("{0} scene follow action")
                      || m16[13]["params"].size() > lynx::apex::pRevision || m16[14]["params"].size() > (int) lynx::dyn::sentry::revision
                      || m16[15]["params"].size() > lynx::luxeVerbSpaceDucking || m16[16]["params"].size() > lynx::echosuite::echoform::revision
                      || m16[17]["params"].size() > (int) lynx::echosuite::spiral::rateLaw || parsed["clipGrid"]["scenes"][0].hasProperty ("follow"))
                 rollup030Result = "ERROR step-10 items";
-            else if (const auto& m16 = parsed["mixer"][16]["effects"];
+            else if (const Spread16 m16 { parsed, spread16 };
                      ! said ("Horizon plays its earlier") || ! said ("Nebula's classic modes") || ! said ("Orbit plays its own voices")
                      || ! said ("Prism Multiband's C4 law") || ! said ("Compressor's Renaissance law") || ! said ("Quell's NS1 law")
                      || ! said ("Gemini Doubler's splice law") || ! said ("LYNX Tune's Waves Tune") || ! said ("Facet EQ's PuigTec law")
@@ -7861,7 +10778,7 @@ private:
                      || m16[24]["params"].size() > (int) lynx::voicetools::gemini::spliceLaw || m16[25]["params"].size() > (int) lynx::lynxtune::wavesLaw
                      || m16[26]["params"].size() > lynx::facet::autoThresholdParam0)
                 rollup030Result = "ERROR step-11 items";
-            else if (const auto& m16 = parsed["mixer"][16]["effects"];
+            else if (const Spread16 m16 { parsed, spread16 };
                      ! said ("Facet EQ's Waves design law") || ! said ("Compressor's Vox law") || ! said ("Compressor's bus law")
                      || ! said ("Compressor's channel EQ") || ! said ("Prism Multiband's floating bands") || ! said ("Hush De-esser's Renaissance law")
                      || ! said ("Low Lifter's bass law") || ! said ("Aether's Vitamin law") || ! said ("Ridge Strip's omni law")
@@ -7873,7 +10790,7 @@ private:
                      || m16[35]["params"].size() > (int) lynx::mixsuite::ridge::k4Pink || m16[36].hasProperty ("displayView")
                      || copy.json.contains ("\"zipped\""))
                 rollup030Result = "ERROR step-12 items";
-            else if (const auto& m16 = parsed["mixer"][16]["effects"];
+            else if (const Spread16 m16 { parsed, spread16 };
                      ! said ("Facet EQ's API-560 law") || ! said ("Compressor's RVox type") || ! said ("Compressor's gate")
                      || ! said ("Ridge Strip's G-Channel EQ law") || ! said ("The Current mixer track shows as an ordinary insert")
                      || m16[37]["params"].size() > lynx::facet::autoThresholdParam0 || m16[38]["params"].size() > lynx::compressorRenLaw
@@ -7885,7 +10802,7 @@ private:
                      ! laid.ok || laid.json.contains ("windowLayout")
                      || std::none_of (laid.lost.begin(), laid.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith ("The window layout saved"); }))
                 rollup030Result = "ERROR step-13 window layout";
-            else if (const auto& m16 = parsed["mixer"][16]["effects"];
+            else if (const Spread16 m16 { parsed, spread16 };
                      ! said ("Effector's Kilohearts laws") || ! said ("Launched pattern clips play without their pattern's events")
                      || m16[40]["params"].size() > lynx::khsdsp::lawParam || parsed["patterns"][0]["events"].size() != 1)
                 rollup030Result = juce::String ("ERROR step-14 items (") + (said ("Effector's Kilohearts laws") ? "" : "no Kilohearts line, ")
@@ -7912,6 +10829,2327 @@ private:
                                 || t.startsWith ("Effector's Kilohearts") || t.startsWith ("Launched pattern clips");
                      }))
                 rollup030Result = "ERROR a plain project reports a loss it does not have";
+        }
+
+        // rollup 0.1.31 step 1 (round 190no): File › "Save a copy for an older LYNX" for 0.1.30 drops or converts what the
+        // 0.1.31 rounds save (190ni LYNX Model, 190nh Kilohearts part-2 laws, 190ne track clips, 190nc Solo / Cue); round
+        // 190nb's laws (0.1.30 has them) stay; the copy for 0.1.28 runs this step first; a plain project loses nothing
+        juce::String rollup031Result = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            lynx::ChannelDef model;
+            model.name = "Bars";
+            model.instrument = lynx::InstrumentKind::lynxModel;
+            model.modelParams = { 0.0f, 0.5f, 0.3f };
+            song.channels.push_back (model);
+            auto comb = lynx::makeEffectSlot (lynx::EffectKind::effector);
+            comb.params[(std::size_t) lynx::khsdsp::lawParam] = lynx::khsdsp::lawValue (lynx::khsdsp::Law::comb);
+            comb.params[(std::size_t) lynx::khsdsp::valueParam] = 0.4f;
+            auto resonator = lynx::makeEffectSlot (lynx::EffectKind::effector);
+            resonator.params[(std::size_t) lynx::khsdsp::lawParam] = lynx::khsdsp::lawValue (lynx::khsdsp::Law::resonator);
+            resonator.params[(std::size_t) lynx::khsdsp::valueParam] = 0.5f;
+            song.mixer[3].effects.push_back (comb);      // [0]
+            song.mixer[3].effects.push_back (resonator); // [1]
+            song.patterns[0].trackClip = true;
+            if (song.playlistTracks.empty())
+                song.playlistTracks.resize (1);
+            song.playlistTracks[0].ownClips = true;
+            lynx::launcher::ensureGrid (song);
+            song.clipGrid->cue.cueMode = true;
+            song.clipGrid->cue.out = 2;
+            song.mixer[2].cue = true;
+
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+            const auto older = lynx::olderlynx::forRelease (song, "0.1.28");
+            juce::String why;
+            const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+            const auto count = [] (const lynx::olderlynx::Copy& c, const char* start) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [start] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (start); });
+            };
+            const auto parsed = juce::JSON::parse (copy.json);
+            const auto& fx = parsed["mixer"][3]["effects"];
+            juce::String bars;
+            if (const auto* channels = parsed["channels"].getArray())
+                for (const auto& c : *channels)
+                    if (c["name"].toString() == "Bars")
+                        bars = c["instrument"].toString() + (c.hasProperty ("modelParams") ? "+params" : "");
+            const char* lines[] = { "LYNX Model is not in this release", "Effector's newer Kilohearts laws", "{0} track clip(s) show as ordinary patterns",
+                                    "Live's Solo/Cue settings" };
+            if (! copy.ok || ! back)
+                rollup031Result = "ERROR copy " + copy.error + why;
+            else if (! parsed["savedBy"].toString().equalsIgnoreCase ("0.1.30") || lynx::olderlynx::releases()[3] != "0.1.30") // (rollup 0.1.32: 0.1.31 is [0]; rollup 0.1.33, round 190tf: 0.1.32 is [0]; rollup 0.1.34, round 190vo: 0.1.33 is [0])
+                rollup031Result = "ERROR release list / stamp";
+            else if (bars != "sampler")
+                rollup031Result = "ERROR LYNX Model channel: " + bars;
+            else if (fx[0]["params"].size() > lynx::khsdsp::lawParam || fx[1]["params"].size() <= lynx::khsdsp::lawParam
+                     || lynx::khsdsp::lawOf ((float) (double) fx[1]["params"][lynx::khsdsp::lawParam]) != lynx::khsdsp::Law::resonator)
+                rollup031Result = "ERROR Kilohearts laws (comb params " + juce::String (fx[0]["params"].size()) + ")";
+            else if (copy.json.contains ("\"trackClip\"") || copy.json.contains ("playlistOwnClips") || parsed["clipGrid"].hasProperty ("cue")
+                     || parsed["mixer"][2].hasProperty ("cue"))
+                rollup031Result = "ERROR 0.1.31 keys left in the copy";
+            else if (std::any_of (std::begin (lines), std::end (lines), [&] (const char* l) { return count (copy, l) != 1 || count (older, l) != 1; }))
+                rollup031Result = "ERROR loss lines (each once, in both copies)";
+            else if (! older.ok || older.json.contains ("lynxmodel") || juce::JSON::parse (older.json)["mixer"][3]["effects"][1]["params"].size() > lynx::khsdsp::lawParam
+                     || count (older, "Effector's Kilohearts laws") != 1)
+                rollup031Result = "ERROR copy for 0.1.28 after the 0.1.30 step";
+            else if (const auto plain = lynx::olderlynx::forRelease (lynx::Song::makeDefault(), "0.1.30"); ! plain.ok || ! plain.lost.empty())
+                rollup031Result = "ERROR a plain project loses something in the copy for 0.1.30";
+        }
+
+        // rollup 0.1.31 step 2 (round 190nv): what the step's rounds save needs nothing in the copies for 0.1.30 / 0.1.28 —
+        // 190ns's Created date (#231, ProjectInfo.created: 0.1.30 reads it), its linked audio track ⇄ insert names and
+        // colours (#235: the same mixerTrack / name / colour fields; only the syncing is new), 190nq's "(target deleted)"
+        // automation names (#226: text) — and 190np's onboarding, 190nq's ruler / fade switches and 190nr's installed-files
+        // list live in the profile, never in a project. Checked: the copy keeps them, reports no loss and has every key of
+        // the project (the copy keeps every key the project has, none dropped or renamed)
+        juce::String rollup031s2Result = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            song.info.created = 1763600000.0;
+            if (song.mixer.size() < 3)
+                song.mixer.resize (3);
+            song.playlistTracks.resize (std::max<std::size_t> (2, song.playlistTracks.size()));
+            auto& vox = song.playlistTracks[1];
+            vox.mode = lynx::PlaylistTrackMode::audio;
+            vox.mixerTrack = 2;
+            vox.name = song.mixer[2].name = "Vox";
+            vox.colour = song.mixer[2].colour = 0xff8040c0;
+            song.patterns[0].name = lynx::mixerops::targetDeletedName ("BEAT BUS - Send level");
+            const auto keysOf = [] (const juce::var& v) {
+                std::set<juce::String> keys;
+                std::function<void (const juce::var&, const juce::String&)> walk = [&] (const juce::var& x, const juce::String& path) {
+                    if (auto* o = x.getDynamicObject())
+                        for (const auto& p : o->getProperties())
+                        {
+                            if (path.isEmpty() && (p.name.toString() == "savedBy" || p.name.toString() == "copiedFrom")) // (the copy's stamp)
+                                continue;
+                            keys.insert (path + "/" + p.name.toString());
+                            walk (p.value, path + "/" + p.name.toString());
+                        }
+                    else if (auto* a = x.getArray())
+                        for (const auto& e : *a)
+                            walk (e, path + "[]");
+                };
+                walk (v, {});
+                return keys;
+            };
+            const auto original = juce::JSON::parse (lynx::ProjectFile::toJson (song));
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                juce::String why;
+                const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                if (! copy.ok || ! back)
+                    rollup031s2Result = juce::String ("ERROR copy ") + release + " " + copy.error + why;
+                else if (back->info.created != song.info.created)
+                    rollup031s2Result = juce::String ("ERROR Created date in the copy for ") + release;
+                else if (back->playlistTracks.size() < 2 || back->playlistTracks[1].mixerTrack != 2 || back->playlistTracks[1].colour != vox.colour
+                         || back->playlistTracks[1].name != "Vox" || back->mixer[2].colour != vox.colour || back->mixer[2].name != "Vox")
+                    rollup031s2Result = juce::String ("ERROR linked track / insert in the copy for ") + release;
+                else if (back->patterns[0].name != song.patterns[0].name)
+                    rollup031s2Result = juce::String ("ERROR automation name in the copy for ") + release;
+                else if (! copy.lost.empty())
+                    rollup031s2Result = juce::String ("ERROR loss lines in the copy for ") + release + ": " + juce::String (copy.lost.front().text);
+                else if (const auto kept = keysOf (juce::JSON::parse (copy.json)), all = keysOf (original); juce::String (release) == "0.1.30" && kept != all)
+                {
+                    juce::StringArray diff;
+                    for (const auto& k : all)
+                        if (kept.count (k) == 0)
+                            diff.add ("-" + k);
+                    for (const auto& k : kept)
+                        if (all.count (k) == 0)
+                            diff.add ("+" + k);
+                    rollup031s2Result = "ERROR keys differ in the copy for 0.1.30: " + diff.joinIntoString (" ").substring (0, 300);
+                }
+                if (rollup031s2Result != "OK")
+                    break;
+            }
+        }
+
+        // rollup 0.1.31 step 3 (round 190ny): the copies for 0.1.30 / 0.1.28 drop what this step's rounds save and nothing
+        // else — 190nu's key markers' keys ("markerKeys" beside each pattern's marker list; the markers and their names
+        // stay) and 190nw's tracker view settings (root "tracker"; the notes are the patterns' own) — each with its one
+        // line, in both copies; 190nx (offline switch, --demo) and 190nt (site) save nothing in a project
+        juce::String rollup031s3Result = "OK";
+        {
+            using namespace lynx::keyregions;
+            auto song = lynx::Song::makeDefault();
+            auto& p = song.patterns[(std::size_t) song.currentPattern];
+            p.markers.push_back ({ 2 * lynx::ppq, "Verse", 0, 4 });
+            addKeyMarker (p, 0, { State::key, { 9, flScaleNamed ("Minor Harmonic") } });
+            addKeyMarker (p, 4 * lynx::ppq, { State::key, { 2, flScaleNamed ("Other Dorian") } });
+            for (int c = 0; c < 2; ++c)
+                song.channels.emplace_back().name = "S3-" + std::to_string (c);
+            lynx::uids::normalize (song);
+            song.tracker.rowsPerBeat = 6;
+            song.tracker.showPan = true;
+            song.tracker.groups.push_back ({ "Pair", { song.channels[song.channels.size() - 2].uid, song.channels.back().uid } });
+            const auto keysOf = [] (const juce::var& v) {
+                std::set<juce::String> keys;
+                std::function<void (const juce::var&, const juce::String&)> walk = [&] (const juce::var& x, const juce::String& path) {
+                    if (auto* o = x.getDynamicObject())
+                        for (const auto& prop : o->getProperties())
+                        {
+                            if (path.isEmpty() && (prop.name.toString() == "savedBy" || prop.name.toString() == "copiedFrom")) // (the copy's stamp)
+                                continue;
+                            keys.insert (path + "/" + prop.name.toString());
+                            walk (prop.value, path + "/" + prop.name.toString());
+                        }
+                    else if (auto* a = x.getArray())
+                        for (const auto& e : *a)
+                            walk (e, path + "[]");
+                };
+                walk (v, {});
+                return keys;
+            };
+            const auto json = lynx::ProjectFile::toJson (song);
+            auto expected = keysOf (juce::JSON::parse (json));
+            for (auto it = expected.begin(); it != expected.end();)
+                it = it->startsWith ("/tracker") || it->contains ("/markerKeys") ? expected.erase (it) : std::next (it);
+            const char* lines[] = { "key marker(s) in the Piano roll", "The tracker's view settings" };
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                juce::String why;
+                const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                const auto count = [&copy] (const char* l) {
+                    return (int) std::count_if (copy.lost.begin(), copy.lost.end(), [l] (const lynx::olderlynx::Loss& x) { return juce::String (x.text).contains (l); });
+                };
+                if (! copy.ok || ! back)
+                    rollup031s3Result = juce::String ("ERROR copy ") + release + " " + copy.error + why;
+                else if (copy.json.contains ("markerKeys") || copy.json.contains ("\"tracker\""))
+                    rollup031s3Result = juce::String ("ERROR 0.1.31 keys left in the copy for ") + release;
+                else if (std::any_of (std::begin (lines), std::end (lines), [&] (const char* l) { return count (l) != 1; }))
+                    rollup031s3Result = juce::String ("ERROR loss lines in the copy for ") + release + " (" + juce::String ((int) copy.lost.size()) + ")";
+                else if (const auto& bp = back->patterns[(std::size_t) back->currentPattern];
+                         bp.markers.size() != p.markers.size() || bp.notes != p.notes
+                         || std::any_of (bp.markers.begin(), bp.markers.end(), [] (const lynx::Marker& m) { return keyOf (m).has_value(); }))
+                    rollup031s3Result = juce::String ("ERROR markers / notes in the copy for ") + release;
+                else if (juce::String (release) == "0.1.30" && (copy.lost.size() != 2 || keysOf (juce::JSON::parse (copy.json)) != expected))
+                    rollup031s3Result = "ERROR the copy for 0.1.30 drops more than the two (" + juce::String ((int) copy.lost.size()) + " lines)";
+                if (rollup031s3Result != "OK")
+                    break;
+            }
+        }
+
+        // round chord2_190nu (discussion #105): the Piano roll's key markers come back from a project (their keys beside the
+        // marker list, so older releases keep the markers), the copy for 0.1.30 / 0.1.28 drops the keys with a line, and
+        // a MIDI file carries them as key signatures (with the exact scale in a "Key: ..." marker meta event)
+        juce::String keys190nuResult = "OK";
+        {
+            using namespace lynx::keyregions;
+            auto song = lynx::Song::makeDefault();
+            auto& p = song.patterns[(std::size_t) song.currentPattern];
+            const auto bar = 4 * lynx::ppq;
+            const lynx::projectkey::Key dorian { 2, flScaleNamed ("Other Dorian") }, harmonic { 0, flScaleNamed ("Minor Harmonic") };
+            p.markers.push_back ({ bar / 2, "Verse", 0, 4 });
+            addKeyMarker (p, 0, { State::key, dorian });
+            addKeyMarker (p, bar, { State::key, harmonic });
+            addKeyMarker (p, 2 * bar, { State::none, {} });
+            lynx::Note n;
+            n.key = 62;
+            n.length = lynx::ppq;
+            p.notes.push_back (n);
+            p.lengthTicks = 3 * bar; // (a MIDI file gets the key changes within the pattern's length)
+            juce::String why;
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            bool oldShape = true; // (every marker array as 0.1.30 reads it: 4 or 5 items)
+            const auto parsedJson = juce::JSON::parse (json); // (kept: operator[] refers into it)
+            if (auto* patterns = parsedJson["patterns"].getArray())
+                for (const auto& pv : *patterns)
+                    if (auto* ms = pv["markers"].getArray())
+                        for (const auto& m : *ms)
+                            oldShape = oldShape && m.isArray() && (m.size() == 4 || m.size() == 5);
+            const auto for130 = lynx::olderlynx::forRelease (song, "0.1.30");
+            const auto for128 = lynx::olderlynx::forRelease (song, "0.1.28");
+            const auto copy130 = for130.ok ? lynx::ProjectFile::fromJson (for130.json, why) : std::optional<lynx::Song> {};
+            const auto said = std::any_of (for130.lost.begin(), for130.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("key marker(s)"); });
+            const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("lynx-keys190nu.mid");
+            juce::String midiError;
+            const auto saved = lynx::MidiFileIo::savePattern (song, song.currentPattern, file, midiError);
+            const auto parsed = saved ? lynx::MidiFileIo::parseFile (file, midiError) : std::nullopt;
+            const auto loaded = saved ? lynx::MidiFileIo::loadSong (file, midiError) : std::nullopt;
+            file.deleteFile();
+            const auto& bp = back ? back->patterns[(std::size_t) back->currentPattern] : p;
+            if (! back || bp.markers != p.markers)
+                keys190nuResult = "ERROR project round trip " + why;
+            else if (! oldShape)
+                keys190nuResult = "ERROR marker arrays an older release skips";
+            else if (! copy130 || for130.json.contains ("markerKeys") || ! said || ! for128.ok || for128.json.contains ("markerKeys"))
+                keys190nuResult = "ERROR copy for 0.1.30 / 0.1.28";
+            else if (const auto& cp = copy130->patterns[(std::size_t) copy130->currentPattern];
+                     cp.markers.size() != 4 || cp.markers[0].name != "D Other Dorian" || cp.markers[0].action != lynx::Marker::keyScale || keyOf (cp.markers[0]))
+                keys190nuResult = "ERROR the copy's markers";
+            else if (! parsed || parsed->keys.size() != 2 || parsed->keys[0].tick != 0 || parsed->keys[0].flScale != dorian.flScale || parsed->keys[0].root != 2
+                     || parsed->keys[1].tick != bar || parsed->keys[1].flScale != harmonic.flScale)
+                keys190nuResult = "ERROR MIDI key signatures " + midiError;
+            else if (! loaded || ! (lynx::projectkey::get (*loaded) == dorian) || ! (stateAt (loaded->patterns[0], bar).value == harmonic))
+                keys190nuResult = "ERROR MIDI file opened as a project " + midiError;
+        }
+
+        // round 190oc: the copy for 0.1.30 cuts Helix round 4's block (revision 4 back to 3; a loss line only when a unison
+        // or reverse grains play) and the Kilohearts Nonlinear Filter law (code 49, its own loss line); the copy for 0.1.28
+        // still turns Helix into an empty Sampler after it; a Helix channel of revision 4 at the block's defaults loses nothing
+        juce::String helix4khs190ocResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            if (song.mixer.size() < 3)
+                song.mixer.resize (3);
+            lynx::ChannelDef plain, swarm;
+            plain.name = "Plain", swarm.name = "Swarm";
+            plain.instrument = swarm.instrument = lynx::InstrumentKind::helix;
+            const auto d = lynx::helixDefaults();
+            plain.modelParams = swarm.modelParams = d;
+            swarm.modelParams[(std::size_t) (lynx::wt::ext4Base + lynx::wt::ext4::grainUnison)] = 5.0f;
+            swarm.modelParams[(std::size_t) (lynx::wt::ext4Base + lynx::wt::ext4::grainReverse)] = 0.4f;
+            song.channels.push_back (plain);
+            song.channels.push_back (swarm);
+            auto nlf = lynx::makeEffectSlot (lynx::EffectKind::effector);
+            nlf.params[(std::size_t) lynx::khsdsp::lawParam] = lynx::khsdsp::lawValue (lynx::khsdsp::Law::nonlinearFilter);
+            nlf.params[(std::size_t) lynx::khsdsp::valueParam + 2] = 0.5f;
+            song.mixer[2].effects.push_back (nlf);
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+            const auto older = lynx::olderlynx::forRelease (song, "0.1.28");
+            const auto count = [] (const lynx::olderlynx::Copy& c, const char* start) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [start] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (start); });
+            };
+            const auto parsed = juce::JSON::parse (copy.json);
+            int helixCut = 0, revisions3 = 0;
+            juce::String lossDetail;
+            for (const auto& l : copy.lost)
+                if (juce::String (l.text).startsWith ("Helix's unison"))
+                    lossDetail = l.detail;
+            if (const auto* channels = parsed["channels"].getArray())
+                for (const auto& c : *channels)
+                    if (c["instrument"].toString() == "helix")
+                    {
+                        auto values = juce::StringArray::fromTokens (c["modelParams"].toString(), " ", "");
+                        values.removeEmptyStrings();
+                        helixCut += values.size() == lynx::wt::ext4Base ? 1 : 0;
+                        revisions3 += values.size() > lynx::wt::extBase && values[lynx::wt::extBase].getFloatValue() == 3.0f ? 1 : 0;
+                    }
+            if (! copy.ok || ! older.ok)
+                helix4khs190ocResult = "ERROR copy " + copy.error + older.error;
+            else if (helixCut != 2 || revisions3 != 2)
+                helix4khs190ocResult = "ERROR Helix block in the copy (cut " + juce::String (helixCut) + ", revision 3 " + juce::String (revisions3) + ")";
+            else if (count (copy, "Helix's unison") != 1 || ! lossDetail.contains ("Swarm") || lossDetail.contains ("Plain"))
+                helix4khs190ocResult = "ERROR Helix loss line: " + lossDetail;
+            else if (parsed["mixer"][2]["effects"][0]["params"].size() > lynx::khsdsp::lawParam || count (copy, "Effector's Kilohearts Nonlinear Filter") != 1
+                     || count (copy, "Effector's newer Kilohearts laws") != 0)
+                helix4khs190ocResult = "ERROR Nonlinear Filter law in the copy";
+            else if (older.json.contains ("\"helix\"") || count (older, "Helix is not in this release") != 1)
+                helix4khs190ocResult = "ERROR copy for 0.1.28 after the 0.1.30 step";
+        }
+
+        // rollup 0.1.31 step 4 (round 190oi): the copies for 0.1.30 / 0.1.28 of a project with everything step 4 brought:
+        // 190oc's Helix round-4 block and Effector law 49 (each one line), 190od's slide of the note properties (#236: the
+        // key goes; one line counting only slide notes that move something), 190od's #239 colours and icons by name and a
+        // #238 "no colour" channel (ordinary project data: kept as they are), 190nz's clipboard (no project data), 190oa's
+        // main (monitor) volume and Gross Beat's scratch offset (merge 4; its window places are not in a copy: the copy is
+        // the song's JSON without the window layout). The 0.1.30 copy keeps every key but "slideNoteProps" and "mainVolume";
+        // a project whose slide notes move nothing, or saved before #236, gets no slide line
+        juce::String rollup031s4Result = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            if (song.mixer.size() < 3)
+                song.mixer.resize (3);
+            song.slideNoteProps = true;
+            lynx::ChannelDef bass, lead, swarm, plain;
+            bass.name = "Bass 808", lead.name = "Lead", swarm.name = "Swarm", plain.name = "No colour";
+            swarm.instrument = lynx::InstrumentKind::helix;
+            swarm.modelParams = lynx::helixDefaults();
+            swarm.modelParams[(std::size_t) (lynx::wt::ext4Base + lynx::wt::ext4::specUnison)] = 4.0f;
+            for (auto* c : { &bass, &lead, &swarm, &plain })
+                song.channels.push_back (*c);
+            const int bassIndex = (int) song.channels.size() - 4, leadIndex = bassIndex + 1;
+            auto nlf = lynx::makeEffectSlot (lynx::EffectKind::effector);
+            nlf.params[(std::size_t) lynx::khsdsp::lawParam] = lynx::khsdsp::lawValue (lynx::khsdsp::Law::nonlinearFilter);
+            song.mixer[2].effects.push_back (nlf);
+            // merge 4 (190oa): the toolbar's main (monitor) volume off 0 dB and Gross Beat's scratch offset set (DF-21, DP-8)
+            song.mainVolume = 0.5f;
+            auto gross = lynx::makeEffectSlot (lynx::EffectKind::grossBeat);
+            gross.params[8] = 0.25f;
+            song.mixer[2].effects.push_back (gross);
+            lynx::autolook::Rules rules;
+            rules.on = true;
+            rules.list.push_back ({ "bass", lynx::autolook::Match::contains, 0xFF2266AAu, 7, lynx::autolook::everything });
+            const auto coloured = lynx::autolook::applyAll (song, rules);
+            auto& p = song.patterns[(std::size_t) song.currentPattern];
+            const auto note = [] (int channel, juce::int64 start, int key, float velocity, float pan, bool slide) {
+                lynx::Note n;
+                n.channel = channel, n.start = start, n.length = lynx::ppq, n.key = key, n.velocity = velocity, n.pan = pan, n.slide = slide;
+                return n;
+            };
+            p.notes.push_back (note (bassIndex, 0, 36, 0.78f, 0.0f, false));
+            p.notes.push_back (note (bassIndex, lynx::ppq / 2, 43, 0.3f, 0.0f, true));      // moves the velocity
+            p.notes.push_back (note (bassIndex, lynx::ppq, 41, 0.78f, -0.5f, true));        // moves the pan
+            p.notes.push_back (note (leadIndex, 0, 60, 0.78f, 0.0f, false));
+            p.notes.push_back (note (leadIndex, lynx::ppq / 2, 64, 0.78f, 0.0f, true));     // pitch only: sounds the same in 0.1.30
+            p.sortNotes(); // (the order a project reads back in)
+            lynx::uids::normalize (song);
+            const auto keysOf = [] (const juce::var& v) {
+                std::set<juce::String> keys;
+                std::function<void (const juce::var&, const juce::String&)> walk = [&] (const juce::var& x, const juce::String& path) {
+                    if (auto* o = x.getDynamicObject())
+                        for (const auto& prop : o->getProperties())
+                        {
+                            if (path.isEmpty() && (prop.name.toString() == "savedBy" || prop.name.toString() == "copiedFrom"))
+                                continue;
+                            keys.insert (path + "/" + prop.name.toString());
+                            walk (prop.value, path + "/" + prop.name.toString());
+                        }
+                    else if (auto* a = x.getArray())
+                        for (const auto& e : *a)
+                            walk (e, path + "[]");
+                };
+                walk (v, {});
+                return keys;
+            };
+            auto expected = keysOf (juce::JSON::parse (lynx::ProjectFile::toJson (song)));
+            const auto hadKey = expected.erase ("/slideNoteProps") == 1 && expected.erase ("/mainVolume") == 1;
+            const auto countOf = [] (const lynx::olderlynx::Copy& c, const char* start) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [start] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (start); });
+            };
+            const char* slideLine = "{0} slide note(s) move only the pitch";
+            if (coloured != 1 || ! hadKey)
+                rollup031s4Result = "ERROR set-up (coloured " + juce::String (coloured) + ")";
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (rollup031s4Result != "OK")
+                    break;
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                juce::String why;
+                const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                juce::String slideDetail;
+                for (const auto& l : copy.lost)
+                    if (juce::String (l.text).startsWith (slideLine))
+                        slideDetail = l.detail;
+                const auto is130 = juce::String (release) == "0.1.30";
+                if (! copy.ok || ! back)
+                    rollup031s4Result = juce::String ("ERROR copy ") + release + " " + copy.error + why;
+                else if (copy.json.contains ("slideNoteProps") || back->slideNoteProps)
+                    rollup031s4Result = juce::String ("ERROR slideNoteProps left in the copy for ") + release;
+                else if (countOf (copy, slideLine) != 1 || slideDetail != "2")
+                    rollup031s4Result = juce::String ("ERROR the slide line in the copy for ") + release + " (" + slideDetail + ")";
+                else if (countOf (copy, "Effector's Kilohearts Nonlinear Filter") != 1 || (is130 && countOf (copy, "Helix's unison") != 1)
+                         || (! is130 && countOf (copy, "Helix is not in this release") != 1))
+                    rollup031s4Result = juce::String ("ERROR 190oc's lines in the copy for ") + release;
+                else if (countOf (copy, "The main (monitor) volume") != 1 || countOf (copy, "Gross Beat's scratch offset") != 1
+                         || copy.json.contains ("mainVolume") || juce::JSON::parse (copy.json)["mixer"][2]["effects"][1]["params"].size() != 8)
+                    rollup031s4Result = juce::String ("ERROR 190oa's main volume / Gross Beat offset in the copy for ") + release;
+                else if (back->patterns[(std::size_t) back->currentPattern].notes != p.notes)
+                    rollup031s4Result = juce::String ("ERROR the notes in the copy for ") + release;
+                else if (back->channels[(std::size_t) bassIndex].colour != 0xFF2266AAu || back->channels[(std::size_t) bassIndex].icon != 7
+                         || back->channels[(std::size_t) bassIndex + 3].colour != 0 || back->channels[(std::size_t) leadIndex].colour != song.channels[(std::size_t) leadIndex].colour)
+                    rollup031s4Result = juce::String ("ERROR #239 / #238 colours in the copy for ") + release;
+                else if (is130 && (copy.lost.size() != 5 || keysOf (juce::JSON::parse (copy.json)) != expected))
+                    rollup031s4Result = "ERROR the copy for 0.1.30 drops more than step 4's five (" + juce::String ((int) copy.lost.size()) + " lines)";
+            }
+            // slide notes that move nothing, and a project saved before #236 (key off): no slide line
+            if (rollup031s4Result == "OK")
+            {
+                auto still = song;
+                auto& sp = still.patterns[(std::size_t) still.currentPattern];
+                sp.notes.erase (std::remove_if (sp.notes.begin(), sp.notes.end(), [bassIndex] (const lynx::Note& n) { return n.slide && n.channel == bassIndex; }), sp.notes.end());
+                auto before = song;
+                before.slideNoteProps = false;
+                const auto a = lynx::olderlynx::forRelease (still, "0.1.30"), b = lynx::olderlynx::forRelease (before, "0.1.30");
+                if (! a.ok || ! b.ok || countOf (a, slideLine) != 0 || countOf (b, slideLine) != 0)
+                    rollup031s4Result = "ERROR a slide line where nothing moves";
+            }
+        }
+
+        // rollup 0.1.31 step 5 (round 190or): Save a copy for 0.1.30 / 0.1.28 with everything step 5 saves. 190ol's sections
+        // (plain markers at their starts, one view line); 190ol's Simple time signature changes (ordinary signature markers
+        // 0.1.30 has: kept, n/1 and 7/8 included); 190oh's wrapper GUI flags on a channel's plugin and an insert's plugin (keys
+        // dropped, one view line naming both); gap190og's transport mappings (the Overdub key mapping dropped with a line,
+        // the Play one kept); 190ob's tracker volume automation (a channel Volume multiplier clip: kept point for point);
+        // 190on's stacked lanes and palette are profile settings and 190og's .flm export keeps no settings (the song is the
+        // same after an export). The 0.1.30 copy keeps every key but the three dropped ones and has exactly three lines
+        const auto autolinks190ovResult = runAutoLinks190ovCheck(); // round 190ov (src/AutoLinks190ovCheck.inc)
+        juce::String rollup031s5Result = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            if (song.mixer.size() < 3)
+                song.mixer.resize (3);
+            // 190ol: two sections; Simple signature changes at the start (5/1, BandLab's n/1: the song's meter) and on bar 9 (7/8:
+            // a signature marker)
+            lynx::sections::add (song, "Intro");
+            lynx::sections::add (song, "Verse");
+            lynx::signatureedit::set (song, 0, 5, 1);
+            lynx::signatureedit::set (song, song.barAt (0).tick + 8 * 5 * lynx::ppq * 4, 7, 8);
+            std::vector<lynx::Marker> signatures;
+            for (const auto& m : song.markers())
+                if (m.isSignature())
+                    signatures.push_back (m);
+            // 190oh: a plugin channel with DPI aware off, an insert plugin with Scale editor dimensions on
+            lynx::ChannelDef synth;
+            synth.name = "Old Synth";
+            synth.instrument = lynx::InstrumentKind::plugin;
+            synth.plugin.id = "VST3:old-synth";
+            synth.plugin.name = "Old Synth";
+            synth.plugin.dpiAware = false;
+            synth.smartDisable = true; // (merge 6, 190ok D2: dropped without a line)
+            song.channels.push_back (synth);
+            const auto synthIndex = (int) song.channels.size() - 1;
+            lynx::EffectSlot fx;
+            fx.kind = lynx::EffectKind::plugin;
+            fx.plugin.id = "VST3:tiny-eq";
+            fx.plugin.name = "Tiny EQ";
+            fx.plugin.scaleEditorDimensions = true;
+            song.mixer[2].effects.push_back (fx);
+            auto ember = lynx::makeEffectSlot (lynx::EffectKind::ember); // (merge 6, 190ok D3: engine revision 2 -> 1 in the copies)
+            song.mixer[2].effects.push_back (ember);
+            // gap190og: a key mapped to Arrangement Overdub (newer) and one to Play (0.1.30 has it)
+            lynx::RemoteMapping overdub, play;
+            overdub.source = play.source = lynx::RemoteMapping::Source::key;
+            overdub.key = 'O', overdub.action = lynx::RemoteAction::overdub;
+            play.key = 'P', play.action = lynx::RemoteAction::play;
+            song.remoteMappings = { overdub, play };
+            // 190ob: the tracker import's volume automation (the channel's Levels "Volume multiplier", 5000 = 100 %)
+            lynx::Automation volume;
+            volume.name = "Old Synth volume (ch 1)";
+            volume.target.kind = lynx::AutomationTargetKind::channelAdjust;
+            volume.target.index = synthIndex;
+            volume.target.param = lynx::leveladjust::volume;
+            volume.points = { { 0, 0.5f }, { lynx::ppq, 0.25f }, { 2 * lynx::ppq, 0.4f } };
+            song.automations.push_back (volume);
+            lynx::uids::normalize (song);
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto keysOf = [] (const juce::var& v) {
+                std::set<juce::String> keys;
+                std::function<void (const juce::var&, const juce::String&)> walk = [&] (const juce::var& x, const juce::String& path) {
+                    if (auto* o = x.getDynamicObject())
+                        for (const auto& prop : o->getProperties())
+                        {
+                            if (path.isEmpty() && (prop.name.toString() == "savedBy" || prop.name.toString() == "copiedFrom"))
+                                continue;
+                            keys.insert (path + "/" + prop.name.toString());
+                            walk (prop.value, path + "/" + prop.name.toString());
+                        }
+                    else if (auto* a = x.getArray())
+                        for (const auto& e : *a)
+                            walk (e, path + "[]");
+                };
+                walk (v, {});
+                return keys;
+            };
+            auto expected = keysOf (juce::JSON::parse (json));
+            const auto hadKeys = expected.erase ("/arrangements[]/sections") == 1 && expected.erase ("/channels[]/plugin/dpiAware") == 1
+                                 && expected.erase ("/mixer[]/effects[]/plugin/scaleEditorDimensions") == 1 && expected.erase ("/channels[]/smartDisable") == 1;
+            const auto countOf = [] (const lynx::olderlynx::Copy& c, const char* start) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [start] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (start); });
+            };
+            const auto detailOf = [] (const lynx::olderlynx::Copy& c, const char* start) {
+                for (const auto& l : c.lost)
+                    if (juce::String (l.text).startsWith (start))
+                        return juce::String (l.detail);
+                return juce::String();
+            };
+            if (! hadKeys || song.sections().size() != 2 || song.beatsPerBar != 5 || song.beatUnit != 1 || signatures.size() != 1 || signatures[0].numerator != 7)
+                rollup031s5Result = "ERROR set-up (" + juce::String ((int) signatures.size()) + " signature changes)";
+            // (190og: the .flm export reads the song and keeps nothing in it)
+            if (rollup031s5Result == "OK")
+            {
+                const auto flm = lynx::exportFlm (song);
+                if (flm.bytes.empty() || lynx::ProjectFile::toJson (song) != json)
+                    rollup031s5Result = "ERROR the .flm export (" + juce::String ((int) flm.bytes.size()) + " bytes)";
+            }
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (rollup031s5Result != "OK")
+                    break;
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                juce::String why;
+                const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                const auto is130 = juce::String (release) == "0.1.30";
+                std::vector<lynx::Marker> backSignatures;
+                int sectionMarkers = 0;
+                if (back)
+                {
+                    for (const auto& m : back->markers())
+                    {
+                        if (m.isSignature())
+                            backSignatures.push_back (m);
+                        else if (m.name == "Intro" || m.name == "Verse")
+                            ++sectionMarkers;
+                    }
+                }
+                const auto bars = song.barsBetween (0, 400 * lynx::ppq);
+                const auto backBars = back ? back->barsBetween (0, 400 * lynx::ppq) : std::vector<lynx::Bar> {};
+                const auto backFx = back && back->mixer.size() > 2 && back->mixer[2].effects.size() >= 2 ? back->mixer[2].effects[back->mixer[2].effects.size() - 2].plugin : lynx::PluginRef {};
+                const auto backEmberRev = back && back->mixer.size() > 2 && ! back->mixer[2].effects.empty() ? back->mixer[2].effects.back().engineRev : -1;
+                if (! copy.ok || ! back)
+                    rollup031s5Result = juce::String ("ERROR copy ") + release + " " + copy.error + why;
+                else if (copy.json.contains ("\"sections\"") || ! back->sections().empty() || sectionMarkers != 2
+                         || countOf (copy, "{0} song section(s) of the Sections lane") != 1)
+                    rollup031s5Result = juce::String ("ERROR 190ol's sections in the copy for ") + release;
+                else if (backSignatures.size() != signatures.size()
+                         || ! std::equal (signatures.begin(), signatures.end(), backSignatures.begin(), [] (const lynx::Marker& a, const lynx::Marker& b) {
+                                return a.tick == b.tick && a.numerator == b.numerator && a.denominator == b.denominator;
+                            })
+                         || back->beatsPerBar != song.beatsPerBar || back->beatUnit != song.beatUnit
+                         || ! std::equal (bars.begin(), bars.end(), backBars.begin(), backBars.end(), [] (const lynx::Bar& a, const lynx::Bar& b) {
+                                return a.tick == b.tick && a.length == b.length && a.number == b.number;
+                            }))
+                    rollup031s5Result = juce::String ("ERROR 190ol's time signature changes in the copy for ") + release;
+                else if (copy.json.contains ("dpiAware") || copy.json.contains ("scaleEditorDimensions") || ! back->channels[(std::size_t) synthIndex].plugin.dpiAware
+                         || backFx.scaleEditorDimensions || backFx.name != "Tiny EQ"
+                         || countOf (copy, "FL's wrapper GUI settings") != 1 || ! detailOf (copy, "FL's wrapper GUI settings").contains ("Old Synth")
+                         || ! detailOf (copy, "FL's wrapper GUI settings").contains ("Tiny EQ"))
+                    rollup031s5Result = juce::String ("ERROR 190oh's wrapper GUI settings in the copy for ") + release + " (" + detailOf (copy, "FL's wrapper GUI settings") + ")";
+                else if (back->remoteMappings.size() != 1 || back->remoteMappings[0].action != lynx::RemoteAction::play
+                         || countOf (copy, "{0} key / MIDI mapping(s) of Overdub") != 1 || detailOf (copy, "{0} key / MIDI mapping(s) of Overdub") != "1")
+                    rollup031s5Result = juce::String ("ERROR gap190og's transport mappings in the copy for ") + release;
+                else if (copy.json.contains ("smartDisable") || back->channels[(std::size_t) synthIndex].smartDisable || song.mixer[2].effects.back().engineRev < 2 // (round 190qz: 3 is current)
+                         || backEmberRev != (is130 ? 1 : 0))
+                    rollup031s5Result = juce::String ("ERROR 190ok's smart disable / engine revision in the copy for ") + release + " (rev " + juce::String (backEmberRev) + ")";
+                else if (back->automations != song.automations)
+                    rollup031s5Result = juce::String ("ERROR 190ob's volume automation in the copy for ") + release;
+                else if (is130 && (copy.lost.size() != 3 || keysOf (juce::JSON::parse (copy.json)) != expected))
+                    rollup031s5Result = "ERROR the copy for 0.1.30 drops more than step 5's three (" + juce::String ((int) copy.lost.size()) + " lines)";
+            }
+            // a project without any of them: no step-5 line (the default song)
+            if (rollup031s5Result == "OK")
+            {
+                const auto plain = lynx::olderlynx::forRelease (lynx::Song::makeDefault(), "0.1.30");
+                if (! plain.ok || ! plain.lost.empty())
+                    rollup031s5Result = "ERROR lines for a project with none of step 5's data (" + juce::String ((int) plain.lost.size()) + ")";
+            }
+        }
+
+        // round 190pi: "Save a copy for 0.1.30" of FL's slide law (Song::slideNoteProps): a slide note over a chord (FL moves
+        // every held note by one interval) and a Slide arpeggio (its voice at the first held note's velocity) each get one
+        // sound line; a project with neither gets none of them; the copy reads back
+        juce::String slides190piResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            song.slideNoteProps = true;
+            if (song.patterns.empty())
+                song.patterns.emplace_back();
+            if (song.channels.empty())
+                song.channels.emplace_back();
+            song.patterns[0].notes.clear();
+            const auto count = [] (const lynx::olderlynx::Copy& copy, const char* start) {
+                return (int) std::count_if (copy.lost.begin(), copy.lost.end(), [start] (const lynx::olderlynx::Loss& l) {
+                    return juce::String (l.text).startsWith (start) && l.sound;
+                });
+            };
+            const auto plain = lynx::olderlynx::forRelease (song, "0.1.30");
+            lynx::Note a, b, slide;
+            a.start = 0, a.length = 4 * lynx::ppq, a.key = 60, a.channel = 0;
+            b = a, b.key = 67;
+            slide = a, slide.start = lynx::ppq, slide.length = lynx::ppq / 2, slide.slide = true;
+            song.patterns[0].notes = { a, b, slide };
+            song.channels[0].arp.direction = 1;
+            song.channels[0].arp.slide = true;
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+            juce::String why;
+            const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+            if (! plain.ok || count (plain, "{0} slide note(s) over chords") != 0 || count (plain, "{0} channel(s) with a Slide arpeggio") != 0)
+                slides190piResult = "ERROR lines for a project without chord slides or Slide arpeggios";
+            else if (! copy.ok || count (copy, "{0} slide note(s) over chords") != 1 || count (copy, "{0} channel(s) with a Slide arpeggio") != 1)
+                slides190piResult = "ERROR the copy's lines " + copy.error;
+            else if (! back || back->slideNoteProps || copy.json.contains ("slideNoteProps"))
+                slides190piResult = "ERROR the copy read back " + why;
+        }
+
+        // round 190qo (issues #270, #271): LYNX's typing chord layouts follow FL's own four chord files; "Save a copy for 0.1.31"
+        // of a SoundFont channel with slide notes (engine revision 5: slide velocity and pan) gets one sound line and
+        // revision 3, a project without slide notes none
+        juce::String issues190qoResult = "OK";
+        {
+            const auto rule = lynx::keys::typingpiano::chordRuleCheck();
+            auto song = lynx::Song::makeDefault();
+            if (song.patterns.empty())
+                song.patterns.emplace_back();
+            lynx::ChannelDef sf;
+            sf.instrument = lynx::InstrumentKind::soundfont;
+            sf.name = "SF 190qo";
+            song.channels.push_back (sf);
+            const auto ch = (int) song.channels.size() - 1;
+            lynx::Note a, slide;
+            a.start = 0, a.length = 4 * lynx::ppq, a.key = 60, a.channel = ch;
+            slide = a, slide.start = lynx::ppq, slide.length = lynx::ppq, slide.slide = true, slide.velocity = 0.1f;
+            song.patterns[0].notes = { a };
+            const auto lines = [] (const lynx::olderlynx::Copy& copy) {
+                return (int) std::count_if (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) {
+                    return juce::String (l.text).startsWith ("Slide notes move only the pitch on these channels") && l.sound;
+                });
+            };
+            const auto plain = lynx::olderlynx::forRelease (song, "0.1.31");
+            song.patterns[0].notes.push_back (slide);
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.31");
+            juce::String why;
+            const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+            if (rule != "OK")
+                issues190qoResult = "ERROR typing chord rule " + juce::String (rule);
+            else if (! plain.ok || lines (plain) != 0)
+                issues190qoResult = "ERROR a line for a project without SoundFont slides";
+            else if (! copy.ok || lines (copy) != 1)
+                issues190qoResult = "ERROR the copy's line " + copy.error;
+            else if (! back || back->channels.back().engineRev > 3)
+                issues190qoResult = "ERROR the copy read back " + why;
+        }
+
+        // round 190pr: "Save a copy for 0.1.30" of the export's marker actions (Song::exportMarkers: one sound line when an
+        // arrangement has a skip or Start marker, none otherwise; the key goes), of Harmor's automation and of Sytrus'
+        // note Mod X / Y (engine revision 3: written at 2, one line each naming the clip / channel); the .lynx keys read back
+        juce::String flparity190prResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            song.exportMarkers = true;
+            const auto has = [] (const lynx::olderlynx::Copy& copy, const char* start) {
+                return std::any_of (copy.lost.begin(), copy.lost.end(), [start] (const lynx::olderlynx::Loss& l) {
+                    return juce::String (l.text).startsWith (start) && l.sound;
+                });
+            };
+            const char* markerLine = "The export plays the song straight through in this release";
+            const char* harmorLine = "Automation of Harmor's filter frequencies";
+            const auto plain = lynx::olderlynx::forRelease (song, "0.1.30");
+            lynx::Marker skip;
+            skip.tick = 4 * lynx::ppq, skip.action = lynx::Marker::markerSkip, skip.name = "Skip";
+            song.addMarker (skip);
+            lynx::ChannelDef harmorChannel;
+            harmorChannel.name = "Harmor 190pr";
+            harmorChannel.instrument = lynx::InstrumentKind::harmor;
+            song.channels.push_back (harmorChannel);
+            lynx::ChannelDef sytrusChannel;
+            sytrusChannel.name = "Sytrus 190pr";
+            sytrusChannel.instrument = lynx::InstrumentKind::sytrus;
+            song.channels.push_back (sytrusChannel);
+            if (song.patterns.empty())
+                song.patterns.emplace_back();
+            lynx::Note click;
+            click.channel = (int) song.channels.size() - 1, click.key = 60, click.length = lynx::ppq, click.modY = 190.0f / 256.0f;
+            song.patterns[0].notes.push_back (click);
+            const char* sytrusLine = "Sytrus plays every note at the default Mod X / Y";
+            lynx::Automation clip;
+            clip.name = "Cutoff 190pr";
+            clip.target = { lynx::AutomationTargetKind::channelParam, (int) song.channels.size() - 2, 0, 52 };
+            song.automations.push_back (clip);
+            const auto json = lynx::ProjectFile::toJson (song);
+            juce::String why;
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+            juce::String why2;
+            const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why2) : std::optional<lynx::Song> {};
+            const auto n = song.channels.size();
+            if (! plain.ok || has (plain, markerLine) || has (plain, harmorLine) || has (plain, sytrusLine))
+                flparity190prResult = "ERROR lines for a project without markers, Harmor automation or Sytrus Mod X / Y";
+            else if (! json.contains ("exportMarkers") || ! back || ! back->exportMarkers || back->channels.size() != n
+                     || back->channels[n - 2].engineRev < 3 || back->channels[n - 1].engineRev < 3) // (round 190py: 4 is current)
+                flparity190prResult = "ERROR the .lynx keys " + why;
+            else if (! copy.ok || ! has (copy, markerLine) || ! has (copy, harmorLine) || ! has (copy, sytrusLine))
+                flparity190prResult = "ERROR the copy's lines " + copy.error;
+            else if (! old || old->exportMarkers || copy.json.contains ("exportMarkers") || old->channels.size() != n
+                     || old->channels[n - 2].engineRev != 2 || old->channels[n - 1].engineRev != 2)
+                flparity190prResult = "ERROR the copy read back " + why2;
+        }
+
+        // round 190oz: FL's held step notes (Note::held) in .lynx ("heldNotes", only when a pattern has one), back from it,
+        // and the copy for 0.1.30 (the marks dropped with one sound line, the notes kept one step long)
+        juce::String heldSteps190ozResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            const auto plainJson = lynx::ProjectFile::toJson (song);
+            if (song.patterns.empty())
+                song.patterns.emplace_back();
+            auto& notes = song.patterns[0].notes;
+            notes.clear();
+            lynx::Note held, plain;
+            held.start = 0, held.channel = 0, held.held = true;
+            plain.start = lynx::ticksPerStep * 4, plain.channel = 0;
+            notes = { held, plain };
+            const auto json = lynx::ProjectFile::toJson (song);
+            juce::String why;
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+            const auto lines = (int) std::count_if (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) {
+                return juce::String (l.text).startsWith ("{0} FL step note(s) on generators") && l.detail == "1" && l.sound;
+            });
+            juce::String why2;
+            const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why2) : std::optional<lynx::Song> {};
+            if (plainJson.contains ("heldNotes") || ! json.contains ("heldNotes"))
+                heldSteps190ozResult = "ERROR the .lynx key";
+            else if (! back || back->patterns.empty() || back->patterns[0].notes.size() != 2 || ! back->patterns[0].notes[0].held
+                     || back->patterns[0].notes[1].held || back->patterns[0].notes[0].start != 0)
+                heldSteps190ozResult = "ERROR the .lynx round trip " + why;
+            else if (! copy.ok || copy.json.contains ("heldNotes") || lines != 1 || ! old || old->patterns.empty()
+                     || old->patterns[0].notes.size() != 2 || old->patterns[0].notes[0].held)
+                heldSteps190ozResult = "ERROR the copy for 0.1.30 (" + juce::String (lines) + " lines) " + copy.error + why2;
+        }
+
+        // rollup 0.1.31 step 6: "Save a copy for 0.1.30 / 0.1.28" over every round of the step. One project with: 190om's SimSynth
+        // (engine revision 2, the velocity law), two patterns' event lanes on one control and a note with a pitch curve in a
+        // Playlist clip (decisions 4 / 5: lines only); 190op's hidden track and deactivated insert; 190oq's ARA plugin on an
+        // insert (#243); 190ot's "Duck under..."; 190ov's clip linked to two controls with a scale; 190ow's step on an
+        // automation row, a re-ranged clip and a muted clip; 190ox's Steps modulator. Each line once in each copy, none of the
+        // new keys left in the 0.1.30 copy, both copies read back; the default song gets none of these lines
+        juce::String rollup031s6Result = "OK";
+        {
+            namespace st = lynx::simpletracks;
+            auto song = lynx::Song::makeDefault();
+            st::Request q;
+            q.kind = st::Kind::audio;
+            q.name = "Kick";
+            const auto kick = st::addTrack (song, q).insert;
+            q.name = "Pad";
+            const auto pad = st::addTrack (song, q).insert;
+            const auto duckSet = st::setDuck (song, pad, kick, 0.6f) == st::DuckResult::set;
+            lynx::ChannelDef sim;
+            sim.name = "Sim Lead";
+            sim.instrument = lynx::InstrumentKind::simsynth; // (engineRev 2: a new channel)
+            song.channels.push_back (sim);
+            const auto simIndex = (int) song.channels.size() - 1;
+            while (song.patterns.size() < 2)
+                song.patterns.push_back (song.patterns.front());
+            song.patterns[0].name = "Lanes A";
+            song.patterns[1].name = "Lanes B";
+            lynx::AutomationTarget simVolume;
+            simVolume.kind = lynx::AutomationTargetKind::channelVolume;
+            simVolume.index = simIndex;
+            for (int p = 0; p < 2; ++p)
+            {
+                lynx::PatternEvents lane;
+                lane.target = simVolume;
+                lane.events = { { 0, 0.3f + 0.2f * (float) p } };
+                song.patterns[(std::size_t) p].events.push_back (lane);
+                lynx::Clip clip;
+                clip.pattern = p;
+                clip.track = 0;
+                clip.start = (std::int64_t) p * 4 * lynx::ppq;
+                clip.length = 4 * lynx::ppq;
+                song.playlist.push_back (clip);
+            }
+            {
+                lynx::Note bent;
+                bent.channel = simIndex;
+                bent.length = lynx::ppq;
+                lynx::NoteCurves curves;
+                curves.lane (lynx::NoteCurveLane::pitch) = { { 0.0f, 0.0f }, { (float) lynx::ppq, 200.0f } };
+                bent.curves = curves;
+                song.patterns[0].notes.push_back (bent);
+            }
+            if (song.playlistTracks.size() < 4)
+                song.playlistTracks.resize (4);
+            song.playlistTracks[3].hidden = true;
+            song.mixer[(std::size_t) kick].deactivated = true;
+            lynx::EffectSlot ara;
+            ara.kind = lynx::EffectKind::plugin;
+            ara.plugin.id = "VST3:ara-editor";
+            ara.plugin.name = "ARA Editor";
+            ara.ara = true;
+            song.mixer[(std::size_t) pad].effects.push_back (ara);
+            // 190ov: a clip linked to two controls, the first with a scale; 190ow: a step on its row, a re-ranged clip, a muted one
+            lynx::Automation linked;
+            linked.name = "Linked";
+            linked.target = simVolume;
+            lynx::Automation::Link first, second;
+            first.target = simVolume;
+            first.scale = { 0.0f, 0.4f, 1.0f };
+            second.target.kind = lynx::AutomationTargetKind::channelPan;
+            second.target.index = simIndex;
+            linked.links = { first, second };
+            linked.points = { { 0, 0.2f }, { lynx::ppq, 0.8f } };
+            song.automations.push_back (linked);
+            const auto linkedIndex = (int) song.automations.size() - 1;
+            lynx::Clip autoClip;
+            autoClip.kind = lynx::ClipKind::automation;
+            autoClip.automation = linkedIndex;
+            autoClip.track = 2;
+            autoClip.length = 4 * lynx::ppq;
+            song.playlist.push_back (autoClip);
+            lynx::Automation ranged = linked;
+            ranged.name = "Ranged";
+            ranged.links.clear();
+            ranged.target.kind = lynx::AutomationTargetKind::mixerVolume;
+            ranged.target.index = pad;
+            ranged.rangeMin = 0.25f;
+            ranged.rangeMax = 0.75f;
+            song.automations.push_back (ranged);
+            lynx::Automation muted = ranged;
+            muted.name = "Muted";
+            muted.rangeMin = 0.0f;
+            muted.rangeMax = 1.0f;
+            muted.target.kind = lynx::AutomationTargetKind::mixerPan;
+            muted.muted = true;
+            song.automations.push_back (muted);
+            lynx::Note step;
+            step.channel = (int) song.automations.size() - 2; // ("Ranged": a step on its rack row)
+            step.length = 0;
+            song.patterns[1].autoNotes.push_back (step);
+            auto steps = lynx::Modulator::make (lynx::ModKind::steps);
+            steps.name = "Steps 1";
+            lynx::ModRoute route;
+            route.target.kind = lynx::AutomationTargetKind::mixerPan;
+            route.target.index = pad;
+            steps.routes.push_back (route);
+            song.modulators.push_back (steps);
+            lynx::uids::normalize (song);
+
+            const auto countOf = [] (const lynx::olderlynx::Copy& c, const char* start) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [start] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (start); });
+            };
+            const char* const lines[] = { "SimSynth plays every note at full level", "Controls that several patterns' event lanes drive",
+                                          "In Song mode these patterns' notes play without", "{0} hidden Playlist track(s) show again",
+                                          "Deactivated channels and inserts load their plugins again", "ARA plugins on mixer inserts play as ordinary",
+                                          "{0} \"Duck under...\" effect(s)", "Automation clips linked to several controls move them 1:1",
+                                          "{0} step(s) or note(s) on automation clip rows start no clip", "An automation clip's LFO keeps",
+                                          "Muted automation clips lose their target", "These modulators are not in this release" };
+            const auto hasLane = [&simVolume] (const lynx::Pattern& p) {
+                return std::any_of (p.events.begin(), p.events.end(), [&simVolume] (const lynx::PatternEvents& l) { return l.target == simVolume && ! l.events.empty(); });
+            };
+            if (! duckSet || kick <= 0 || pad <= 0 || song.channels[(std::size_t) simIndex].engineRev < 2) // (≥ 2: round 190pr's 3 too)
+                rollup031s6Result = "ERROR set-up";
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (rollup031s6Result != "OK")
+                    break;
+                const auto is130 = juce::String (release) == "0.1.30";
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                juce::String why;
+                const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                if (! copy.ok || ! back)
+                {
+                    rollup031s6Result = juce::String ("ERROR copy ") + release + " " + copy.error + why;
+                    break;
+                }
+                for (const auto* line : lines)
+                {
+                    // (no LFO on the re-ranged clip: that line must not show)
+                    const auto want = juce::String (line).startsWith ("An automation clip's LFO") ? 0 : 1;
+                    if (countOf (copy, line) != want)
+                    {
+                        rollup031s6Result = juce::String ("ERROR the copy for ") + release + ": \"" + line + "\" " + juce::String (countOf (copy, line)) + " times";
+                        break;
+                    }
+                }
+                if (rollup031s6Result != "OK")
+                    break;
+                const auto json = copy.json;
+                if (json.contains ("playlistTracksHidden") || json.contains ("\"deactivated\"") || json.contains ("\"ara\": true") || json.contains ("autoNotes")
+                    || json.contains ("modulators190ox"))
+                    rollup031s6Result = juce::String ("ERROR a new key is left in the copy for ") + release;
+                else if (is130 && back->channels[(std::size_t) simIndex].engineRev != 1)
+                    rollup031s6Result = "ERROR SimSynth's revision in the copy for 0.1.30 (" + juce::String (back->channels[(std::size_t) simIndex].engineRev) + ")";
+                else if (! back->mixer[(std::size_t) kick].muted || back->mixer[(std::size_t) kick].deactivated || (back->playlistTracks.size() > 3 && back->playlistTracks[3].hidden))
+                    rollup031s6Result = juce::String ("ERROR 190op's units in the copy for ") + release;
+                else if (is130 && (back->patterns.size() < 2 || ! hasLane (back->patterns[0]) || ! hasLane (back->patterns[1])
+                                   || std::none_of (back->patterns[0].notes.begin(), back->patterns[0].notes.end(), [] (const lynx::Note& n) { return n.curves.has(); })))
+                    rollup031s6Result = "ERROR the copy for 0.1.30 lost 190om's lanes or curves (lines only)";
+                else if (back->automations.size() < 3 || (is130 && back->automations[(std::size_t) linkedIndex].links.size() != 2)
+                         || (! back->automations[(std::size_t) linkedIndex].links.empty() && ! back->automations[(std::size_t) linkedIndex].links[0].scale.empty()) || back->automations.back().target.kind != lynx::AutomationTargetKind::none
+                         || back->automations[back->automations.size() - 2].reranged())
+                    rollup031s6Result = juce::String ("ERROR 190ov / 190ow's clips in the copy for ") + release;
+                else if (is130 && (back->modulators.size() != song.modulators.size() - 1))
+                    rollup031s6Result = "ERROR 190ox's Steps modulator in the copy for 0.1.30 (" + juce::String ((int) back->modulators.size()) + ")";
+            }
+            // the default song: none of these lines
+            if (rollup031s6Result == "OK")
+            {
+                const auto plain = lynx::olderlynx::forRelease (lynx::Song::makeDefault(), "0.1.30");
+                if (! plain.ok || ! plain.lost.empty())
+                    rollup031s6Result = "ERROR lines for a project with none of step 6's data (" + juce::String ((int) plain.lost.size()) + ")";
+            }
+        }
+
+        // rollup 0.1.31 step 7: Save a copy for 0.1.30 / 0.1.28 of everything step 7 brought. One project with 190pf's Chord
+        // lane (2 chords, a following channel), 190pe's track versions (2 on a track), 190pa's write mode (Latch) and range,
+        // 190pj's JSFX insert, 190pi's Ogun (engine revision 2) and an automation clip of Sytrus' Mod X; each copy: every line
+        // once (the Ogun line only for a patch with link velocity: none here without FL's files), the chords as markers,
+        // none of the new keys left, Ogun at revision 1 (0.1.30), both copies read back; the default song gets none of them.
+        // (Note repeats / conditions, research190oe P19: not built, nothing to convert; the header gear's choice is window
+        // state, never in a copy.)
+        juce::String rollup031s7Result = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            if (song.playlistTracks.size() < 3)
+                song.playlistTracks.resize (3);
+            lynx::SongChord am, g7;
+            am.start = 0, am.length = 4 * lynx::ppq, am.root = 9, am.quality = 1;
+            g7.start = 4 * lynx::ppq, g7.length = 4 * lynx::ppq, g7.root = 7, g7.quality = 0, g7.extensions = { 10 }, g7.bass = 11;
+            song.chords() = { am, g7 };
+            lynx::ChannelDef follower;
+            follower.name = "Follower";
+            follower.followChords = 1;
+            song.channels.push_back (follower);
+            lynx::ChannelDef ogun;
+            ogun.name = "Ogun Pad";
+            ogun.instrument = lynx::InstrumentKind::ogun; // (engineRev 2: a new channel)
+            song.channels.push_back (ogun);
+            const auto ogunIndex = (int) song.channels.size() - 1;
+            lynx::ChannelDef sytrus;
+            sytrus.name = "Sytrus Lead";
+            sytrus.instrument = lynx::InstrumentKind::sytrus;
+            song.channels.push_back (sytrus);
+            lynx::Automation modX;
+            modX.name = "Sytrus Mod X";
+            modX.target.kind = lynx::AutomationTargetKind::channelParam;
+            modX.target.index = (int) song.channels.size() - 1;
+            modX.target.param = 18;
+            modX.points = { { 0, 0.2f }, { lynx::ppq, 0.8f } };
+            song.automations.push_back (modX);
+            song.automationWriteMode = 2; // (Latch)
+            song.trackRange.from = 0, song.trackRange.to = 2 * lynx::ppq, song.trackRange.tracks = { 0, 1 };
+            lynx::EffectSlot jsfx;
+            jsfx.kind = lynx::EffectKind::plugin;
+            jsfx.plugin.id = "JSFX-chokehold/soft_clipper";
+            jsfx.plugin.name = "soft_clipper";
+            if (song.mixer.size() < 3)
+                song.mixer.resize (3);
+            song.mixer[2].effects.push_back (jsfx);
+            lynx::Clip clip;
+            clip.pattern = 0;
+            clip.track = 1;
+            clip.length = 4 * lynx::ppq;
+            song.playlist.push_back (clip);
+            const auto versioned = lynx::trackversions::add (song, 1, lynx::trackversions::Start::empty, "Take B", "Take A") >= 0;
+            lynx::uids::normalize (song);
+
+            const auto countOf = [] (const lynx::olderlynx::Copy& c, const char* start) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [start] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (start); });
+            };
+            const char* const lines[] = { "{0} chord(s) of the Chord lane become plain Playlist markers", "{0} channel(s) followed the Chord lane",
+                                          "{0} track version(s) that are not active are left out", "The automation write mode ({0}) goes back",
+                                          "The range selected on some Playlist tracks is left out", "JSFX scripts are not in this release",
+                                          "Automation of Sytrus' main knobs" };
+            if (! versioned || song.channels[(std::size_t) ogunIndex].engineRev < 2) // (≥ 2: round 190pr's 3 too)
+                rollup031s7Result = "ERROR set-up";
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (rollup031s7Result != "OK")
+                    break;
+                const auto is130 = juce::String (release) == "0.1.30";
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                juce::String why;
+                const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                if (! copy.ok || ! back)
+                {
+                    rollup031s7Result = juce::String ("ERROR copy ") + release + " " + copy.error + why;
+                    break;
+                }
+                for (const auto* line : lines)
+                    if (countOf (copy, line) != 1)
+                    {
+                        rollup031s7Result = juce::String ("ERROR the copy for ") + release + ": \"" + line + "\" " + juce::String (countOf (copy, line)) + " times";
+                        break;
+                    }
+                if (rollup031s7Result != "OK")
+                    break;
+                const auto& json = copy.json;
+                const auto markerNamed = [&back] (const char* name) {
+                    return std::any_of (back->markers().begin(), back->markers().end(), [name] (const lynx::Marker& m) { return m.name == name; });
+                };
+                if (countOf (copy, "Ogun and Autogun play every note") != 0)
+                    rollup031s7Result = juce::String ("ERROR an Ogun line without a link-velocity patch in the copy for ") + release;
+                else if (json.contains ("\"chords\"") || json.contains ("followChords") || json.contains ("playlistTrackVersions")
+                         || json.contains ("automationWriteMode") || json.contains ("trackRange") || json.contains ("JSFX-"))
+                    rollup031s7Result = juce::String ("ERROR a new key is left in the copy for ") + release;
+                else if (! markerNamed ("Am") || ! markerNamed ("G7/B"))
+                    rollup031s7Result = juce::String ("ERROR the chords are not markers in the copy for ") + release;
+                else if (is130 && back->channels[(std::size_t) ogunIndex].engineRev != 1)
+                    rollup031s7Result = "ERROR Ogun's revision in the copy for 0.1.30 (" + juce::String (back->channels[(std::size_t) ogunIndex].engineRev) + ")";
+                else if ((back->playlistTracks.size() > 1 && ! back->playlistTracks[1].versions.empty()) // (an empty default row may not be written)
+                         || std::any_of (back->playlist.begin(), back->playlist.end(), [] (const lynx::Clip& c) { return c.track == 1; }))
+                    rollup031s7Result = juce::String ("ERROR track 2 is not its active (empty) version in the copy for ") + release + " (rows "
+                                        + juce::String ((int) back->playlistTracks.size()) + ", clips on it "
+                                        + juce::String ((int) std::count_if (back->playlist.begin(), back->playlist.end(), [] (const lynx::Clip& c) { return c.track == 1; })) + ")";
+                else if (back->automations.empty() || back->automations[0].points.size() != 2)
+                    rollup031s7Result = juce::String ("ERROR the Sytrus clip's data in the copy for ") + release;
+            }
+            if (rollup031s7Result == "OK")
+            {
+                const auto plain = lynx::olderlynx::forRelease (lynx::Song::makeDefault(), "0.1.30");
+                if (! plain.ok || ! plain.lost.empty())
+                    rollup031s7Result = "ERROR lines for a project with none of step 7's data (" + juce::String ((int) plain.lost.size()) + ")";
+            }
+        }
+
+        // rollup 0.1.31 step 8: Save a copy for 0.1.30 / 0.1.28 of engine revision 3 (round 190pr, ChannelDef::engineRev: FL
+        // imports and new channels) and of the export's marker switch (Song::exportMarkers). One project with a channel of
+        // every kind a revision gates (SimSynth, Ogun, Autogun: 2; Harmor, Sytrus: 3) and a plain Synth, all new (3), a
+        // Harmor filter clip, a Sytrus note off the default Mod Y, a Start marker after bar 1 and a skip marker. Each copy:
+        // 190pr's three lines once, no exportMarkers key, the markers kept as markers; 0.1.30: SimSynth / Ogun / Autogun at 1,
+        // Harmor / Sytrus / the Synth at 2; 0.1.28: no revision at all (0). Revisions stay ordered: a project saved before
+        // (every channel at 2, the switch off) reads back as it was saved and gets none of 190pr's lines.
+        juce::String rollup031s8Result = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            song.exportMarkers = true;
+            lynx::Marker start, skip;
+            start.tick = 4 * lynx::ppq, start.action = lynx::Marker::start, start.name = "Start 190s8";
+            skip.tick = 8 * lynx::ppq, skip.action = lynx::Marker::markerSkip, skip.name = "Skip 190s8";
+            song.addMarker (start);
+            song.addMarker (skip);
+            const lynx::InstrumentKind kinds[] = { lynx::InstrumentKind::simsynth, lynx::InstrumentKind::ogun, lynx::InstrumentKind::autogun,
+                                                   lynx::InstrumentKind::harmor, lynx::InstrumentKind::sytrus, lynx::InstrumentKind::synth };
+            const int want130[] = { 1, 1, 1, 2, 2, 2 };
+            const auto first = (int) song.channels.size();
+            for (const auto kind : kinds)
+            {
+                lynx::ChannelDef c;
+                c.name = "Rev3 " + std::to_string ((int) song.channels.size() - first + 1);
+                c.instrument = kind;
+                song.channels.push_back (c);
+            }
+            const auto harmorIndex = first + 3, sytrusIndex = first + 4;
+            if (song.patterns.empty())
+                song.patterns.emplace_back();
+            lynx::Note click;
+            click.channel = sytrusIndex, click.key = 60, click.length = lynx::ppq, click.modY = 0.8f;
+            song.patterns[0].notes.push_back (click);
+            lynx::Automation cutoff;
+            cutoff.name = "Harmor cutoff s8";
+            cutoff.target = { lynx::AutomationTargetKind::channelParam, harmorIndex, 0, 52 };
+            cutoff.points = { { 0, 0.2f }, { lynx::ppq, 0.8f } };
+            song.automations.push_back (cutoff);
+
+            const auto countOf = [] (const lynx::olderlynx::Copy& c, const char* begin) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [begin] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (begin); });
+            };
+            const char* const lines[] = { "The export plays the song straight through in this release", "Automation of Harmor's filter frequencies",
+                                          "Sytrus plays every note at the default Mod X / Y" };
+            const auto markersKept = [] (const lynx::Song& s) {
+                const auto& m = s.markers();
+                return std::any_of (m.begin(), m.end(), [] (const lynx::Marker& x) { return x.name == "Start 190s8"; })
+                       && std::any_of (m.begin(), m.end(), [] (const lynx::Marker& x) { return x.name == "Skip 190s8"; });
+            };
+            juce::String why;
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            const auto n = (int) song.channels.size();
+            if (std::any_of (song.channels.begin() + first, song.channels.end(), [] (const lynx::ChannelDef& c) { return c.engineRev < 3; }))
+                rollup031s8Result = "ERROR set-up: a new channel is not at revision 3 or later"; // (round 190py: 4 is current)
+            else if (! back || ! back->exportMarkers || (int) back->channels.size() != n
+                     || std::any_of (back->channels.begin() + first, back->channels.end(), [] (const lynx::ChannelDef& c) { return c.engineRev < 3; }))
+                rollup031s8Result = "ERROR the .lynx did not keep revision 3 / the export's markers " + why;
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (rollup031s8Result != "OK")
+                    break;
+                const auto is130 = juce::String (release) == "0.1.30";
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                juce::String why2;
+                const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why2) : std::optional<lynx::Song> {};
+                if (! copy.ok || ! old || (int) old->channels.size() != n)
+                {
+                    rollup031s8Result = juce::String ("ERROR copy ") + release + " " + copy.error + why2;
+                    break;
+                }
+                for (const auto* line : lines)
+                    if (countOf (copy, line) != 1)
+                    {
+                        rollup031s8Result = juce::String ("ERROR the copy for ") + release + ": \"" + line + "\" " + juce::String (countOf (copy, line)) + " times";
+                        break;
+                    }
+                if (rollup031s8Result != "OK")
+                    break;
+                if (copy.json.contains ("exportMarkers") || old->exportMarkers)
+                    rollup031s8Result = juce::String ("ERROR the export's marker switch is left in the copy for ") + release;
+                else if (! markersKept (*old))
+                    rollup031s8Result = juce::String ("ERROR the Start / skip markers are gone from the copy for ") + release;
+                else if (! is130 && copy.json.contains ("engineRev"))
+                    rollup031s8Result = "ERROR a revision is left in the copy for 0.1.28";
+                else
+                    for (int k = 0; k < (int) std::size (kinds); ++k)
+                        if (const auto rev = old->channels[(std::size_t) (first + k)].engineRev; rev != (is130 ? want130[k] : 0))
+                        {
+                            rollup031s8Result = juce::String ("ERROR the copy for ") + release + ": channel " + juce::String (first + k + 1)
+                                                + " at revision " + juce::String (rev) + " (want " + juce::String (is130 ? want130[k] : 0) + ")";
+                            break;
+                        }
+            }
+            if (rollup031s8Result == "OK")
+            {
+                auto before = song; // (a project saved before round 190pr: revision 2 at most, the switch off)
+                before.exportMarkers = false;
+                for (auto& c : before.channels)
+                    c.engineRev = std::min (c.engineRev, 2);
+                juce::String why3;
+                const auto again = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (before), why3);
+                const auto copy = lynx::olderlynx::forRelease (before, "0.1.30");
+                if (! again || again->exportMarkers
+                    || std::any_of (again->channels.begin() + first, again->channels.end(), [] (const lynx::ChannelDef& c) { return c.engineRev != 2; }))
+                    rollup031s8Result = "ERROR a project saved before 190pr does not read back as saved " + why3;
+                else if (! copy.ok || std::any_of (std::begin (lines), std::end (lines), [&] (const char* l) { return countOf (copy, l) != 0; }))
+                    rollup031s8Result = "ERROR 190pr's lines for a project saved before it";
+                else if (const auto plain = lynx::olderlynx::forRelease (lynx::Song::makeDefault(), "0.1.30"); ! plain.ok || ! plain.lost.empty())
+                    rollup031s8Result = "ERROR lines for the default song (" + juce::String ((int) plain.lost.size()) + ")";
+            }
+        }
+
+        // rollup 0.1.32 step 1 (round 190qn): Save a copy for 0.1.31 (the new first step, toRelease0131) and the chain under it.
+        // One project with every 0.1.32 format addition: 12 effects on an insert with 14 rows and an automation of slot 12 (PR
+        // #260), a note with 4 ratchets and one with a Condition (190pm), a 3x Osc at revision 4 with an automation of one of
+        // its FL parameters and a channel PITCH clip (190py), Effector at the Kilohearts Flanger (50) and Ensemble (52) laws
+        // (190py-khs). The copy for 0.1.31: 10 effects and no slotRows, the ratchets as 4 notes and no note past [20], every
+        // channel at revision 3 or lower, Effector's [12 …] cut, each line once, stamped 0.1.31; the copies for 0.1.30 and
+        // 0.1.28 run it first: each line once there too, revisions 2 / none. The default song: no line. Round 190px's caches are
+        // not in projects: a stretched copy of a stereo file with identical channels is written with header channels -2 (one
+        // channel; 0.1.31 accepts only 1 / 2 and stretches again) and reads back as both channels; a streamed one (over 30 s)
+        // keeps .L.pcm + .R.same and no .R.pcm (0.1.31 wants both .pcm files, so it decodes again).
+        juce::String rollup032Result = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            if (song.mixer.size() < 3)
+                song.mixer = lynx::Song::defaultMixer (4);
+            auto& bus = song.mixer[1];
+            bus.name = "Bus 190qn";
+            bus.effects.clear();
+            for (int i = 0; i < 12; ++i)
+            {
+                auto fx = lynx::makeEffectSlot (i == 0 ? lynx::EffectKind::effector : i == 1 ? lynx::EffectKind::effector : lynx::EffectKind::utility);
+                fx.row = i;
+                if (i < 2)
+                    fx.params[(std::size_t) lynx::khsdsp::lawParam] = lynx::khsdsp::lawValue (i == 0 ? lynx::khsdsp::Law::flanger : lynx::khsdsp::Law::ensemble2);
+                bus.effects.push_back (fx);
+            }
+            bus.slotRows = 14;
+            lynx::Automation slotGain;
+            slotGain.name = "Slot 12 gain 190qn";
+            slotGain.target = { lynx::AutomationTargetKind::effectParam, 1, 11, 0 };
+            slotGain.points = { { 0, 0.25f }, { lynx::ppq, 0.75f } };
+            song.automations.push_back (slotGain);
+
+            const auto first = (int) song.channels.size();
+            lynx::ChannelDef osc;
+            osc.name = "3x Osc 190qn";
+            osc.instrument = lynx::InstrumentKind::threeosc;
+            song.channels.push_back (osc);
+            int oscParam = -1;
+            for (int k = 0; k < 120 && oscParam < 0; ++k)
+                if (lynx::threeosc::isFlTarget (k))
+                    oscParam = k;
+            lynx::Automation oscClip, pitchClip;
+            oscClip.name = "3x Osc param 190qn";
+            oscClip.target = { lynx::AutomationTargetKind::channelParam, first, 0, oscParam };
+            oscClip.points = { { 0, 0.2f }, { lynx::ppq, 0.8f } };
+            pitchClip.name = "Pitch 190qn";
+            pitchClip.target = { lynx::AutomationTargetKind::channelParam, 0, 0, lynx::channelPitchParam };
+            pitchClip.points = { { 0, 0.5f }, { lynx::ppq, 0.75f } };
+            song.automations.push_back (oscClip);
+            song.automations.push_back (pitchClip);
+            // rollup 0.1.32 step 2: round 190qo's engine revision 5 (issue #271): a SoundFont channel with a slide note and a
+            // quiet note, a BooBass channel with a quiet note
+            const auto fontChannel = (int) song.channels.size();
+            lynx::ChannelDef font, boo;
+            font.name = "SoundFont 190qv";
+            font.instrument = lynx::InstrumentKind::soundfont;
+            boo.name = "BooBass 190qv";
+            boo.instrument = lynx::InstrumentKind::boobass;
+            song.channels.push_back (font);
+            song.channels.push_back (boo);
+            // round 190qz: an Envelope Controller (channel revision 6) and a Peak Controller (slot revision 3) with links; an
+            // Effector at round 190qz-khs's law 55 (kHs Delay) on insert 2
+            lynx::ChannelDef envelope;
+            envelope.name = "Envelope 190qz";
+            envelope.instrument = lynx::InstrumentKind::controller;
+            envelope.controllerState = lynx::writeEnvelopeController (lynx::defaultEnvelopeController());
+            song.channels.push_back (envelope);
+            {
+                auto& bus2 = song.mixer[2];
+                bus2.effects.clear();
+                auto peakCtl = lynx::makeEffectSlot (lynx::EffectKind::peakController);
+                auto delay55 = lynx::makeEffectSlot (lynx::EffectKind::effector);
+                delay55.row = 1;
+                delay55.params[(std::size_t) lynx::khsdsp::lawParam] = lynx::khsdsp::lawValue (lynx::khsdsp::Law::delay);
+                bus2.effects = { peakCtl, delay55 };
+                lynx::Automation envLink, peakLink;
+                envLink.name = "Envelope link 190qz";
+                envLink.target = { lynx::AutomationTargetKind::mixerVolume, 1, 0, 0 };
+                envLink.source.channel = fontChannel + 2;
+                peakLink.name = "Peak link 190qz";
+                peakLink.target = { lynx::AutomationTargetKind::mixerVolume, 0, 0, 0 };
+                peakLink.source.track = 2;
+                peakLink.source.slot = 0;
+                song.automations.push_back (envLink);
+                song.automations.push_back (peakLink);
+            }
+
+            if (song.patterns.empty())
+                song.patterns.emplace_back();
+            auto& notes = song.patterns[0].notes;
+            notes.clear();
+            lynx::Note ratchet, conditioned;
+            ratchet.channel = 0, ratchet.key = 60, ratchet.start = 0, ratchet.length = lynx::ppq, ratchet.ratchets = 4;
+            conditioned.channel = 0, conditioned.key = 64, conditioned.start = 2 * lynx::ppq, conditioned.length = lynx::ppq;
+            conditioned.cycle = 4, conditioned.cycleMask = 2; // 2:4
+            notes.push_back (ratchet);
+            notes.push_back (conditioned);
+            lynx::Note fontNote, fontSlide, booNote;
+            fontNote.channel = fontChannel, fontNote.key = 48, fontNote.start = 0, fontNote.length = 2 * lynx::ppq, fontNote.velocity = 0.3f;
+            fontSlide.channel = fontChannel, fontSlide.key = 55, fontSlide.start = lynx::ppq, fontSlide.length = lynx::ppq / 2, fontSlide.slide = true;
+            booNote.channel = fontChannel + 1, booNote.key = 36, booNote.start = 0, booNote.length = lynx::ppq, booNote.velocity = 0.4f;
+            notes.push_back (fontNote);
+            notes.push_back (fontSlide);
+            notes.push_back (booNote);
+
+            const char* const lines[] = { "This release holds 10 effect slots", "{0} note(s) with ratchets become their strikes",
+                                          "{0} note(s) with a Condition", "Automation of a channel's Pitch knob does nothing",
+                                          "Automation of 3x Osc's parameters does nothing", "Effector's newer Kilohearts laws (the Comb Filter",
+                                          "Effector's Kilohearts Flanger and Dual Delay laws",
+                                          "Slide notes move only the pitch on these channels", // (round 190qo, revision 5)
+                                          "SoundFont channels play low velocities much quieter", "BooBass plays every note at full level",
+                                          "Peak and Envelope Controller links set their targets from the start", // (round 190qz)
+                                          "Effector's newer Kilohearts laws (the kHs Ring Mod's oversampled path" }; // (round 190qz-khs)
+            const auto countOf = [] (const lynx::olderlynx::Copy& c, const char* begin) {
+                return (int) std::count_if (c.lost.begin(), c.lost.end(), [begin] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).startsWith (begin); });
+            };
+            const auto rels = lynx::olderlynx::releases();
+            if (oscParam < 0)
+                rollup032Result = "ERROR set-up: no 3x Osc FL target";
+            else if (song.channels[(std::size_t) first].engineRev != 6 || song.channels[(std::size_t) fontChannel].engineRev != 6) // (round 190qo: 5, issue #271's slide velocity; round 190qz: 6)
+                rollup032Result = "ERROR set-up: a new channel is not at revision 6";
+            else if (rels.size() != 6 || rels[0] != "0.1.33" || rels[1] != "0.1.32" || rels[2] != "0.1.31" || rels[3] != "0.1.30" || rels[4] != "0.1.28" || rels[5] != "0.1.27") // (rollup 0.1.34, round 190vo: 0.1.33 first)
+                rollup032Result = "ERROR the release list: " + rels.joinIntoString (" ");
+            for (const auto* release : { "0.1.31", "0.1.30", "0.1.28" })
+            {
+                if (rollup032Result != "OK")
+                    break;
+                const auto rel = juce::String (release);
+                const auto copy = lynx::olderlynx::forRelease (song, rel);
+                const auto root = juce::JSON::parse (copy.json);
+                juce::String why;
+                const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                if (! copy.ok || ! old)
+                {
+                    rollup032Result = "ERROR copy " + rel + " " + copy.error + why;
+                    break;
+                }
+                for (const auto* l : lines)
+                    if (countOf (copy, l) != 1)
+                    {
+                        rollup032Result = "ERROR the copy for " + rel + ": \"" + l + "\" " + juce::String (countOf (copy, l)) + " times";
+                        break;
+                    }
+                if (rollup032Result != "OK")
+                    break;
+                const auto& fx = root["mixer"][1]["effects"];
+                int longest = 0, struck = 0;
+                if (const auto* ns = root["patterns"][0]["notes"].getArray())
+                    for (const auto& n : *ns)
+                    {
+                        longest = std::max (longest, n.size());
+                        struck += (int) n[3] == 60 ? 1 : 0;
+                    }
+                bool detached = false;
+                if (const auto* autos = root["automations"].getArray())
+                    for (const auto& a : *autos)
+                        if (a["name"].toString() == "Slot 12 gain 190qn")
+                            detached = a["target"][0].toString() == "none";
+                const auto maxRev = rel == "0.1.31" ? 3 : rel == "0.1.30" ? 2 : 0;
+                const auto revOk = std::all_of (old->channels.begin(), old->channels.end(), [maxRev] (const lynx::ChannelDef& c) { return c.engineRev <= maxRev; })
+                                   && (rel != "0.1.28" || ! copy.json.contains ("engineRev"))
+                                   && (rel != "0.1.31" || (old->channels[(std::size_t) first].engineRev == 3 && old->channels[(std::size_t) fontChannel].engineRev == 3));
+                if (! root["savedBy"].toString().equalsIgnoreCase (rel))
+                    rollup032Result = "ERROR the copy for " + rel + " is stamped " + root["savedBy"].toString();
+                else if (fx.size() != 10 || copy.json.contains ("slotRows") || ! detached)
+                    rollup032Result = "ERROR the copy for " + rel + ": slots (" + juce::String (fx.size()) + " effects)";
+                else if (longest > 21 || struck != 4)
+                    rollup032Result = "ERROR the copy for " + rel + ": notes (longest " + juce::String (longest) + ", strikes " + juce::String (struck) + ")";
+                else if (fx[0]["params"].size() > lynx::khsdsp::lawParam || fx[1]["params"].size() > lynx::khsdsp::lawParam)
+                    rollup032Result = "ERROR the copy for " + rel + ": Effector's [12] is left";
+                else if (! revOk)
+                    rollup032Result = "ERROR the copy for " + rel + ": engine revisions";
+                else if ((int) root["mixer"][2]["effects"][0]["engineRev"] > 2 || root["mixer"][2]["effects"][1]["params"].size() > lynx::khsdsp::lawParam)
+                    rollup032Result = "ERROR the copy for " + rel + ": round 190qz's Peak Controller revision / Effector law 55";
+            }
+            if (rollup032Result == "OK")
+                if (const auto plain = lynx::olderlynx::forRelease (lynx::Song::makeDefault(), "0.1.31"); ! plain.ok || ! plain.lost.empty())
+                    rollup032Result = "ERROR lines for the default song (" + juce::String ((int) plain.lost.size()) + ")";
+            // rollup 0.1.32 step 3 (round 190qt): a project from an FL trial save keeps "flTrialSaved" in every copy and gets no
+            // line: 0.1.31 and older ignore the key (only the trial mark of a later Export to FL Studio from that release is
+            // lost, as 0.1.31.1's FlOrigin trial key); the copy reads back as the same project
+            if (rollup032Result == "OK")
+            {
+                auto trial = lynx::Song::makeDefault();
+                trial.flTrialSaved = true;
+                for (const auto* release : { "0.1.31", "0.1.30", "0.1.28" })
+                {
+                    const auto copy = lynx::olderlynx::forRelease (trial, release);
+                    juce::String why;
+                    const auto back = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                    if (! copy.ok || ! copy.lost.empty() || ! back || ! back->flTrialSaved)
+                        rollup032Result = "ERROR the trial mark (round 190qt) in the copy for " + juce::String (release) + " " + copy.error + why;
+                }
+            }
+
+            // round 190px's caches (not in projects; what 0.1.31 does with them)
+            if (rollup032Result == "OK")
+            {
+                const auto dir = lynx::SampleLibrary::cacheFolder().getParentDirectory().getChildFile ("selftest-190qn");
+                dir.deleteRecursively();
+                dir.createDirectory();
+                const auto writeSame = [&dir] (const juce::String& name, int frames) {
+                    const auto wav = dir.getChildFile (name);
+                    juce::WavAudioFormat format;
+                    juce::AudioBuffer<float> audio (2, frames);
+                    for (int i = 0; i < frames; ++i)
+                    {
+                        const auto v = 0.4f * std::sin (0.031f * (float) i) + 0.2f * std::sin (0.0071f * (float) i);
+                        audio.setSample (0, i, v);
+                        audio.setSample (1, i, v);
+                    }
+                    std::unique_ptr<juce::OutputStream> out (wav.createOutputStream().release());
+                    if (auto* w = format.createWriterFor (out.get(), 44100.0, 2, 16, {}, 0))
+                    {
+                        out.release();
+                        std::unique_ptr<juce::AudioFormatWriter> writer (w);
+                        writer->writeFromAudioSampleBuffer (audio, 0, frames);
+                    }
+                    return wav;
+                };
+                const auto cache = lynx::SampleLibrary::cacheFolder();
+                const auto newest = [&cache] (const juce::String& pattern, juce::Time since) {
+                    juce::File found;
+                    for (const auto& f : cache.findChildFiles (juce::File::findFiles, false, pattern))
+                        if (f.getLastModificationTime() >= since && (found == juce::File() || f.getLastModificationTime() > found.getLastModificationTime()))
+                            found = f;
+                    return found;
+                };
+                const auto since = juce::Time::getCurrentTime() - juce::RelativeTime::seconds (2.0);
+                lynx::SampleLibrary library;
+                const auto shortWav = writeSame ("same 190qn.wav", 44100);
+                // (a ratio within resampleTolerance: the copy is resampled channel by channel, so identical channels stay identical,
+                // as Thief's near-tempo stems; the spectral stretchers' stereo output need not be bit-identical across channels)
+                const auto stretched = library.loadStretched (shortWav.getFullPathName(), 1.0005);
+                // (the copy is written by the cache's writer thread: the new .str file whose frames are this copy's)
+                juce::File str;
+                juce::MemoryBlock bytes;
+                std::int32_t channels = 0;
+                std::int64_t frames = 0;
+                for (int tries = 0; tries < 600 && str == juce::File() && stretched != nullptr; ++tries) // (rollup 0.1.32 step 2: up to 30 s — the writer thread queues behind the self-test's other cache writes; 10 s ran out once under load)
+                {
+                    juce::Thread::sleep (50);
+                    for (const auto& f : cache.findChildFiles (juce::File::findFiles, false, "*.str"))
+                    {
+                        juce::MemoryBlock b;
+                        std::int64_t n = 0;
+                        // (round 190tg: the header is 64 bytes, version 2 with its hash; frames and channels where they were)
+                        constexpr int head = (int) lynx::cachecheck::str::headerBytes;
+                        if (f.getLastModificationTime() < since || ! f.loadFileAsData (b) || b.getSize() < (std::size_t) head)
+                            continue;
+                        std::memcpy (&n, static_cast<const char*> (b.getData()) + 16, 8);
+                        if (n != (std::int64_t) stretched->frames() || (juce::int64) b.getSize() < head + n * (juce::int64) sizeof (float))
+                            continue;
+                        str = f, bytes = b, frames = n;
+                        std::memcpy (&channels, static_cast<const char*> (b.getData()) + 24, 4);
+                        break;
+                    }
+                }
+                // 0.1.31's acceptance (SampleLibrary.cpp readStretched at v0.1.31-alpha): channels 1 or 2 and the size they make
+                const auto acceptedBy0131 = frames > 0 && (channels == 1 || channels == 2)
+                                            && (juce::int64) bytes.getSize() == 32 + frames * channels * (juce::int64) sizeof (float);
+                if (stretched == nullptr || ! stretched->isStereo() || str == juce::File())
+                    rollup032Result = juce::String ("ERROR stretch cache: nothing written (")
+                                      + (stretched == nullptr ? "no copy" : ! stretched->isStereo() ? "the copy is mono" : "no new .str in 30 s") + ")";
+                else if (channels != -2 || frames != (std::int64_t) stretched->frames()
+                         || (juce::int64) bytes.getSize() != (juce::int64) lynx::cachecheck::str::headerBytes + frames * (juce::int64) sizeof (float)
+                         || std::memcmp (static_cast<const char*> (bytes.getData()) + lynx::cachecheck::str::headerBytes, stretched->leftData(), (std::size_t) frames * sizeof (float)) != 0
+                         || std::memcmp (stretched->leftData(), stretched->rightData(), (std::size_t) frames * sizeof (float)) != 0)
+                    rollup032Result = "ERROR stretch cache: header channels " + juce::String (channels) + ", frames " + juce::String ((juce::int64) frames);
+                else if (acceptedBy0131)
+                    rollup032Result = "ERROR stretch cache: 0.1.31 would read the one-channel file";
+                if (rollup032Result == "OK")
+                {
+                    const auto longWav = writeSame ("same long 190qn.wav", 44100 * 31);
+                    const auto streamed = library.load (longWav.getFullPathName());
+                    const auto same = newest ("*.R.same", since);
+                    const auto key = same.getFileName().upToFirstOccurrenceOf (".R.same", false, false);
+                    if (streamed == nullptr || ! streamed->isMapped() || ! streamed->isStereo() || streamed->rightData() != streamed->leftData())
+                        rollup032Result = "ERROR stream cache: not mapped as one channel";
+                    else if (same == juce::File() || ! cache.getChildFile (key + ".L.pcm").existsAsFile() || cache.getChildFile (key + ".R.pcm").existsAsFile())
+                        rollup032Result = "ERROR stream cache files (" + same.getFileName() + ")";
+                }
+                dir.deleteRecursively();
+            }
+        }
+
+        // rollup 0.1.31 step 7 (PRs #248 / #256 by FKHR26): the docked channel window's header shows by default; its gear hides
+        // it, a window of the same channel opened again hides it too (the choice kept per window), the project's window
+        // places carry it ([key, "headerHidden"]) and give it back, an older project's places (0.1.30's shape) none; the gear
+        // shows it again
+        juce::String headerGearResult = "OK";
+        {
+            lynx::AudioEngine e (false);
+            lynx::windowplaces::fromVar ({});
+            const auto shownIn = [] (juce::Component* w) { return w == nullptr ? std::optional<bool> {} : lynx::channelWindowHeaderShown (*w); };
+            auto first = lynx::makeChannelWindowForShot (e, 0, 0);
+            if (shownIn (first.get()) != std::optional<bool> (true))
+                headerGearResult = "ERROR not shown by default";
+            else if (! lynx::pressChannelHeaderGear (*first) || shownIn (first.get()) != std::optional<bool> (false))
+                headerGearResult = "ERROR the gear did not hide it";
+            first.reset();
+            if (headerGearResult == "OK")
+            {
+                auto again = lynx::makeChannelWindowForShot (e, 0, 0);
+                const auto saved = lynx::windowplaces::toVar();
+                const auto savedText = juce::JSON::toString (saved, true);
+                if (shownIn (again.get()) != std::optional<bool> (false))
+                    headerGearResult = "ERROR the choice was not kept for the window";
+                else if (! savedText.contains ("headerHidden"))
+                    headerGearResult = "ERROR the places do not carry it: " + savedText;
+                else
+                {
+                    again.reset();
+                    lynx::windowplaces::fromVar (juce::JSON::parse (juce::String ("[[\"ch:1\", 10, 10, 300, 200, false]]")));
+                    auto older = lynx::makeChannelWindowForShot (e, 0, 0);
+                    if (shownIn (older.get()) != std::optional<bool> (true))
+                        headerGearResult = "ERROR hidden after an older project's places";
+                    older.reset();
+                    lynx::windowplaces::fromVar (saved);
+                    auto restored = lynx::makeChannelWindowForShot (e, 0, 0);
+                    if (headerGearResult == "OK" && shownIn (restored.get()) != std::optional<bool> (false))
+                        headerGearResult = "ERROR the saved places did not give it back";
+                    else if (headerGearResult == "OK" && (! lynx::pressChannelHeaderGear (*restored) || shownIn (restored.get()) != std::optional<bool> (true)
+                                                          || ! lynx::windowplaces::hiddenHeaders().empty()))
+                        headerGearResult = "ERROR the gear did not show it again";
+                }
+            }
+            lynx::windowplaces::fromVar ({});
+        }
+
+        // round 190pw (PR #259 by FKHR26): the channel window is the size of the tab it shows, as FL's (FL 2026: Sytrus
+        // 860 px wide on its plugin tab, 568 on Misc): a Synth channel's window (docked look) on its plugin tab, then Misc
+        // (another size), back (the first size again), and with the header hidden by the gear, each less the header
+        // round 190qf (PR #260 by codewithamoako): FL 2026.2's effect slots, up to 25 per insert (src/Slots260Shot190qf.inc)
+        const auto slots260Result = slots260Checks ({});
+
+        juce::String perTab259Result = "OK";
+        {
+            lynx::AudioEngine e (false);
+            lynx::windowplaces::fromVar ({});
+            e.editSong ([] (lynx::Song& s) {
+                lynx::ChannelDef d;
+                d.instrument = lynx::InstrumentKind::synth;
+                d.name = "Synth";
+                d.mixerTrack = s.claimFreeInsert();
+                s.channels.push_back (d);
+            });
+            e.dispatchPendingMessages();
+            const auto header = lynx::channelFrameHeaderHeight();
+            if (auto w = lynx::makeChannelWindowForShot (e, (int) e.getSong().channels.size() - 1, 0))
+            {
+                const auto first = w->getBounds();
+                lynx::showChannelWindowTab (*w, -1);
+                const auto misc = w->getBounds();
+                lynx::showChannelWindowTab (*w, 0);
+                const auto back = w->getBounds();
+                lynx::pressChannelHeaderGear (*w);
+                const auto hiddenFirst = w->getBounds();
+                lynx::showChannelWindowTab (*w, -1);
+                const auto hiddenMisc = w->getBounds();
+                if (misc.getWidth() == first.getWidth() && misc.getHeight() == first.getHeight())
+                    perTab259Result = "ERROR Misc has the plugin tab's size " + first.toString();
+                else if (back != first)
+                    perTab259Result = "ERROR back on the plugin tab " + back.toString() + ", first " + first.toString();
+                else if (hiddenFirst.getHeight() != first.getHeight() - header || hiddenMisc.getHeight() != misc.getHeight() - header)
+                    perTab259Result = "ERROR header hidden " + hiddenFirst.toString() + " / " + hiddenMisc.toString();
+            }
+            else
+                perTab259Result = "ERROR no window";
+            // round 190qd: FL's Sampler window keeps one size on all its tabs (Sample, Envelope / instrument, Misc)
+            e.editSong ([] (lynx::Song& s) {
+                lynx::ChannelDef d;
+                d.instrument = lynx::InstrumentKind::sampler;
+                d.name = "Sampler";
+                d.mixerTrack = s.claimFreeInsert();
+                s.channels.push_back (d);
+            });
+            e.dispatchPendingMessages();
+            if (auto w = perTab259Result == "OK" ? lynx::makeChannelWindowForShot (e, (int) e.getSong().channels.size() - 1, 0) : nullptr)
+            {
+                const auto first = w->getBounds();
+                lynx::showChannelWindowTab (*w, 1);
+                const auto envelope = w->getBounds();
+                lynx::showChannelWindowTab (*w, -1);
+                const auto misc = w->getBounds();
+                if (envelope != first || misc != first)
+                    perTab259Result = "ERROR Sampler tabs differ " + first.toString() + " / " + envelope.toString() + " / " + misc.toString();
+            }
+            else if (perTab259Result == "OK")
+                perTab259Result = "ERROR no Sampler window";
+            lynx::windowplaces::fromVar ({});
+        }
+
+        // hotfix 0.1.31.1 (round 190qp): a docked window's place in the dock's coordinates (src/HotfixUi190qp.inc)
+        const auto hotfixPlacesResult = hotfixPlaces190qpCheck();
+        // hotfix 0.1.31.2 (round 190ra): every list of the start page scrolled and painted (src/Hotfix190ra.inc)
+        const auto startPageScrollResult = startPageScroll190raCheck();
+
+        // round 190pv (issue #258): a cloned channel's own automation clip drives its sound (src/Issue258Test.inc: the app's
+        // engine, render-ahead off and on; Transistor Bass when FL Studio is here, LYNX Synth always)
+        juce::String issue258Log;
+        const auto issue258Result = issue258Check (issue258Log);
+        // round 190qp (0.1.31.1, issue #253 / Discord): an imported FL project's mixer volume, send level and Fruity Filter
+        // cutoff automation heard and shown through the app's engine, as imported, with a flat lane added and with the
+        // clips moved into lanes, render-ahead off / on, Clip-launch's override (src/Hotfix190qpTest.inc)
+        juce::String autolive190qpLog;
+        const auto autolive190qpResult = autoLiveCheck (autoLiveFlSong(), autolive190qpLog, 2, true);
+        // round 190qs (issue #282): FL's trial mark travels with its plugin in Export to FL Studio (src/Issue282Check.inc)
+        juce::String issue282Log;
+        const auto issue282Result = issue282Check (issue282Log);
+        // round 190qt (owner's option A): a project from an FL trial save goes back to FL as one (src/TrialMark190qtCheck.inc)
+        // round 190rh: the FL natives without FL Studio (src/NoFl190rhCheck.inc)
+        juce::String nofl190rhLog;
+        auto nofl190rhResult = noFl190rhCheck (nofl190rhLog);
+        // round 190tf (rollup 0.1.33): Save a copy for LYNX SHARE 0.1.32 (src/Downgrade0132_190tfCheck.inc)
+        juce::String downgrade0132Log;
+        juce::String downgrade0132Result;
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("lynx-selftest-190tf-" + juce::String (juce::Time::currentTimeMillis()));
+            downgrade0132Result = copyFor0132Check (folder, downgrade0132Log);
+            folder.deleteRecursively();
+        }
+        if (nofl190rhResult == "OK")
+            nofl190rhResult = flFolder190rhCheck (nofl190rhLog);
+        juce::String trialmark190qtLog;
+        const auto trialmark190qtResult = trialMark190qtCheck (trialmark190qtLog);
+
+        // round 190qr (issues #274-#281): markers' Delete, the rack's time signature, FL's deepest zoom and the samples drawn
+        // there, the zoom-around-the-song-position and gain-handle extras (src/Issues190qrCheck.inc)
+        juce::String issues190qrLog;
+        const auto issues190qrResult = issues190qrCheck (issues190qrLog);
+        // round 190rc (0.1.32 backlog): #288 native generator presets, ... (src/Backlog190rcCheck.inc)
+        // round 190ri (0.1.32 community batch): track renders, transpose, scale box, Alt+C, clone names, unique samples
+        juce::String community190riLog;
+        const auto community190riResult = community190riCheck (community190riLog);
+        juce::String flParity190tcLog; // round 190tc: FL parity block D part 1 (src/FlParity190tcCheck.inc)
+        const auto flParity190tcResult = flParity190tcCheck (flParity190tcLog);
+        // round 190rw (0.1.32 Q1 part A): the song replaced under a held drag in every editor (src/Q1a190rwCheck.inc)
+        juce::String q1a190rwResult;
+        {
+            const auto q1aReport = juce::File::createTempFile ("q1a190rw.txt");
+            q1a190rwResult = runQ1a190rwTest (q1aReport) ? "OK" : "FAILED | " + q1aReport.loadFileAsString().replace ("\n", "; ");
+            q1aReport.deleteFile();
+        }
+        juce::String backlog190rcLog;
+        const auto backlog190rcResult = backlog190rcCheck (backlog190rcLog);
+        // round 190rm (0.1.32 import / export sweep): MIDI tempo map / chunks / meter, FLM losses, DAWproject samples (src/Iox190rmCheck.inc)
+        juce::String iox190rmLog;
+        const auto iox190rmResult = iox190rmCheck (iox190rmLog);
+        // round 190rt (issues #310 / #311): an existing clip linked from Link to controller; the voice block's tab of
+        // 3x Osc, DX10, Granulizer and BeepMap (src/Issues190rtShot.inc)
+        juce::String issues190rtLog;
+        const auto issues190rtResult = issues190rtCheck (issues190rtLog);
+        // round 190rn (perf round 10): the undo history's memory cap (src/Perf190rnCheck.inc)
+        juce::String perf190rnLog;
+        const auto perf190rnResult = perf190rnCheck (perf190rnLog);
+        // round 190sb (stage Q2): FL's plugin database kept between starts (src/Perf190sbCheck.inc)
+        juce::String perf190sbLog;
+        const auto perf190sbResult = perf190sbCheck (perf190sbLog);
+        // round 190tg (QUEUE item 85): the disk caches' integrity check (src/CacheCheck190tgCheck.inc)
+        juce::String cachecheck190tgLog;
+        const auto cachecheck190tgResult = cachecheck190tgCheck (cachecheck190tgLog);
+        // round 190sp (0.1.33 perf): the undo history's shared copies, byte for byte (src/Undo190spCheck.inc)
+        juce::String undo190spLog;
+        const auto undo190spResult = undo190spCheck (undo190spLog);
+        // round 190sk (Discord norenkae: "export to DAWproject does nothing"): the File menu's "..." items open their windows
+        // through the real menu; DAWproject and FLM written through it (src/MenuWindows190skCheck.inc)
+        juce::String menuwindows190skLog;
+        const auto menuwindows190skResult = menuWindows190skCheck (menuwindows190skLog);
+        // round 190sk: audio2000's Linux issues #330-#342 (src/Issues330skCheck.inc)
+        juce::String issues330skLog;
+        const auto issues330skResult = issues330skCheck (issues330skLog);
+        // round 190sq: yannik's #346 (desktop-entry field codes, "Could not open" names the path), #251 follow-up (the
+        // project folder of "Always collect and save") and #347 (the drop outline follows an XWayland drag)
+        juce::String yannik190sqLog;
+        const auto yannik190sqResult = yannik190sqCheck (yannik190sqLog);
+        // round 190sv: #334 (the XDND relay into a plugin's editor), #290 (touchpad pinch on Linux), #304 (command markers)
+        juce::String batch334svLog;
+        const auto batch334svResult = batch334svCheck (batch334svLog);
+        // round 190ta: the 0.1.33 REA gap-hunt's small FL-exact fixes (src/Rea190taCheck.inc)
+        juce::String rea190taLog;
+        const auto rea190taResult = rea190taCheck (rea190taLog);
+        // round 190td: the 0.1.33 details follow-ups (undo names per layout, the Esc switch, ...; src/Details190tdCheck.inc)
+        juce::String details190tdLog;
+        const auto details190tdResult = details190tdCheck (details190tdLog);
+        // round 190ti: Slicex's pitch automation paths (FL 2026's), the Playlist's Add key marker (src/Round190tiCheck.inc)
+        juce::String round190tiLog;
+        const auto round190tiResult = round190tiCheck (round190tiLog);
+        // round 190tn: the native effects' preset box and LYNX's own banks (issue #363, src/Round190tnCheck.inc)
+        juce::String round190tnLog;
+        const auto round190tnResult = round190tnCheck (round190tnLog);
+        // round 190tp: track header drag / keys, Ctrl+V of the file manager's files, File › Import › Audio file... (src/Round190tpCheck.inc)
+        juce::String round190tpLog;
+        const auto round190tpResult = round190tpCheck (round190tpLog);
+        // round 190tr: #300 Customize › Menus, #349 the defaults for clip fades and crossfades (src/Round190trCheck.inc)
+        juce::String round190trLog;
+        const auto round190trResult = round190trCheck (round190trLog);
+        // round 190tk: FL's automation timing for imported FL projects (src/Round190tkCheck.inc)
+        juce::String round190tkLog;
+        const auto round190tkResult = round190tkCheck (round190tkLog);
+        // round 190tm: Reload re-reads the file, the Playlist ▾ Time markers, Song mode key markers, muted clips (src/Round190tmCheck.inc)
+        juce::String round190tmLog;
+        const auto round190tmResult = round190tmCheck (round190tmLog);
+        // round 190to: FL's per-insert effects switch, the Master's / Current column's icons, Extra large (src/Round190toCheck.inc)
+        juce::String round190toLog;
+        const auto round190toResult = round190toCheck (round190toLog);
+        // round 190ub: #371, armed inserts record their routed audio without an input device (src/Round190ubCheck.inc)
+        juce::String round190ubLog;
+        const auto round190ubResult = round190ubCheck (round190ubLog);
+        // round 190uk: issue #378, the keys each system keeps reach it (src/Round190ukCheck.inc)
+        juce::String round190ukLog;
+        const auto round190ukResult = round190ukCheck (round190ukLog);
+        // round 190ua: issue #370, an effect dragged from a mixer slot onto another insert is copied (src/Round190uaCheck.inc)
+        juce::String round190uaLog;
+        const auto round190uaResult = round190uaCheck (round190uaLog);
+        // round 190ud: #375, the live pitch on sounding notes and clips, M4A / AAC samples (src/Round190udCheck.inc)
+        juce::String round190udLog;
+        const auto round190udResult = round190udCheck (round190udLog);
+        // round 190un: #381, a tempo change never blocks the message thread on a long warped clip (src/Round190unCheck.inc)
+        juce::String round190unLog;
+        const auto round190unResult = round190unCheck (round190unLog);
+        // round 190uz: #397, the export sounds as playback does through FL natives on the Master (src/engine/Export397Test.cpp)
+        juce::String round190uzLog;
+        const auto round190uzResult = [&round190uzLog] {
+            const auto r = lynx::export397SelfTest ([&round190uzLog] (const juce::String& line) { round190uzLog << line << "\n"; }, {}, false);
+            return r.startsWith ("OK") ? juce::String ("OK") : r;
+        }();
+        // round 190vd: #399, Morphine's chords and Mono; notes deleted while they play end, Stop clears the lit keys
+        juce::String round190vdLog;
+        const auto round190vdResult = [&round190vdLog] {
+            const auto r = lynx::morphine399SelfTest ([&round190vdLog] (const juce::String& line) { round190vdLog << line << "\n"; }, false);
+            return r.startsWith ("OK") ? juce::String ("OK") : r;
+        }();
+        // round 190vh: the Browser lists m4a / aac; every audio list equals sampleFileExtensions (src/Round190vhCheck.inc)
+        juce::String round190vhLog;
+        const auto round190vhResult = round190vhCheck (round190vhLog);
+        // round 190vl: #401 / #403 the quick tip's bubble under the pointer, the readout and Master row paths; #402 the dialogs at
+        // small heights (src/Round190vlCheck.inc)
+        juce::String round190vlLog;
+        const auto round190vlResult = round190vlCheck (round190vlLog);
+        // round 190vq: #411 the Piano roll Chopper, #407 Clone keeps names, #412 the shortcut set (src/Round190vqCheck.inc)
+        juce::String round190vqLog;
+        const auto round190vqResult = round190vqCheck (round190vqLog);
+        // round 190vy: #437 the wheel gesture latch on the Theme page (src/Round190vyCheck.inc)
+        juce::String round190vyLog;
+        const auto round190vyResult = round190vyCheck (round190vyLog);
+        // round 190vt: the 0.1.34 REA quick wins, FL / Live / FL Studio Mobile (src/Round190vtCheck.inc)
+        juce::String round190vtLog;
+        const auto round190vtResult = round190vtCheck (round190vtLog);
+        // round 190vm: the 0.1.34 UI round's app checks (src/Round190vmCheck.inc)
+        juce::String round190vmLog;
+        const auto round190vmResult = round190vmCheck (round190vmLog);
+        // round 190vu: issue #433, the safe start after a start that did not finish; the start-up project's fallbacks
+        // (src/Round190vuCheck.inc)
+        juce::String round190vuLog;
+        const auto round190vuResult = round190vuCheck (round190vuLog);
+        // round 190vi: #400, every export and save into Unicode folders and file names (src/engine/UnicodePath190viTest.cpp)
+        juce::String round190viLog;
+        const auto round190viResult = [&round190viLog] {
+            const auto r = lynx::unicodePath190viSelfTest ([&round190viLog] (const juce::String& line) { round190viLog << line << "\n"; });
+            return r.startsWith ("OK") ? juce::String ("OK") : r;
+        }();
+        // round 190ue: PR #373, FL's Save as window for a new project (src/Round190ueCheck.inc)
+        juce::String round190ueLog;
+        const auto round190ueResult = round190ueCheck (round190ueLog);
+        // round 190ug: the 0.1.34 Ableton Live study's .als clip envelopes and Create Follow Action Chain (src/Round190ugCheck.inc)
+        juce::String round190ugLog;
+        const auto round190ugResult = round190ugCheck (round190ugLog);
+        // round 190tv: #364, FL's tempo digits, the target mixer track box, a wheel spin = one undo step (src/Round190tvCheck.inc)
+        juce::String round190tvLog;
+        const auto round190tvResult = round190tvCheck (round190tvLog);
+        // round 190tx: #362, LMMS .mmp / .mmpz projects through the open path (src/Round190txCheck.inc)
+        juce::String round190txLog;
+        const auto round190txResult = round190txCheck (round190txLog);
+        // round 190sr: #350, #349, QUEUE 0.1.33 items 42 / 43 (src/SmallBugs190srCheck.inc)
+        juce::String smallbugs190srLog;
+        const auto smallbugs190srResult = smallBugs190srCheck (smallbugs190srLog);
+        // round 190sr: the quick wins (src/QuickWins190srCheck.inc)
+        juce::String quickwins190srLog;
+        const auto quickwins190srResult = quickWins190srCheck (quickwins190srLog);
+        // round 190st: the Slice tool's line and Escape, issues #339 / #340 (src/AudioEdit190stShot.inc)
+        juce::String audioedit190stLog;
+        const auto audioedit190stResult = audioedit190stCheck (audioedit190stLog);
+        // round 190sy: the Kick / Snare / Clap / Hat editors and docked rack windows (src/DrumSynth190syCheck.inc)
+        juce::String drumsynth190syLog;
+        const auto drumsynth190syResult = drumSynth190syCheck (drumsynth190syLog);
+        // round 190sw: #292 the routing cables, #322 macOS's menu bar, #289 the hardware outputs export (src/Batch292Check190sw.inc)
+        juce::String batch292_190swLog;
+        const auto batch292_190swResult = batch292Check190sw (batch292_190swLog);
+        // round 190te: #356 the latency-compensated transport (LYNX extra), item 58 XDND drops finished as accepted, item 82
+        // the Playlist's Time markers › Delete (src/Round190teCheck.inc)
+        juce::String round190teLog;
+        const auto round190teResult = round190teCheck (round190teLog);
+        // round 190ts: sleep while stopped (Patcher graphs and built-in effects; src/Round190tsCheck.inc)
+        juce::String round190tsLog;
+        const auto round190tsResult = round190tsCheck (round190tsLog);
+        // round 190ty: #369, the Chord helper reads the key from all the chords and the scale set (src/Round190tyCheck.inc)
+        juce::String round190tyLog;
+        const auto round190tyResult = round190tyCheck (round190tyLog);
+        // round 190uc: #372, Newtone's knobs move; its preview / Send to Playlist through a 48 kHz / 1024 device (src/Round190ucCheck.inc)
+        juce::String round190ucLog;
+        const auto round190ucResult = round190ucCheck (round190ucLog);
+        // round 190uf: Discord sidthenugget, stretched clips repeat right after their notes (src/Round190ufCheck.inc)
+        juce::String round190ufLog;
+        const auto round190ufResult = round190ufCheck (round190ufLog);
+        // round 190ul: issue #379, text that doesn't fit is cut with "…", never squeezed (src/Round190ulCheck.inc)
+        juce::String round190ulLog;
+        const auto round190ulResult = round190ulCheck (round190ulLog);
+        // round 190uy: the Online session version notice for 0.1.32 guests and hosts (src/Round190uyCheck.inc)
+        juce::String round190uyLog;
+        const auto round190uyResult = round190uyCheck (round190uyLog);
+        // round 190vz: the version notice for a 0.1.33 peer (Diptych) and the gate that follows the downgrade steps (src/Round190vzCheck.inc)
+        juce::String round190vzLog;
+        const auto round190vzResult = round190vzCheck (round190vzLog);
+        // round 190uo: issue #383, a plain click on the overview strip above the ruler leaves the view (src/Round190uoCheck.inc)
+        juce::String round190uoLog;
+        const auto round190uoResult = round190uoCheck (round190uoLog);
+        // round 190up: PR #384, FL's Shift / Ctrl selection in the Piano roll and the PR's Shift extra (src/Round190upCheck.inc)
+        juce::String round190upLog;
+        const auto round190upResult = round190upCheck (round190upLog);
+        // round 190uq: Discord sidthenugget 12-03, the Simple layout's double-click, "+" row and Add menu; an empty Song mode
+        // never wraps (src/Round190uqCheck.inc)
+        juce::String round190uqLog;
+        const auto round190uqResult = round190uqCheck (round190uqLog);
+        // round 190ur: issues #385 (helper processes out of macOS's Dock / ⌘Tab) and #387 (the palette's Esc), src/Round190urCheck.inc
+        juce::String round190urLog;
+        const auto round190urResult = round190urCheck (round190urLog);
+        // round 190us: issue #388 (the font list in its own faces) and queue item 134 (Clip-launch plays on past the song's
+        // end; the plugins' transport) (src/Round190usCheck.inc)
+        juce::String round190usLog;
+        const auto round190usResult = round190usCheck (round190usLog);
+        // round 190ve (rollup 0.1.34): JUCE fix 66, the arrow keys scroll a long menu or list (src/Round190veCheck.inc)
+        juce::String round190veLog;
+        const auto round190veResult = round190veCheck (round190veLog);
+        // round 190vg (0.1.34 block D): the Tools guide, Show me and the tour (src/Round190vgCheck.inc)
+        juce::String round190vgLog;
+        const auto round190vgResult = round190vgCheck (round190vgLog);
+        // round 190vj (0.1.34 block C): the Analyse sample panel, Recent downloads, Get from a link (src/Round190vjCheck.inc)
+        juce::String round190vjLog;
+        const auto round190vjResult = round190vjCheck (round190vjLog);
+        // round 190vk (issue #398): Diptych, the dimension chorus (src/Round190vkCheck.inc)
+        juce::String round190vkLog;
+        const auto round190vkResult = round190vkCheck (round190vkLog);
+        // round 190vo (rollup 0.1.34): Save a copy for LYNX SHARE 0.1.33 (src/Round190voCheck.inc)
+        juce::String round190voLog;
+        const auto round190voResult = copyFor0133Check ({}, round190voLog);
+        // round 190ut: #389 a linked track's M and the Mixer's switch, #390 the rack's selection knobs, item 132 FL's Playlist
+        // Ctrl / Shift selection and Slice Shift (src/Round190utCheck.inc)
+        juce::String round190utLog;
+        const auto round190utResult = round190utCheck (round190utLog);
+        // round 190uv: issue #393, every text naming a key shows the platform's key (src/Round190uvCheck.inc)
+        juce::String round190uvLog;
+        const auto round190uvResult = round190uvCheck (round190uvLog);
+
+        // round 190rb (0.1.32 quality release): the crash / memory fixes of the crash reports, the sanitizer build and the
+        // UI monkey test (src/Qa190rbCheck.inc)
+        juce::String qa190rbLog;
+        const auto qa190rbResult = qa190rbCheck (qa190rbLog);
+        // round 190rv (0.1.32 open bug issues): #317 the native editors' header LED, #319 the pin keeps the window (src/Bugs190rvCheck.inc)
+        juce::String bugs190rvLog;
+        const auto bugs190rvResult = bugs190rvCheck (bugs190rvLog);
+        // round 190sa (0.1.32 Q6): a sound dropped on the Simple timeline is a new track, the hint names the timeline (src/Q6Check190sa.inc)
+        juce::String q6190saLog;
+        const auto q6190saResult = q6190saCheck (q6190saLog);
+        // round 190sg (issue #325): a sample dropped on an audio clip replaces its channel's sample, as FL (src/Issue325Check190sg.inc)
+        juce::String issue325Log;
+        const auto issue325Result = issue325Check (issue325Log);
+        // round 190sj (issue #327): every key of the F1 shortcut sheet runs its key-map action in its panel (src/KeySheetCheck190sj.inc)
+        juce::String keysheet190sjLog;
+        const auto keysheet190sjResult = keySheet190sjCheck (keysheet190sjLog);
+        // round 190tb (0.1.33 details pass): FL's hint readouts, pointers and arrows (src/Details190tbCheck.inc)
+        juce::String details190tbLog;
+        const auto details190tbResult = details190tbCheck (details190tbLog);
+        // round 190th (issue #359): what a plugin's child processes get from LYNX (src/Children190thCheck.inc)
+        juce::String children190thLog;
+        const auto children190thResult = children190thCheck (children190thLog);
+        // round 190tj (issue #358): the Notes window (src/Notes190tjCheck.inc)
+        juce::String notes190tjLog;
+        const auto notes190tjResult = notes190tjCheck (notes190tjLog);
+        // round 190rp (0.1.32 Q4, stability): src/Stab190rpCheck.inc
+        juce::String stab190rpLog;
+        const auto stab190rpResult = stab190rpCheck (stab190rpLog);
+
+        // round 190qh (research190qa R5, Mixer QoL): FL's rule for a switched-off slot through the app's own publish
+        // (D2-MX9, REA 190qc: its latency leaves the plan at once, a muted insert keeps it), the theme's own meter
+        // thresholds in a .lynxtheme (D2-MX7; none written for the default look), the three unbound actions (D2-MX1, MX8)
+        // and the strips' extras (D2-VF5, MX3: off by default, under the read-out when on, the meters shorter by them)
+        juce::String mixerqol190qhResult = "OK";
+        {
+            lynx::AudioEngine e (false);
+            const auto before = e.getLatencySamples(); // (the default song's own: its Master limiter)
+            e.editSong ([] (lynx::Song& s) {
+                auto limiter = lynx::makeEffectSlot (lynx::EffectKind::fruityLimiter);
+                limiter.params[3] = 0.401f; // (FL's look-ahead, about 11 ms: round 188e)
+                s.mixer[1].effects.push_back (limiter);
+            });
+            const auto on = e.getLatencySamples();
+            e.editSong ([] (lynx::Song& s) { s.mixer[1].effects[0].enabled = false; });
+            const auto off = e.getLatencySamples();
+            e.editSong ([] (lynx::Song& s) {
+                s.mixer[1].effects[0].enabled = true;
+                s.mixer[1].muted = true;
+            });
+            const auto muted = e.getLatencySamples();
+            if (on <= before || off != before || muted != on)
+                mixerqol190qhResult = "ERROR PDC before / on / off / muted " + juce::String (before) + " / " + juce::String (on) + " / " + juce::String (off) + " / "
+                                      + juce::String (muted);
+
+            lynx::themes::Spec spec;
+            const auto plain = lynx::themeui::toJson (spec);
+            spec.meterZones = true;
+            spec.meterYellowDb = -12.0f;
+            spec.meterRedDb = -3.0f;
+            const auto back = lynx::themeui::fromJson (lynx::themeui::toJson (spec));
+            if (plain.contains ("meterYellowDb") || ! back || ! back->meterZones || back->meterYellowDb != -12.0f || back->meterRedDb != -3.0f
+                || lynx::themeui::fromJson (plain)->meterZones)
+                mixerqol190qhResult = "ERROR theme meter thresholds";
+
+            for (const auto* id : { "mixer.unsoloAll", "mixer.unmuteAll", "mixer.inputMonitoring" })
+                if (const auto* a = lynx::keys::findAction (id); a == nullptr || ! lynx::keys::KeyMap().chordsFor (id).empty())
+                    mixerqol190qhResult = "ERROR action " + juce::String (id);
+
+            const auto keptPeaks = lynx::MixerStrips::showPeakValues, keptCorrelation = lynx::MixerStrips::showCorrelation;
+            {
+                lynx::MixerComponent mixer (e);
+                mixer.setSize (1400, 800);
+                auto& strips = mixer.getStripsForSnapshot();
+                strips.setShowPeakValues (false);
+                strips.setShowCorrelation (false);
+                const auto fader = strips.faderAreaForSnapshot (1);
+                const auto none = strips.peakValueAreaForSnapshot (1).isEmpty() && strips.correlationAreaForSnapshot (1).isEmpty();
+                strips.setShowPeakValues (true);
+                strips.setShowCorrelation (true);
+                const auto peak = strips.peakValueAreaForSnapshot (1), corr = strips.correlationAreaForSnapshot (1);
+                const auto shorter = strips.faderAreaForSnapshot (1);
+                if (! none || peak.isEmpty() || corr.isEmpty() || corr.getY() <= shorter.getBottom() || peak.getY() < corr.getBottom()
+                    || fader.getHeight() - shorter.getHeight() != lynx::MixerStrips::correlationRowHeight + lynx::MixerStrips::peakRowHeight
+                    || ! e.getMeters().correlationWanted.load())
+                    mixerqol190qhResult = "ERROR strip extras " + peak.toString() + " / " + corr.toString() + " / " + fader.toString() + " / " + shorter.toString();
+                strips.setShowPeakValues (false);
+                strips.setShowCorrelation (false);
+            }
+            lynx::MixerStrips::showPeakValues = keptPeaks;
+            lynx::MixerStrips::showCorrelation = keptCorrelation;
+        }
+        // round 190qe (TOP-NEXT R1): the edge scroll at FL's speed, the view stack, the zoom glide and anchor, Restore
+        // selection, Keep labels on screen, through the real Playlist / Piano roll off screen (src/Feel190qeTest.inc)
+        juce::String feel190qeResult;
+        runFeel190qeTest ({}, {}, {}, &feel190qeResult);
+        // round 190qg: every toolbar item on the toolbar or in its overflow at every preset, Interface size and width
+        juce::String toolbar190qgLog;
+        const auto toolbar190qgResult = toolbar190qgCheck (toolbar190qgLog);
+
+        // round 190qu (Discord 11-24): automation clips into lanes play what they played (held value between clips, the
+        // control's own value before, FL's MIN / MAX), in the engine's first 1024 slots, and back into clips; FL's Split by
+        // channel; Convert to Track-only keeps every note; a Track-only instrument track's pencil draws new clips
+        juce::String discord190quResult = "OK";
+        {
+            using namespace lynx;
+            auto s = Song::makeDefault();
+            s.playlist.clear();
+            s.channels.clear();
+            s.automations.clear();
+            s.channels.push_back (mididrop::newChannel ("Lead"));
+            trackmodes::makeInstrumentTrack (s, 2, 0);
+            s.channels[0].volume = 0.62f;
+            Automation a;
+            a.target = { AutomationTargetKind::channelVolume, 0, 0, 0 };
+            a.points = { { 0, 0.0f, 0.0f }, { 4 * ppq, 1.0f, 0.0f } };
+            a.rangeMin = 0.2f;
+            a.rangeMax = 0.6f;
+            s.automations.push_back (a);
+            for (int k = 0; k < 1030; ++k) // (more automations than the engine's slots after it, on the tempo: no owner track)
+            {
+                Automation t;
+                t.target = { AutomationTargetKind::tempo, 0, 0, 0 };
+                t.points = { { 0, 0.5f, 0.0f } };
+                s.automations.push_back (t);
+            }
+            Clip c;
+            c.kind = ClipKind::automation;
+            c.automation = 0;
+            c.track = 5;
+            c.start = 4 * ppq;
+            c.length = 4 * ppq;
+            s.playlist.push_back (c);
+            const auto moved = laneview::clipsToLanes (s);
+            const auto lane = s.playlistTracks.size() > 2 && ! s.playlistTracks[2].lanes.empty() ? s.playlistTracks[2].lanes[0].automation : -1;
+            if (moved != 1 || lane < 0 || lane >= RackState::maxAutomations)
+                discord190quResult = "ERROR lane slot " + juce::String (lane);
+            else
+            {
+                const auto& points = s.automations[(std::size_t) lane];
+                const auto atStart = points.valueAt ((double) ppq), mid = points.valueAt (6.0 * ppq), held = points.valueAt (20.0 * ppq);
+                if (std::abs (atStart - 0.62f) > 1.0e-4f || std::abs (mid - 0.4f) > 1.0e-3f || std::abs (held - 0.6f) > 1.0e-4f)
+                    discord190quResult = "ERROR lane values " + juce::String (atStart) + " / " + juce::String (mid) + " / " + juce::String (held);
+                else if (autolanes::lanesToClips (s) != 1 || laneview::laneCount (s) != 0)
+                    discord190quResult = "ERROR lanes back to clips";
+            }
+            auto p = Song::makeDefault();
+            p.patterns.assign (1, Pattern {});
+            p.patterns[0].notes = { { 0, ticksPerStep, 0, 60 }, { ticksPerStep, ticksPerStep, 2, 60 } };
+            Clip pc;
+            pc.kind = ClipKind::pattern;
+            pc.track = 0;
+            pc.length = p.barTicks();
+            p.playlist = { pc };
+            auto split = p;
+            if (discord190quResult == "OK"
+                && (splitPatternByChannel (split, 0) != 1 || split.patterns[0].name != split.channels[0].name || split.playlist.size() != 1))
+                discord190quResult = "ERROR split by channel";
+            const auto report = trackonly::convertProject (p);
+            if (discord190quResult == "OK" && (report.patternsSplit != 1 || report.clipsMoved != 2 || trackmodes::instrumentTracksOf (p, 2).empty()))
+                discord190quResult = "ERROR convert " + juce::String (report.patternsSplit) + " / " + juce::String (report.clipsMoved);
+            const auto layout = layoutstyle::current();
+            const auto trackOnly = trackonly::enabled();
+            layoutstyle::setCurrent (layoutstyle::Style::pattern);
+            trackonly::setEnabled (true);
+            const auto home = trackmodes::instrumentTracksOf (p, 0);
+            if (discord190quResult == "OK" && (home.empty() || ! trackclips::pencilMakesNewClip (p, home.front())))
+                discord190quResult = "ERROR pencil";
+            trackonly::setEnabled (trackOnly);
+            layoutstyle::setCurrent (layout);
+        }
+
+        // round 190ot (research190oe P5): the Simple layout's "Duck under..." and shared Echo send in .lynx (the duck's goal,
+        // Amount, side input and level-0 route; the Echo send) and in the copies for 0.1.30 / 0.1.28: the same slot, side input,
+        // route and sends (an ordinary Fruity Limiter there), one view line, none for a project without a duck
+        // round 190pe (research190oe P20 / P11): a track's versions in .lynx (every version, the active one), a switch as one
+        // undo step that restores the song bit for bit, the copies for 0.1.30 / 0.1.28 (only the active version, one line;
+        // none without versions), and tracks of another project imported as one undo step
+        juce::String tracks190peResult = "OK";
+        {
+            namespace tv = lynx::trackversions;
+            auto song = lynx::Song::makeDefault();
+            song.playlist.clear();
+            lynx::ChannelDef vox;
+            vox.name = "Vox";
+            vox.instrument = lynx::InstrumentKind::audioClip;
+            vox.samplePath = "vox.wav";
+            const auto ins = song.nextFreeInsert(); // (an insert of its own: the version's chain)
+            vox.mixerTrack = ins;
+            song.channels.push_back (vox);
+            song.mixer[(std::size_t) ins].effects.push_back (lynx::makeEffectSlot (lynx::EffectKind::eq));
+            lynx::Clip c;
+            c.kind = lynx::ClipKind::audio;
+            c.channel = (int) song.channels.size() - 1;
+            c.track = 1;
+            c.length = 4 * lynx::ppq;
+            song.playlist.push_back (c);
+            song.playlistTracks.resize (2);
+            song.playlistTracks[1].name = "Vox";
+            const auto plain = lynx::ProjectFile::toJson (song);
+            tv::add (song, 1, tv::Start::duplicate, "B", "A");
+            for (auto& k : song.playlist)
+                if (k.track == 1)
+                    k.length = lynx::ppq;
+            song.mixer[(std::size_t) ins].effects[0].enabled = false;
+            juce::String why;
+            const auto back = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (song), why);
+            if (plain.contains ("playlistTrackVersions"))
+                tracks190peResult = "ERROR a project without versions writes the key";
+            else if (! back || back->playlistTracks.size() < 2 || back->playlistTracks[1].versions != song.playlistTracks[1].versions
+                     || back->playlistTracks[1].activeVersion != 1 || back->playlist != song.playlist)
+                tracks190peResult = "ERROR .lynx round trip " + why;
+            if (tracks190peResult == "OK")
+            {
+                lynx::AudioEngine e (false);
+                e.setSong (song);
+                // (editSongStructural first adds the working time so far to the song: the undo step holds that)
+                const auto json = [] (lynx::Song s) {
+                    s.info.workSeconds = 0.0;
+                    return lynx::ProjectFile::toJson (s);
+                };
+                const auto before = json (e.getSong());
+                e.editSongStructural ([] (lynx::Song& s) { tv::switchTo (s, 1, 0); });
+                const auto switched = tv::active (e.getSong(), 1) == 0 && e.getSong().mixer[(std::size_t) ins].effects[0].enabled;
+                e.undo();
+                if (! switched || json (e.getSong()) != before)
+                    tracks190peResult = juce::String ("ERROR undo of a version switch (switched ") + (switched ? "yes" : "no") + ")";
+                // tracks of another project: one undo step
+                if (tracks190peResult == "OK")
+                {
+                    auto other = song;
+                    lynx::trackimport::Result r;
+                    e.editSongStructural ([&r, &other] (lynx::Song& s) { r = lynx::trackimport::importTracks (s, other, { 1 }, {}); });
+                    const auto came = r.ok && r.tracks.size() == 1 && r.inserts.size() == 1 && tv::count (e.getSong(), r.tracks[0]) == 2;
+                    e.undo();
+                    if (! came || json (e.getSong()) != before)
+                        tracks190peResult = juce::String ("ERROR import of a track and its undo (came ") + (came ? "yes" : "no") + ")";
+                }
+            }
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (tracks190peResult != "OK")
+                    break;
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                const auto lines = std::count_if (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("track version"); });
+                const auto opened = lynx::ProjectFile::fromJson (copy.json, why);
+                if (! copy.ok || lines != 1 || copy.json.contains ("playlistTrackVersions") || ! opened || opened->playlist != song.playlist
+                    || opened->mixer[(std::size_t) ins].effects[0].enabled)
+                    tracks190peResult = juce::String ("ERROR the copy for ") + release + " (" + juce::String ((int) lines) + " lines) " + why;
+            }
+            if (tracks190peResult == "OK")
+            {
+                const auto copy = lynx::olderlynx::forRelease (lynx::Song::makeDefault(), "0.1.30");
+                if (std::any_of (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("track version"); }))
+                    tracks190peResult = "ERROR a version line without versions";
+            }
+        }
+
+        juce::String simpleDuck190otResult = "OK";
+        {
+            namespace st = lynx::simpletracks;
+            auto song = lynx::Song::makeDefault();
+            st::Request q;
+            q.kind = st::Kind::audio;
+            q.name = "Kick";
+            const auto kick = st::addTrack (song, q).insert;
+            q.name = "Pad";
+            const auto pad = st::addTrack (song, q).insert;
+            const auto set = st::setDuck (song, pad, kick, 0.7f) == st::DuckResult::set && st::setEchoSend (song, pad, 0.3f);
+            const auto keeps = [&] (const std::optional<lynx::Song>& back) {
+                if (! back || (int) back->mixer.size() <= pad)
+                    return false;
+                const auto slot = st::duckSlot (*back, pad);
+                return slot >= 0 && st::duckTrigger (*back, pad) == kick && back->routes (kick, pad) && back->routeLevel (kick, pad) == 0.0f
+                       && std::abs (back->mixer[(std::size_t) pad].effects[(std::size_t) slot].goalAmount - 0.7f) < 1.0e-4f
+                       && st::sharedEcho (*back) == st::sharedEcho (song) && std::abs (st::echoSend (*back, pad) - 0.3f) < 1.0e-4f;
+            };
+            juce::String why;
+            if (! set || kick <= 0 || pad <= 0)
+                simpleDuck190otResult = "ERROR set-up";
+            else if (! keeps (lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (song), why)))
+                simpleDuck190otResult = "ERROR .lynx round trip " + why;
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (simpleDuck190otResult != "OK")
+                    break;
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                const auto lines = std::count_if (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("Duck under"); });
+                if (! copy.ok || ! keeps (lynx::ProjectFile::fromJson (copy.json, why)) || lines != 1)
+                    simpleDuck190otResult = juce::String ("ERROR the copy for ") + release + " (" + juce::String ((int) lines) + " duck lines) " + why;
+            }
+            if (simpleDuck190otResult == "OK")
+            {
+                st::setDuck (song, pad, -1);
+                const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+                if (std::any_of (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("Duck under"); }))
+                    simpleDuck190otResult = "ERROR a duck line without a duck";
+            }
+        }
+
+        // round 190pm (research190oe P19): Note Repeats and Conditions in .lynx (every field), through the online sessions' note
+        // codec (optional fields), and in the copies for 0.1.30 / 0.1.28 (ratchets as notes of their own, one view line;
+        // conditions dropped, one sound line), none of it for a project without them
+        juce::String repeats190pmResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            if (song.patterns.empty())
+                song.patterns.resize (1);
+            if (song.channels.empty())
+                song.channels.resize (1);
+            lynx::Note a;
+            a.start = 0;
+            a.length = lynx::ppq;
+            a.ratchets = 4;
+            a.ratchetVelocity = -0.5f;
+            lynx::Note b = a;
+            b.start = lynx::ppq;
+            b.ratchets = 0;
+            b.ratchetVelocity = 0.0f;
+            b.condition = lynx::notecondition::notFirst;
+            b.cycle = 4;
+            b.cycleMask = 0b1010;
+            song.patterns[0].notes = { a, b };
+            juce::String why;
+            const auto back = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (song), why);
+            if (! back || back->patterns[0].notes != song.patterns[0].notes)
+                repeats190pmResult = "ERROR .lynx round trip " + why;
+            for (const auto& n : song.patterns[0].notes)
+                if (repeats190pmResult == "OK" && lynx::remote_notes::fromValue (lynx::remote_notes::toValue (n), song.channels.size()) != n)
+                    repeats190pmResult = "ERROR the online sessions' note codec";
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (repeats190pmResult != "OK")
+                    break;
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::optional<lynx::Song> {};
+                const auto lines = std::count_if (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) {
+                    return juce::String (l.text).contains ("ratchets") || juce::String (l.text).contains ("Condition");
+                });
+                if (! old || old->patterns[0].notes.size() != 5 || lines != 2)
+                    repeats190pmResult = juce::String ("ERROR the copy for ") + release + " (" + juce::String ((int) lines) + " lines) " + why;
+            }
+            song.patterns[0].notes = { lynx::Note {} };
+            if (repeats190pmResult == "OK")
+                for (const auto& l : lynx::olderlynx::forRelease (song, "0.1.30").lost)
+                    if (juce::String (l.text).contains ("ratchets") || juce::String (l.text).contains ("Condition"))
+                        repeats190pmResult = "ERROR a line without ratchets or conditions";
+        }
+
+        // round 190ol (research190oe P1 / P6): the Sections lane in .lynx (both arrangements, and a project without sections
+        // keeps its JSON with no "sections" key), a section move as one undo step that restores the song bit for bit, the
+        // copies for 0.1.30 / 0.1.28 (sections become plain markers at their starts, one view line), and a 4/4 -> 7/8 -> 4/4
+        // song's metronome table (core/SignatureEdit.h)
+        juce::String sections190olResult = "OK";
+        {
+            const auto bar = 4 * (std::int64_t) lynx::ppq;
+            auto song = lynx::Song::makeDefault();
+            song.playlistTracks.resize (std::max<std::size_t> (2, song.playlistTracks.size())); // (std::max: juce::jmax<std::size_t> instantiates SIMDRegister<unsigned long> on macOS arm64)
+            lynx::Clip c;
+            c.pattern = 0;
+            c.track = 0;
+            c.length = 2 * bar;
+            song.playlist = { c };
+            c.start = 2 * bar;
+            c.track = 1;
+            song.playlist.push_back (c);
+            song.sections() = { { 0, 2 * bar, "Intro", 0, 1 }, { 2 * bar, 2 * bar, "Verse", 0xFF336699u, 2 } };
+            song.addArrangement ("Second", true);
+            song.sections().push_back ({ 4 * bar, bar, "Outro", 0, 3 });
+            song.selectArrangement (0);
+            juce::String why;
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            if (! back || back->arrangements.size() != 2 || back->arrangements[0].sections != song.arrangements[0].sections
+                || back->arrangements[1].sections != song.arrangements[1].sections || back->sections().size() != 2 || back->sections()[1].colour != 0xFF336699u)
+                sections190olResult = "ERROR round trip " + why;
+            else if (lynx::ProjectFile::toJson (lynx::Song::makeDefault()).contains ("\"sections\""))
+                sections190olResult = "ERROR a project without sections writes the key";
+            // one undo step, bit for bit
+            if (sections190olResult == "OK")
+            {
+                lynx::AudioEngine e (false);
+                e.setSong (song);
+                const auto before = lynx::ProjectFile::toJson (e.getSong());
+                e.editSong ([] (lynx::Song& s) { lynx::sections::move (s, 1, 0); });
+                const auto moved = e.getSong().sections().size() == 2 && e.getSong().sections()[0].name == "Verse";
+                e.undo();
+                if (! moved || lynx::ProjectFile::toJson (e.getSong()) != before)
+                    sections190olResult = juce::String ("ERROR undo of a section move (moved ") + (moved ? "yes" : "no") + ")";
+            }
+            // the copies for older LYNX: plain markers at the sections' starts, "sections" gone, one line
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (sections190olResult != "OK")
+                    break;
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                const auto lines = std::count_if (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) {
+                    return juce::String (l.text).contains ("Sections lane");
+                });
+                juce::String why2;
+                const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why2) : std::nullopt;
+                if (! copy.ok || copy.json.contains ("\"sections\"") || lines != 1 || ! old)
+                    sections190olResult = juce::String ("ERROR the copy for ") + release;
+                else if (old->arrangements[0].markers.size() != 2 || old->arrangements[0].markers[1].name != "Verse" || old->arrangements[0].markers[1].tick != 2 * bar
+                         || old->arrangements[1].markers.size() != 3 || ! old->arrangements[0].sections.empty())
+                    sections190olResult = juce::String ("ERROR the markers in the copy for ") + release;
+            }
+            // P6: the metronome follows 4/4 -> 7/8 (bar 3) -> 4/4 (bar 5)
+            if (sections190olResult == "OK")
+            {
+                auto meter = lynx::Song::makeDefault();
+                const auto seven = 7 * (std::int64_t) lynx::ppq / 2;
+                lynx::signatureedit::set (meter, 2 * bar, 7, 8);
+                lynx::signatureedit::set (meter, 2 * bar + 2 * seven, 4, 4);
+                lynx::AudioEngine e (false);
+                e.setSong (meter);
+                e.dispatchPendingMessages();
+                const auto& t = e.getTransport();
+                if (t.signatureCount.load() != 3 || t.signatureTick[1].load() != 2 * bar || t.signatureLength[1].load() != seven
+                    || t.signatureBeat[1].load() != (std::int64_t) lynx::ppq / 2 || t.signatureTick[2].load() != 2 * bar + 2 * seven
+                    || t.signatureLength[2].load() != bar || meter.barAt (2 * bar + 2 * seven).number != 5)
+                    sections190olResult = "ERROR the metronome's signature table (" + juce::String (t.signatureCount.load()) + " entries)";
+            }
+        }
+
+        // round 190pf (research190oe P13 / P12): the Chord lane in .lynx (both arrangements; a channel's follow mode; a project
+        // without chords keeps its JSON without the keys), a chord edit and Smart Tempo's write as one undo step each that
+        // restore the song bit for bit, and the copies for 0.1.30 / 0.1.28 (chords become plain markers named after them,
+        // "chords" and "followChords" gone, a line each)
+        juce::String chordlane190pfResult = "OK";
+        {
+            const auto bar = 4 * (std::int64_t) lynx::ppq;
+            auto song = lynx::Song::makeDefault();
+            song.playlistTracks.resize (std::max<std::size_t> (2, song.playlistTracks.size())); // (std::max: juce::jmax<std::size_t> instantiates SIMDRegister<unsigned long> on macOS arm64)
+            lynx::Clip c;
+            c.pattern = 0;
+            c.track = 0;
+            c.length = 2 * bar;
+            song.playlist = { c };
+            const auto chord = [] (int root, int shape, std::int64_t start, std::int64_t length, int bass = -1) {
+                auto x = lynx::chordlane::make (root, shape, bass);
+                x.start = start;
+                x.length = length;
+                return x;
+            };
+            song.chords() = { chord (0, 0, 0, bar), chord (9, 4, bar, bar), chord (7, 2, 2 * bar, bar, 11) };
+            lynx::chordlane::normalize (song.chords());
+            song.addArrangement ("Second", true);
+            song.chords().push_back (chord (5, 3, 4 * bar, bar));
+            lynx::chordlane::normalize (song.chords());
+            song.selectArrangement (0);
+            song.channels.front().followChords = lynx::chordlane::followBass;
+            juce::String why;
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            if (! back || back->arrangements.size() != 2 || back->arrangements[0].chords != song.arrangements[0].chords
+                || back->arrangements[1].chords != song.arrangements[1].chords || back->chords().size() != 3 || back->chords()[2].bass != 11
+                || back->channels.front().followChords != lynx::chordlane::followBass)
+                chordlane190pfResult = "ERROR round trip " + why;
+            else if (const auto plain = lynx::ProjectFile::toJson (lynx::Song::makeDefault()); plain.contains ("\"chords\"") || plain.contains ("followChords"))
+                chordlane190pfResult = "ERROR a project without chords writes the keys";
+            if (chordlane190pfResult == "OK")
+            {
+                lynx::AudioEngine e (false);
+                e.setSong (song);
+                const auto before = lynx::ProjectFile::toJson (e.getSong());
+                e.editSong ([bar] (lynx::Song& s) { lynx::chordlane::move (s.chords(), 0, 3 * bar); });
+                const auto moved = e.getSong().chords().back().start == 3 * bar;
+                e.undo();
+                if (! moved || lynx::ProjectFile::toJson (e.getSong()) != before)
+                    chordlane190pfResult = juce::String ("ERROR undo of a chord move (moved ") + (moved ? "yes" : "no") + ")";
+            }
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                if (chordlane190pfResult != "OK")
+                    break;
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                const auto lines = std::count_if (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) {
+                    return juce::String (l.text).contains ("Chord lane");
+                });
+                juce::String why2;
+                const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why2) : std::nullopt;
+                if (! copy.ok || copy.json.contains ("\"chords\"") || copy.json.contains ("followChords") || lines != 2 || ! old)
+                    chordlane190pfResult = juce::String ("ERROR the copy for ") + release + " (" + juce::String ((int) lines) + " lines)";
+                else if (old->arrangements[0].markers.size() != 3 || old->arrangements[0].markers[1].name != "Am7" || old->arrangements[0].markers[2].name != "G7/B"
+                         || old->arrangements[0].markers[1].tick != bar || old->arrangements[1].markers.size() != 4 || ! old->arrangements[0].chords.empty())
+                    chordlane190pfResult = juce::String ("ERROR the markers in the copy for ") + release;
+            }
+            // Smart Tempo: one undo step, bit for bit (the plan of a steady 120 BPM pulse on a clip at bar 2)
+            if (chordlane190pfResult == "OK")
+            {
+                auto take = lynx::Song::makeDefault();
+                take.playlist.clear();
+                lynx::ChannelDef audio;
+                audio.instrument = lynx::InstrumentKind::audioClip;
+                take.channels.push_back (audio);
+                lynx::Clip a;
+                a.kind = lynx::ClipKind::audio;
+                a.channel = (int) take.channels.size() - 1;
+                a.start = bar;
+                a.length = 8 * bar;
+                take.playlist.push_back (a);
+                std::vector<double> bars;
+                for (int k = 0; k <= 8; ++k)
+                    bars.push_back (0.25 + k * 2.1);
+                const auto plan = lynx::smarttempo::plan (take, 0, bars, 20.0);
+                lynx::AudioEngine e (false);
+                e.setSong (take);
+                const auto before = lynx::ProjectFile::toJson (e.getSong());
+                auto ok = false;
+                e.editSong ([&] (lynx::Song& s) { ok = lynx::smarttempo::apply (s, 0, plan); });
+                const auto written = lynx::tempomarkers::list (e.getSong()).size();
+                e.undo();
+                if (! ok || written != 8 || lynx::ProjectFile::toJson (e.getSong()) != before)
+                    chordlane190pfResult = "ERROR Smart Tempo's undo (" + juce::String ((int) written) + " markers)";
+            }
         }
 
         // round 190dr: the Session mixer's sections come back from a project (a project without them: Live's defaults);
@@ -8165,6 +13403,641 @@ private:
             const auto tiles = lynx::flTileCacheSelfTest();
             paintCachesResult = tiles == "OK" ? paintCachesResult + ", FL tiles exact at x1 / x2" : tiles;
         }
+        // round 190ne (0.1.31, core/TrackClips.h): track clips. A .lynx round trip keeps the flags and an older file opens
+        // unchanged; in a real engine a track clip goes with its last clip in the same undo step (Undo brings both back),
+        // ordinary patterns stay; the copy for 0.1.28 drops the flags with a loss line; an .flp export merges identical
+        // track clips.
+        juce::String trackclips190neResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            if (song.patterns.empty())
+                song.patterns.emplace_back().name = "Pattern 1";
+            lynx::ChannelDef synth;
+            synth.name = "Lead";
+            song.channels.push_back (synth);
+            const auto channel = (int) song.channels.size() - 1;
+            lynx::trackmodes::makeInstrumentTrack (song, 2, channel);
+            lynx::trackclips::setOwnClips (song, 2, true);
+            const auto a = lynx::trackclips::newClip (song, 2, 4 * lynx::ppq);
+            song.patterns[(std::size_t) a].notes.push_back ({});
+            song.patterns[(std::size_t) a].notes.back().channel = channel;
+            song.patterns[(std::size_t) a].notes.back().key = 60;
+            song.patterns[(std::size_t) a].notes.back().length = lynx::ppq;
+            const auto b = lynx::trackclips::newClip (song, 2, 4 * lynx::ppq);
+            song.patterns[(std::size_t) b].notes = song.patterns[(std::size_t) a].notes;
+            for (const auto p : { a, a, b })
+            {
+                lynx::Clip c;
+                c.pattern = p;
+                c.track = 2;
+                c.start = (std::int64_t) song.playlist.size() * 4 * lynx::ppq;
+                c.length = 4 * lynx::ppq;
+                song.playlist.push_back (c);
+            }
+            juce::String why;
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            if (! back || back->patterns != song.patterns || back->playlistTracks.size() <= 2 || ! back->playlistTracks[2].ownClips
+                || ! back->patterns[(std::size_t) a].trackClip || back->playlist.size() != song.playlist.size())
+                trackclips190neResult = "ERROR round trip " + why;
+            // an older project (no flags): opens unchanged, nothing becomes a track clip
+            const auto plain = lynx::Song::makeDefault();
+            const auto plainJson = lynx::ProjectFile::toJson (plain);
+            if (trackclips190neResult == "OK" && (plainJson.contains ("trackClip") || plainJson.contains ("playlistOwnClips")))
+                trackclips190neResult = "ERROR flags written for a project without track clips";
+            if (const auto reread = lynx::ProjectFile::fromJson (plainJson, why); trackclips190neResult == "OK"
+                && (! reread || lynx::trackclips::count (*reread) != 0 || lynx::ProjectFile::toJson (*reread) != plainJson))
+                trackclips190neResult = "ERROR an older project changed";
+            // the copy for 0.1.28: no flags, one loss line
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.28");
+            const auto said = [&copy] (const char* text) {
+                return std::any_of (copy.lost.begin(), copy.lost.end(), [text] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains (text); });
+            };
+            if (trackclips190neResult == "OK" && (! copy.ok || copy.json.contains ("\"trackClip\"") || copy.json.contains ("playlistOwnClips") || ! said ("track clip(s) show as ordinary patterns")))
+                trackclips190neResult = "ERROR copy for 0.1.28";
+            // .flp export: clips a and b hold the same notes: one pattern in FL, every clip kept
+            lynx::flpexport::Report flpReport;
+            const auto flp = flp::parseProject (lynx::flpexport::exportFlp (song, {}, flpReport));
+            auto other = song; // (b with other notes: nothing to merge)
+            other.patterns[(std::size_t) b].notes.front().key += 1;
+            const auto flpOther = flp::parseProject (lynx::flpexport::exportFlp (other, {}, flpReport));
+            if (trackclips190neResult == "OK" && flp.patterns.size() + 1 != flpOther.patterns.size())
+                trackclips190neResult = "ERROR flp merge " + juce::String ((int) flp.patterns.size()) + " / " + juce::String ((int) flpOther.patterns.size());
+            // a real engine: delete the last clip of b -> b goes in the same undo step; Undo brings it back
+            lynx::AudioEngine e (false);
+            e.editSong ([&song] (lynx::Song& s) { s = song; });
+            const auto before = e.getSong().patterns.size();
+            e.editSong ([] (lynx::Song& s) { s.playlist.pop_back(); }); // (the only clip of b)
+            if (trackclips190neResult == "OK" && (e.getSong().patterns.size() + 1 != before || e.getSong().playlist.size() != 2))
+                trackclips190neResult = "ERROR auto-delete " + juce::String ((int) e.getSong().patterns.size());
+            e.undo();
+            if (trackclips190neResult == "OK" && (e.getSong().patterns.size() != before || e.getSong().playlist.size() != 3))
+                trackclips190neResult = "ERROR undo of the auto-delete";
+            // an ordinary pattern without clips stays (FL)
+            e.editSong ([] (lynx::Song& s) { s.patterns.emplace_back().name = "Kept"; });
+            e.editSong ([] (lynx::Song& s) { s.playlist.erase (s.playlist.begin()); }); // (a's first clip: a still has one)
+            if (trackclips190neResult == "OK" && (e.getSong().patterns.size() != before + 1 || e.getSong().patterns.back().name != "Kept"))
+                trackclips190neResult = "ERROR an ordinary pattern or a linked clip went";
+        }
+
+        // round 190op (P4 / P7, LYNX extras): Hide and Deactivate tracks, Capture automation. Renders in a real engine: a
+        // hidden track plays the same (null), a deactivated channel and a deactivated insert are silent, Reactivate gives
+        // the same audio back (null), each in one undo step; the .lynx round trip keeps the flags and writes nothing for
+        // a project without them; the copy for 0.1.30 drops them with loss lines (deactivated units come back muted);
+        // the .flp export reports them; Capture automation writes the last gesture of each moved control in one undo step.
+        juce::String trackstates190opResult = "OK";
+        {
+            lynx::Song song;
+            song.mixer = lynx::Song::defaultMixer (4);
+            song.bpm = 120.0;
+            for (int c = 0; c < 2; ++c)
+            {
+                lynx::ChannelDef d;
+                d.name = c == 0 ? "Lead" : "Bass";
+                d.instrument = lynx::InstrumentKind::synth;
+                d.mixerTrack = c + 1;
+                song.channels.push_back (d);
+            }
+            song.patterns.clear();
+            auto& p = song.patterns.emplace_back();
+            p.name = "Both";
+            for (int i = 0; i < 4; ++i)
+                for (int c = 0; c < 2; ++c)
+                {
+                    lynx::Note n;
+                    n.channel = c;
+                    n.key = c == 0 ? 72 + i : 40 + i;
+                    n.start = i * lynx::ppq;
+                    n.length = lynx::ppq / 2;
+                    p.notes.push_back (n);
+                }
+            song.playlist.clear();
+            lynx::Clip clip;
+            clip.pattern = 0;
+            clip.track = 1;
+            clip.start = 0;
+            clip.length = 4 * lynx::ppq;
+            song.playlist.push_back (clip);
+            clip.track = 2;
+            clip.start = 24 * lynx::ppq; // (past the renders: the song is seven bars long, Capture's ticks don't fold)
+            song.playlist.push_back (clip);
+            song.mode = lynx::PlayMode::song;
+            const auto render = [] (lynx::AudioEngine& engine) {
+                std::vector<float> out;
+                lynx::AudioEngine::RenderOptions o;
+                o.seconds = 2.5;
+                o.sampleRate = 44100.0;
+                o.capture = [&out] (const float* l, const float* r, int n) {
+                    for (int i = 0; i < n; ++i)
+                    {
+                        out.push_back (l[i]);
+                        out.push_back (r[i]);
+                    }
+                };
+                engine.renderOffline (o);
+                return out;
+            };
+            const auto peak = [] (const std::vector<float>& v) {
+                float m = 0.0f;
+                for (const auto x : v)
+                    m = std::max (m, std::abs (x));
+                return m;
+            };
+            // (every comparison renders the first time on its engine: see the note below)
+            const auto renderSong = [&render] (const lynx::Song& s) {
+                lynx::AudioEngine fresh (false);
+                fresh.setSong (s);
+                return render (fresh);
+            };
+            const auto plain = renderSong (song);
+            lynx::AudioEngine e (false);
+            e.setSong (song);
+            // hide: the same samples, one undo step
+            e.editSong ([] (lynx::Song& s) { lynx::trackstates::setHidden (s, { 1 }, true); });
+            const auto hidden = renderSong (e.getSong());
+            if (peak (plain) < 0.01f || hidden != plain)
+                trackstates190opResult = "ERROR hidden track render differs (peak " + juce::String (peak (plain), 4) + ")";
+            e.undo();
+            if (trackstates190opResult == "OK" && lynx::trackstates::isHidden (e.getSong(), 1))
+                trackstates190opResult = "ERROR undo of Hide";
+            // (each render below is the first of its engine: a second render of one engine here plays nothing — the
+            // notes of a render are not scheduled again — so every state gets its own engine)
+            // deactivate the Bass channel (the real menu path: states captured first, one undo step): Lead alone
+            auto lead = song;
+            lead.channels[1].muted = true;
+            const auto leadOnly = renderSong (lead);
+            lynx::AudioEngine e1 (false);
+            e1.setSong (song);
+            e1.setDeactivated ({ 1 }, {}, true);
+            const auto noBass = render (e1);
+            float diff = 0.0f;
+            for (std::size_t i = 0; i < std::min (noBass.size(), leadOnly.size()); ++i)
+                diff = std::max (diff, std::abs (noBass[i] - leadOnly[i]));
+            if (trackstates190opResult == "OK"
+                && (! e1.channelDeactivated (1) || noBass.size() != leadOnly.size() || diff > 1.0e-6f || peak (noBass) < 0.01f))
+                trackstates190opResult = "ERROR deactivated channel is not silent (diff " + juce::String (diff, 7) + ")";
+            // then insert 1, into which Lead plays (Lead goes with it): silence
+            lynx::AudioEngine e2 (false);
+            e2.setSong (song);
+            e2.setDeactivated ({ 1 }, {}, true);
+            e2.setDeactivated ({}, { 1 }, true);
+            const auto silent = render (e2);
+            if (trackstates190opResult == "OK" && (! e2.channelDeactivated (0) || ! e2.insertDeactivated (1) || peak (silent) > 1.0e-6f))
+                trackstates190opResult = "ERROR deactivated insert is not silent (peak " + juce::String (peak (silent), 7) + ")";
+            // Reactivate (two undo steps) on an engine that ran the placeholders: its first render nulls with the plain
+            // song's (a placeholder kept for a reactivated unit would play nothing)
+            lynx::AudioEngine e3 (false);
+            e3.setSong (song);
+            const auto opened = e3.getSong(); // (as the engine holds it: ids given)
+            e3.setDeactivated ({ 1 }, {}, true);
+            e3.capturePluginStates(); // (as a save in between does: the shape keeps the placeholders)
+            e3.setDeactivated ({}, { 1 }, true);
+            e3.undo();
+            e3.undo();
+            const auto back = render (e3);
+            float backDiff = back.size() == plain.size() ? 0.0f : 1.0f;
+            for (std::size_t i = 0; i < std::min (back.size(), plain.size()); ++i)
+                backDiff = std::max (backDiff, std::abs (back[i] - plain[i]));
+            if (trackstates190opResult == "OK"
+                && (backDiff > 1.0e-6f || e3.channelDeactivated (1) || e3.insertDeactivated (1) || e3.getSong().channels != opened.channels
+                    || e3.getSong().mixer != opened.mixer))
+                trackstates190opResult = "ERROR reactivated render differs (peak " + juce::String (peak (back), 4) + " / " + juce::String (peak (plain), 4)
+                                         + ", diff " + juce::String (backDiff, 8) + ", channels " + juce::String (e3.getSong().channels == opened.channels ? "same" : "differ")
+                                         + ", mixer " + juce::String (e3.getSong().mixer == opened.mixer ? "same" : "differ") + ")";
+            // the .lynx round trip, an older project, the copy for 0.1.30, the .flp report
+            auto flagged = song;
+            lynx::trackstates::setHidden (flagged, { 3 }, true);
+            flagged.channels[1].deactivated = true;
+            flagged.mixer[2].deactivated = true;
+            juce::String why;
+            const auto json = lynx::ProjectFile::toJson (flagged);
+            const auto reread = lynx::ProjectFile::fromJson (json, why);
+            if (trackstates190opResult == "OK"
+                && (! reread || ! lynx::trackstates::isHidden (*reread, 3) || ! reread->channels[1].deactivated || ! reread->mixer[2].deactivated
+                    || reread->channels[0].deactivated || reread->mixer[1].deactivated))
+                trackstates190opResult = "ERROR round trip " + why;
+            const auto plainJson = lynx::ProjectFile::toJson (song);
+            if (trackstates190opResult == "OK" && (plainJson.contains ("playlistTracksHidden") || plainJson.contains ("\"deactivated\"")))
+                trackstates190opResult = "ERROR flags written for a project without them";
+            const auto copy = lynx::olderlynx::forRelease (flagged, "0.1.30");
+            const auto said = [&copy] (const char* text) {
+                return std::any_of (copy.lost.begin(), copy.lost.end(), [text] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains (text); });
+            };
+            const auto old = copy.ok ? lynx::ProjectFile::fromJson (copy.json, why) : std::nullopt;
+            if (trackstates190opResult == "OK"
+                && (! copy.ok || copy.json.contains ("playlistTracksHidden") || copy.json.contains ("\"deactivated\"") || ! said ("hidden Playlist track(s) show again")
+                    || ! said ("Deactivated channels and inserts") || ! old || ! old->channels[1].muted || ! old->mixer[2].muted || old->channels[0].muted))
+                trackstates190opResult = "ERROR copy for 0.1.30";
+            const auto copy28 = lynx::olderlynx::forRelease (flagged, "0.1.28");
+            if (trackstates190opResult == "OK" && (! copy28.ok || copy28.json.contains ("playlistTracksHidden") || copy28.json.contains ("\"deactivated\"")))
+                trackstates190opResult = "ERROR copy for 0.1.28";
+            lynx::flpexport::Report flpReport;
+            (void) lynx::flpexport::exportFlp (flagged, {}, flpReport);
+            const auto noted = [&flpReport] (const char* text) {
+                return std::any_of (flpReport.notes.begin(), flpReport.notes.end(), [text] (const std::string& n) { return n.find (text) != std::string::npos; });
+            };
+            if (trackstates190opResult == "OK" && (! noted ("Hidden tracks: 1 track(s) written visible") || ! noted ("Deactivated: Bass")))
+                trackstates190opResult = "ERROR flp export report";
+            // Capture automation: two controls moved while playing (Song mode, Pattern layout, lanes off): two automation
+            // clips with the last gesture's ticks, one undo step; a second capture takes nothing
+            lynx::AudioEngine cap (false);
+            cap.setSong (song);
+            const lynx::AutomationTarget volume { lynx::AutomationTargetKind::mixerVolume, 1, 0, 0 };
+            const lynx::AutomationTarget pan { lynx::AutomationTargetKind::mixerPan, 2, 0, 0 };
+            const auto bar = (double) song.barTicks();
+            auto sample = [&cap] (const lynx::AutomationTarget& t, double ms, double tick, float v) {
+                lynx::captureauto::Entry x;
+                x.target = t;
+                x.ms = ms;
+                x.tick = tick;
+                x.value = v;
+                cap.addAutomationCaptureSample (x);
+            };
+            sample (volume, 1000.0, 0.0, 0.2f);  // gesture 1 (dropped: a gap of three bars follows)
+            sample (volume, 1100.0, 0.25 * bar, 0.3f);
+            sample (volume, 3000.0, 3.25 * bar, 0.5f); // gesture 2: the one captured
+            sample (volume, 3100.0, 3.5 * bar, 0.7f);
+            sample (pan, 3200.0, 3.5 * bar, 0.1f);
+            sample (pan, 3300.0, 3.75 * bar, 0.9f);
+            const auto automations = cap.getSong().automations.size();
+            const auto undoBefore = cap.getHistoryPosition();
+            const auto r = cap.captureAutomation();
+            const auto& as = cap.getSong().automations;
+            const auto clipOf = [&cap] (int automation) {
+                for (const auto& c : cap.getSong().playlist)
+                    if (c.kind == lynx::ClipKind::automation && c.automation == automation)
+                        return c;
+                return lynx::Clip {};
+            };
+            if (trackstates190opResult == "OK" && (r.controls != 2 || as.size() != automations + 2 || cap.getHistoryPosition() != undoBefore + 1))
+                trackstates190opResult = "ERROR capture " + juce::String (r.controls) + " controls, " + juce::String ((int) (as.size() - automations)) + " automations";
+            else if (trackstates190opResult == "OK")
+            {
+                const auto a = (int) automations;
+                const auto c0 = clipOf (a), c1 = clipOf (a + 1);
+                if (! (as[(std::size_t) a].target == volume) || ! (as[(std::size_t) a + 1].target == pan) || c0.kind != lynx::ClipKind::automation
+                    || c0.start - c0.offset + (as[(std::size_t) a].points.empty() ? 0 : as[(std::size_t) a].points.front().tick) != (std::int64_t) (3.25 * bar)
+                    || c1.start - c1.offset + (as[(std::size_t) a + 1].points.empty() ? 0 : as[(std::size_t) a + 1].points.front().tick) != (std::int64_t) (3.5 * bar))
+                    trackstates190opResult = "ERROR capture ticks: clip " + juce::String (c0.start) + " first point "
+                                             + juce::String (as[(std::size_t) a].points.empty() ? -1 : as[(std::size_t) a].points.front().tick);
+            }
+            if (trackstates190opResult == "OK" && cap.captureAutomation().controls != 0)
+                trackstates190opResult = "ERROR a second capture took the same moves again";
+        }
+
+        // round 190pa (research190oe P21 / P14, LYNX extras): automation write modes and range edits on chosen tracks. The
+        // .lynx round trip keeps the mode and the range and writes neither for a project without them; the copies for
+        // 0.1.30 / 0.1.28 drop them with a line each; Capture automation in a real engine with Latch holds the gesture's
+        // last value to where its play pass stopped and Write writes its first value from where the pass started (Read
+        // as before); a range Delete / Duplicate on two tracks changes only them and is one undo step, undone bit for bit.
+        juce::String automodes190paResult = "OK";
+        {
+            const auto bar = (std::int64_t) 4 * lynx::ppq;
+            lynx::Song song;
+            song.mixer = lynx::Song::defaultMixer (4);
+            song.bpm = 120.0;
+            song.mode = lynx::PlayMode::song;
+            song.patterns.resize (4);
+            for (int t = 0; t < 4; ++t)
+            {
+                lynx::Clip c;
+                c.pattern = t;
+                c.track = t;
+                c.start = 0;
+                c.length = 16 * bar;
+                song.playlist.push_back (c);
+            }
+            song.playlistTracks.resize (4);
+            juce::String why;
+            const auto plainJson = lynx::ProjectFile::toJson (song);
+            if (plainJson.contains ("trackRange") || plainJson.contains ("automationWriteMode"))
+                automodes190paResult = "ERROR written for a project without them";
+            auto flagged = song;
+            flagged.automationWriteMode = 2;
+            flagged.trackRange = lynx::rangeedit::fromCorners (4 * bar, 8 * bar, 1, 2);
+            const auto reread = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (flagged), why);
+            if (automodes190paResult == "OK" && (! reread || reread->automationWriteMode != 2 || ! (reread->trackRange == flagged.trackRange)))
+                automodes190paResult = "ERROR round trip " + why;
+            for (const char* release : { "0.1.30", "0.1.28" })
+            {
+                const auto copy = lynx::olderlynx::forRelease (flagged, release);
+                const auto said = [&copy] (const char* text) {
+                    return std::any_of (copy.lost.begin(), copy.lost.end(), [text] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains (text); });
+                };
+                if (automodes190paResult == "OK"
+                    && (! copy.ok || copy.json.contains ("trackRange") || copy.json.contains ("automationWriteMode") || ! said ("automation write mode")
+                        || ! said ("range selected on some Playlist tracks")))
+                    automodes190paResult = "ERROR copy for " + juce::String (release);
+            }
+
+            // Capture automation per mode: one gesture of insert 1's volume at bars 2..2.5 of a pass that played 1..4
+            for (int mode = 0; mode < 4 && automodes190paResult == "OK"; ++mode)
+            {
+                lynx::AudioEngine cap (false);
+                auto s = song;
+                s.automationWriteMode = mode;
+                cap.setSong (s);
+                const lynx::AutomationTarget volume { lynx::AutomationTargetKind::mixerVolume, 1, 0, 0 };
+                auto& buffer = cap.automationCaptureForTests();
+                buffer.notePlaying ((double) bar);
+                for (int i = 0; i <= 4; ++i)
+                {
+                    lynx::captureauto::Entry x;
+                    x.target = volume;
+                    x.ms = 1000.0 + 100.0 * i;
+                    x.tick = (double) (2 * bar) + i * (double) bar / 8.0;
+                    x.value = 0.2f + 0.15f * (float) i;
+                    x.pass = buffer.currentPass();
+                    buffer.notePlaying (x.tick);
+                    cap.addAutomationCaptureSample (x);
+                }
+                buffer.notePlaying ((double) (4 * bar));
+                buffer.noteStopped();
+                if (cap.captureAutomation().controls != 1)
+                {
+                    automodes190paResult = "ERROR capture in mode " + juce::String (mode);
+                    break;
+                }
+                const auto& song2 = cap.getSong();
+                const auto& a = song2.automations.back();
+                const lynx::Clip* clip = nullptr;
+                for (const auto& c : song2.playlist)
+                    if (c.kind == lynx::ClipKind::automation && c.automation == (int) song2.automations.size() - 1)
+                        clip = &c;
+                if (clip == nullptr)
+                {
+                    automodes190paResult = "ERROR no automation clip in mode " + juce::String (mode);
+                    break;
+                }
+                const auto valueAt = [&] (double songTick) { return a.valueAt (songTick - (double) clip->start + (double) clip->offset); };
+                const auto lastPoint = a.points.empty() ? (std::int64_t) -1 : a.points.back().tick + clip->start - clip->offset;
+                const auto firstPoint = a.points.empty() ? (std::int64_t) -1 : a.points.front().tick + clip->start - clip->offset;
+                const auto holds = std::abs (valueAt (3.5 * (double) bar) - 0.8f) < 0.01f && lastPoint >= 4 * bar - 1;
+                const auto fromStart = firstPoint <= bar && std::abs (valueAt (1.5 * (double) bar) - 0.2f) < 0.01f;
+                const bool ok = mode == 0 || mode == 1 ? (! holds && ! fromStart && firstPoint == 2 * bar)
+                              : mode == 2          ? (holds && ! fromStart && firstPoint == 2 * bar)
+                                                   : (holds && fromStart);
+                if (! ok)
+                    automodes190paResult = "ERROR capture curve in mode " + juce::String (mode) + " (first " + juce::String (firstPoint) + ", last "
+                                           + juce::String (lastPoint) + ")";
+            }
+
+            // range edits on tracks 2-3 (1, 2): one undo step each, the other tracks untouched, undo bit for bit
+            if (automodes190paResult == "OK")
+            {
+                lynx::AudioEngine e (false);
+                e.setSong (song);
+                const auto before = e.getSong().playlist;
+                e.editSong ([bar] (lynx::Song& s) { s.trackRange = lynx::rangeedit::fromCorners (4 * bar, 8 * bar, 1, 2); }, false);
+                const auto steps = e.getHistoryPosition();
+                e.editSong ([] (lynx::Song& s) { lynx::rangeedit::clearRange (s, s.trackRange); });
+                const auto& after = e.getSong().playlist;
+                const auto count = [] (const std::vector<lynx::Clip>& list, int track) {
+                    return (int) std::count_if (list.begin(), list.end(), [track] (const lynx::Clip& c) { return c.track == track; });
+                };
+                if (e.getHistoryPosition() != steps + 1 || count (after, 0) != 1 || count (after, 3) != 1 || count (after, 1) != 2 || count (after, 2) != 2)
+                    automodes190paResult = "ERROR range delete";
+                e.undo();
+                if (automodes190paResult == "OK" && ! (e.getSong().playlist == before))
+                    automodes190paResult = "ERROR range delete undo";
+                e.editSong ([] (lynx::Song& s) { s.trackRange = lynx::rangeedit::duplicateRange (s, s.trackRange); });
+                if (automodes190paResult == "OK" && (e.getSong().trackRange.from != 8 * bar || count (e.getSong().playlist, 1) != 3 || count (e.getSong().playlist, 0) != 1))
+                    automodes190paResult = "ERROR range duplicate";
+                e.undo();
+                if (automodes190paResult == "OK" && (! (e.getSong().playlist == before) || e.getSong().trackRange.from != 4 * bar))
+                    automodes190paResult = "ERROR range duplicate undo";
+            }
+        }
+
+        // round 190nw (0.1.31): the tracker. Its settings are saved only when changed (an older project's file stays the
+        // same bytes) and come back; the copies for 0.1.30 / 0.1.28 drop them with one loss line; a module imports in a
+        // real engine (one note, one Sampler channel, its sample written) and its notes render.
+        juce::String tracker190nwResult = "OK", tracker190obResult = "OK", tracker190omResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            juce::String why;
+            const auto plainJson = lynx::ProjectFile::toJson (song);
+            if (plainJson.contains ("\"tracker\""))
+                tracker190nwResult = "ERROR settings written for a project that never changed them";
+            if (const auto reread = lynx::ProjectFile::fromJson (plainJson, why); tracker190nwResult == "OK" && (! reread || lynx::ProjectFile::toJson (*reread) != plainJson))
+                tracker190nwResult = "ERROR an older project changed";
+            for (int c = 0; c < 2; ++c)
+                song.channels.emplace_back().name = "T" + std::to_string (c);
+            lynx::uids::normalize (song);
+            song.tracker.rowsPerBeat = 8;
+            song.tracker.showPan = true;
+            song.tracker.groups.push_back ({ "Drums", { song.channels[song.channels.size() - 2].uid, song.channels.back().uid } });
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            if (tracker190nwResult == "OK" && (! back || ! (back->tracker == song.tracker)))
+                tracker190nwResult = "ERROR round trip " + why;
+            for (const auto* release : { "0.1.30", "0.1.28" })
+            {
+                const auto copy = lynx::olderlynx::forRelease (song, release);
+                const auto said = std::any_of (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("tracker's view settings"); });
+                if (tracker190nwResult == "OK" && (! copy.ok || copy.json.contains ("\"tracker\"") || ! said))
+                    tracker190nwResult = "ERROR copy for " + juce::String (release);
+            }
+            // a ProTracker module of one note, through the engine's import (its sample written beside it)
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("lynx-selftest-190nw-" + juce::String (juce::Time::currentTimeMillis()));
+            folder.createDirectory();
+            std::vector<std::uint8_t> mod (1084 + 1024 + 128, 0);
+            std::memcpy (mod.data(), "selftest", 8);
+            mod[20 + 22] = 0, mod[20 + 23] = 64, mod[20 + 25] = 64, mod[20 + 29] = 1; // sample 1: 128 bytes, volume 64, no loop
+            for (int k = 1; k < 31; ++k)
+                mod[(std::size_t) (20 + k * 30 + 29)] = 1;
+            mod[950] = 1, mod[951] = 127;
+            std::memcpy (mod.data() + 1080, "M.K.", 4);
+            mod[1084] = 0x01, mod[1085] = 0xAC, mod[1086] = 0x10; // row 0: C-2 (428), sample 1
+            for (int i = 0; i < 128; ++i)
+                mod[(std::size_t) (1084 + 1024 + i)] = (std::uint8_t) (std::int8_t) std::lround (90.0 * std::sin (i * 0.39));
+            const auto modFile = folder.getChildFile ("one note.mod");
+            modFile.replaceWithData (mod.data(), mod.size());
+            lynx::AudioEngine e (false);
+            juce::String error;
+            if (tracker190nwResult == "OK" && ! e.importFlpFile (modFile, error))
+                tracker190nwResult = "ERROR module import: " + error;
+            const auto& imported = e.getSong();
+            if (tracker190nwResult == "OK" && (imported.channels.size() != 1 || imported.patterns.empty() || imported.patterns.front().notes.size() != 1
+                                               || ! folder.getChildFile ("one note samples").getChildFile ("01-01.wav").existsAsFile()))
+                tracker190nwResult = "ERROR module import: " + juce::String ((int) imported.channels.size()) + " channel(s), "
+                                     + juce::String (imported.patterns.empty() ? 0 : (int) imported.patterns.front().notes.size()) + " note(s)";
+            if (tracker190nwResult == "OK")
+            {
+                const auto peak = e.renderOffline (1.0, 44100.0, nullptr);
+                if (peak < 0.01f)
+                    tracker190nwResult = "ERROR the imported note is silent (peak " + juce::String (peak) + ")";
+            }
+            // round 190ob: the same note, its sample looping, with a volume set on row 1 (C10, no note): its channel's
+            // Volume multiplier automation comes in, is saved and read back the same, and the note still sounds
+            if (tracker190obResult == "OK")
+            {
+                mod[1084 + 16 + 2] = 0x0C, mod[1084 + 16 + 3] = 0x10;
+                mod[20 + 28] = 0, mod[20 + 29] = 64; // (the sample loops whole: the note still sounds on row 1)
+                const auto volumeFile = folder.getChildFile ("one note volume.mod");
+                volumeFile.replaceWithData (mod.data(), mod.size());
+                lynx::AudioEngine ve (false);
+                if (! ve.importFlpFile (volumeFile, error))
+                    tracker190obResult = "ERROR module import: " + error;
+                else
+                {
+                    const auto& vs = ve.getSong();
+                    const auto automation = std::find_if (vs.automations.begin(), vs.automations.end(), [] (const lynx::Automation& a) {
+                        return a.target.kind == lynx::AutomationTargetKind::channelAdjust && a.target.param == lynx::leveladjust::volume && a.target.index == 0;
+                    });
+                    // (round 190om: a pattern played once changes its volume as pattern events of the multiplier)
+                    const auto events = std::any_of (vs.patterns.begin(), vs.patterns.end(), [] (const lynx::Pattern& p) {
+                        return std::any_of (p.events.begin(), p.events.end(), [] (const lynx::PatternEvents& l) {
+                            return l.target.kind == lynx::AutomationTargetKind::channelAdjust && l.target.param == lynx::leveladjust::volume && l.target.index == 0
+                                   && l.events.size() >= 2;
+                        });
+                    });
+                    if ((automation == vs.automations.end() || automation->points.size() < 2) && ! events)
+                        tracker190obResult = "ERROR no volume automation";
+                    else if (const auto reread = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (vs), why); ! reread || reread->automations != vs.automations
+                                                                                                                   || reread->patterns != vs.patterns)
+                        tracker190obResult = "ERROR the automation changed on the .lynx round trip " + why;
+                    else if (ve.renderOffline (1.0, 44100.0, nullptr) < 0.001f)
+                        tracker190obResult = "ERROR the note is silent";
+                }
+            }
+            // round 190om: a pitch slide (102 on row 1) on that note: its pitch curve and the volume set's pattern events
+            // come in, are saved and read back the same, and it sounds; SimSynth's velocity law and its copy for 0.1.30
+            {
+                mod[1084 + 16 + 2] = 0x01, mod[1084 + 16 + 3] = 0x02;
+                mod[1084 + 32 + 2] = 0x0C, mod[1084 + 32 + 3] = 0x10;
+                const auto slideFile = folder.getChildFile ("one note slide.mod");
+                slideFile.replaceWithData (mod.data(), mod.size());
+                lynx::AudioEngine se (false);
+                if (! se.importFlpFile (slideFile, error))
+                    tracker190omResult = "ERROR module import: " + error;
+                else
+                {
+                    const auto& ss = se.getSong();
+                    const auto curved = std::any_of (ss.patterns.begin(), ss.patterns.end(), [] (const lynx::Pattern& p) {
+                        return std::any_of (p.notes.begin(), p.notes.end(), [] (const lynx::Note& n) { return n.curves.has() && n.curves->moves (lynx::NoteCurveLane::pitch); });
+                    });
+                    const auto events = std::any_of (ss.patterns.begin(), ss.patterns.end(), [] (const lynx::Pattern& p) { return ! p.events.empty(); });
+                    if (! curved || ! events)
+                        tracker190omResult = juce::String ("ERROR import: ") + (curved ? "" : "no pitch curve ") + (events ? "" : "no pattern events");
+                    else if (const auto reread = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (ss), why); ! reread || reread->patterns != ss.patterns)
+                        tracker190omResult = "ERROR the curves or events changed on the .lynx round trip " + why;
+                    else if (se.renderOffline (1.0, 44100.0, nullptr) < 0.001f)
+                        tracker190omResult = "ERROR the note is silent";
+                }
+            }
+            if (tracker190omResult == "OK")
+            {
+                auto song = lynx::Song::makeDefault();
+                auto& sim = song.channels.emplace_back();
+                sim.name = "Sim";
+                sim.instrument = lynx::InstrumentKind::simsynth;
+                sim.pluginState = lynx::simsynth::defaultState();
+                const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+                const auto said = std::any_of (copy.lost.begin(), copy.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("SimSynth plays every note at full level"); });
+                auto older = song;
+                older.channels.back().engineRev = 1;
+                const auto olderCopy = lynx::olderlynx::forRelease (older, "0.1.30");
+                const auto olderSaid = std::any_of (olderCopy.lost.begin(), olderCopy.lost.end(), [] (const lynx::olderlynx::Loss& l) { return juce::String (l.text).contains ("SimSynth plays every note"); });
+                juce::String why2;
+                const auto back = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (song), why2);
+                if (sim.engineRev < 2 || ! copy.ok || ! said || olderSaid || ! back || back->channels.back().engineRev != sim.engineRev) // (≥ 2: round 190pr's 3 too)
+                    tracker190omResult = "ERROR SimSynth revision: copy " + juce::String (said ? "said" : "silent") + (olderSaid ? ", old one said" : "");
+            }
+            folder.deleteRecursively();
+        }
+
+        // round 190oo (design review 2, PAT-7; core/RackAutomation.h): the automation clips' Channel rack rows. A .lynx
+        // round trip keeps each clip's place; a clip without one (every clip of an older file) writes nothing and reads
+        // back after the channels; the copy for 0.1.30 drops the key without a loss line.
+        juce::String rackauto190ooResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            for (int c = 0; c < 3; ++c)
+                song.channels.emplace_back().name = "R" + std::to_string (c);
+            lynx::Automation placed, appended;
+            placed.name = "placed";
+            placed.points = { { 0, 0.2f, 0.0f }, { lynx::ppq, 0.8f, 0.0f } };
+            placed.rackSlot = 1;
+            appended = placed;
+            appended.name = "appended";
+            appended.rackSlot = -1;
+            song.automations.push_back (placed);
+            song.automations.push_back (appended);
+            juce::String why;
+            const auto json = lynx::ProjectFile::toJson (song);
+            const auto back = lynx::ProjectFile::fromJson (json, why);
+            if (! back || back->automations.size() != 2 || back->automations[0].rackSlot != 1 || back->automations[1].rackSlot != -1
+                || lynx::rackauto::order (*back) != lynx::rackauto::order (song))
+                rackauto190ooResult = "ERROR round trip " + why;
+            const auto plain = lynx::Song::makeDefault();
+            const auto plainJson = lynx::ProjectFile::toJson (plain);
+            if (rackauto190ooResult == "OK" && plainJson.contains ("rackSlot"))
+                rackauto190ooResult = "ERROR rackSlot written for a project without placed clips";
+            auto older = song;
+            older.automations[0].rackSlot = -1; // (as a file saved before round 190oo)
+            if (const auto reread = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (older), why); rackauto190ooResult == "OK"
+                && (! reread || reread->automations.size() != 2 || reread->automations[0].rackSlot != -1 || lynx::ProjectFile::toJson (older).contains ("rackSlot")))
+                rackauto190ooResult = "ERROR an older project's clips";
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+            if (rackauto190ooResult == "OK" && (! copy.ok || copy.json.contains ("rackSlot")))
+                rackauto190ooResult = "ERROR copy for 0.1.30";
+        }
+
+        // round 190ow (PAT-7 rest, details DE-123; core/RackAutomation.h): what the automation clip rows play. A .lynx round
+        // trip keeps the steps / notes on the rows (Pattern::autoNotes), the clips' MIN / MAX and their mute light; a
+        // project without them writes none of the keys; the copy for 0.1.30 drops the steps (a loss line: 0.1.30 starts
+        // no clip from a pattern), writes the MIN / MAX into the points (the same values play there) and leaves a muted
+        // clip without a target (it stays silent), with a loss line each.
+        juce::String rackauto190owResult = "OK";
+        {
+            auto song = lynx::Song::makeDefault();
+            lynx::Automation duck;
+            duck.name = "duck";
+            duck.points = { { 0, 0.0f, 0.0f }, { lynx::ppq, 1.0f, 0.0f } };
+            duck.target = { lynx::AutomationTargetKind::mixerVolume, 0, 0, 0 };
+            duck.rangeMin = 0.25f;
+            duck.rangeMax = 0.75f;
+            auto quiet = duck;
+            quiet.name = "quiet";
+            quiet.rangeMin = 0.0f;
+            quiet.rangeMax = 1.0f;
+            quiet.muted = true;
+            song.automations = { duck, quiet };
+            song.patterns[0].toggleAutoStep (0, 0);
+            song.patterns[0].toggleAutoStep (0, 4);
+            lynx::Note held;
+            held.start = 8 * lynx::ticksPerStep;
+            held.length = 0; // (FL's step of no length)
+            held.channel = 1;
+            held.key = 64;
+            song.patterns[0].autoNotes.push_back (held);
+            song.patterns[0].sortNotes();
+            juce::String why;
+            const auto back = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (song), why);
+            if (! back || back->patterns.empty() || back->patterns[0].autoNotes != song.patterns[0].autoNotes || back->automations.size() != 2
+                || back->automations[0].rangeMin != 0.25f || back->automations[0].rangeMax != 0.75f || back->automations[1].muted != true
+                || back->automations[0].muted || ! back->patterns[0].hasAutoStep (0, 4))
+                rackauto190owResult = "ERROR round trip " + why;
+            const auto plainJson = lynx::ProjectFile::toJson (lynx::Song::makeDefault());
+            if (rackauto190owResult == "OK" && (plainJson.contains ("autoNotes") || plainJson.contains ("\"range\"")))
+                rackauto190owResult = "ERROR keys written for a project without them";
+            const auto copy = lynx::olderlynx::forRelease (song, "0.1.30");
+            int lossLines = 0;
+            for (const auto& l : copy.lost)
+                lossLines += juce::String (l.text).contains ("automation clip") || juce::String (l.text).contains ("Muted automation") ? 1 : 0;
+            if (rackauto190owResult == "OK" && (! copy.ok || copy.json.contains ("autoNotes") || copy.json.contains ("\"range\"") || lossLines < 2))
+                rackauto190owResult = "ERROR copy for 0.1.30 (" + juce::String (lossLines) + " loss lines)";
+            if (rackauto190owResult == "OK")
+                if (const auto old = lynx::ProjectFile::fromJson (copy.json, why); ! old || old->automations.size() != 2
+                    || std::abs (old->automations[0].points[0].value - 0.25f) > 1.0e-3f || std::abs (old->automations[0].points[1].value - 0.75f) > 1.0e-3f
+                    || old->automations[1].target.kind != lynx::AutomationTargetKind::none)
+                    rackauto190owResult = "ERROR the copy's values";
+            const auto copy28 = lynx::olderlynx::forRelease (song, "0.1.28");
+            if (rackauto190owResult == "OK" && (! copy28.ok || copy28.json.contains ("autoNotes")))
+                rackauto190owResult = "ERROR copy for 0.1.28";
+        }
+
         const auto motionOverlayResult = lynx::ui::MotionOverlay::selfTest(); // (round 190ip)
         // round 190bm (0.1.25 showed the Mixer and the Playlist black): their cached pictures shown on native and
         // software targets against straight paints (ui/PictureCheck.h; --picturetest runs more sizes and scales)
@@ -8199,17 +14072,32 @@ private:
         const auto faultResult = faultReportSelfTest();
         const auto stemsResult = stemsSinglePassSelfTest(); // round 190gj
         const auto exportFormatsResult = lynx::shortexport::formatsCheck(); // AIFF and M4A (owner decision D5)
+        const auto hotfix190qpWfResult = hotfix190qpWfCheck(); // round 190qp (0.1.31.1): track clips' notes, Export... with folders
+        const auto sweep190reResult = sweep190reSelfTest(); // round 190re: the 0.1.32 regression sweep's fast part (src/Sweep190re.inc)
+        const auto renderAgainResult = lynx::renderagain::check(); // round 190ou: offline renders made again
+        const auto determinismResult = lynx::determinism190po::check(); // round 190po: one render on any threads (Windows' x87)
         juce::LookAndFeel::setDefaultLookAndFeel (&lookBefore);
         const auto ok = editorsResult.startsWith ("OK") && ! faultResult.startsWith ("ERROR") && stemsResult == "OK" && exportFormatsResult.startsWith ("OK")
-                        && mixerBasics == "OK" && fontsResult == "OK" && paintCachesResult.startsWith ("OK") && picturesResult == "OK" && audioOk && projectOk && trackModes122Ok && richOk && hwOutOk && hostKeysOk && pluginLevelsOk && flp168jOk && clipFades180dOk && blocksOk && takeoverOk && compOk && polyOk && latencyOk && preSendOk && lowLatencyOk && previewInTimeOk && substituteOk && patcherOk && rackResult == "OK" && nativesOk && undoOk && projectSaveOk && recordOk && recordUndoOk && cancelRecordOk && midiOk && packageOk
+                        && mixerBasics == "OK" && fontsResult == "OK" && paintCachesResult.startsWith ("OK") && picturesResult == "OK" && audioOk && projectOk && trackModes122Ok && richOk && hwOutOk && hostKeysOk && pluginLevelsOk && flp168jOk && clipFades180dOk && blocksOk && takeoverOk && compOk && polyOk && latencyOk && preSendOk && lowLatencyOk && previewInTimeOk && substituteOk && patcherOk && rackResult == "OK" && nativesOk && undoOk && projectSaveOk && folderNamesOk && recordOk && recordUndoOk && cancelRecordOk && midiOk && packageOk
                         && sessionResult == "OK" && liveResult.startsWith ("OK")
                         && wavpack != "ERROR" && effectsOk && driverPanel == "OK" && deviceChange.startsWith ("OK") && exportParity.startsWith ("OK") && exportLive.startsWith ("OK") && midiHotplug.startsWith ("OK") && midiOutPorts.startsWith ("OK") && metronomeOk && artResult == "OK" && effectParamsResult == "OK"
-                        && sidechainResult == "OK" && lanesResult == "OK" && arrange190cgResult == "OK" && livescr190drResult == "OK" && livewf190efResult == "OK" && livewf190emResult == "OK" && versionsResult == "OK" && pluginsOffResult == "OK" && missingFilesResult == "OK"
-                        && midigen190fmResult == "OK" && clipenv190giResult == "OK" && beatslaw190gxResult == "OK" && warplaw190ikResult == "OK" && editorScale190heResult == "OK" && sfModBase190heResult == "OK" && trackauto190gzResult == "OK" && community190hqResult == "OK" && rollup030Result == "OK"
+                        && sidechainResult == "OK" && lanesResult == "OK" && arrange190cgResult == "OK" && livescr190drResult == "OK" && livewf190efResult == "OK" && livewf190emResult == "OK" && trackclips190neResult == "OK" && tracker190nwResult == "OK" && tracker190obResult == "OK" && rackauto190ooResult == "OK" && tracker190omResult == "OK" && rackauto190owResult == "OK" && versionsResult == "OK" && pluginsOffResult == "OK" && missingFilesResult == "OK"
+                        && midigen190fmResult == "OK" && clipenv190giResult == "OK" && beatslaw190gxResult == "OK" && warplaw190ikResult == "OK" && editorScale190heResult == "OK" && sfModBase190heResult == "OK" && trackauto190gzResult == "OK" && community190hqResult == "OK" && rollup030Result == "OK" && rollup031Result == "OK" && rollup031s2Result == "OK"
+                        && keys190nuResult == "OK" && rollup031s3Result == "OK"
+                        && helix4khs190ocResult == "OK" && rollup031s4Result == "OK" && sections190olResult == "OK" && rollup031s5Result == "OK" && simpleDuck190otResult == "OK" && tracks190peResult == "OK" && issue258Result == "OK" && issues190qrResult == "OK" && backlog190rcResult == "OK" && community190riResult == "OK" && flParity190tcResult == "OK" && q1a190rwResult == "OK" && iox190rmResult == "OK" && issues190rtResult == "OK" && perf190rnResult == "OK" && perf190sbResult == "OK" && cachecheck190tgResult == "OK" && undo190spResult == "OK" && menuwindows190skResult == "OK" && issues330skResult == "OK" && audioedit190stResult == "OK" && drumsynth190syResult == "OK" && smallbugs190srResult == "OK" && quickwins190srResult == "OK" && batch292_190swResult == "OK" && round190teResult == "OK" && round190tsResult == "OK" && round190tyResult == "OK" && round190ucResult == "OK" && round190ufResult == "OK" && round190ulResult == "OK" && round190uoResult == "OK" && round190uyResult == "OK" && round190vzResult == "OK" && round190uzResult == "OK" && round190upResult == "OK" && round190uqResult == "OK" && round190usResult == "OK" && round190veResult == "OK" && round190utResult == "OK" && round190uvResult == "OK" && round190urResult == "OK" && yannik190sqResult == "OK" && rea190taResult == "OK" && round190tiResult == "OK" && round190tnResult == "OK" && round190trResult == "OK" && round190tpResult == "OK" && round190tkResult == "OK" && round190tmResult == "OK" && round190toResult == "OK" && round190ubResult == "OK" && round190uaResult == "OK" && round190ukResult == "OK" && round190udResult == "OK" && round190unResult == "OK" && round190ueResult == "OK" && round190tvResult == "OK" && round190txResult == "OK" && batch334svResult == "OK" && details190tdResult == "OK" && qa190rbResult == "OK" && bugs190rvResult == "OK" && q6190saResult == "OK" && issue325Result == "OK" && keysheet190sjResult == "OK" && details190tbResult == "OK" && notes190tjResult == "OK" && children190thResult == "OK" && stab190rpResult == "OK" && repeats190pmResult == "OK" && mixerqol190qhResult == "OK" && autolive190qpResult == "OK" && issue282Result == "OK" && feel190qeResult == "OK" && toolbar190qgResult == "OK" && extras190qkResult == "OK" && extras190roResult == "OK" && playlistview190soResult == "OK" && custom190ssResult == "OK" && discord190quResult == "OK" && trialmark190qtResult == "OK" && optionsux190qxResult == "OK" && chordlane190pfResult == "OK" && nofl190rhResult == "OK" && downgrade0132Result == "OK" && autolinks190ovResult == "OK" && round190ugResult == "OK" && round190vdResult == "OK" && round190vgResult == "OK" && round190vhResult == "OK" && round190viResult == "OK" && round190vjResult == "OK" && round190vkResult == "OK" && round190voResult == "OK" && round190vlResult == "OK" && round190vqResult == "OK" && round190vtResult == "OK" && round190vmResult == "OK" && round190vuResult == "OK" && round190vyResult == "OK"
+                        && trackstates190opResult == "OK" && rollup031s6Result == "OK" // (round 190op's item, reported but not counted in its branch: rollup 0.1.31 step 6)
+                        && rollup031s7Result == "OK" && rollup031s8Result == "OK" && rollup032Result == "OK" && headerGearResult == "OK" && perTab259Result == "OK" && slots260Result == "OK" && hotfixPlacesResult == "OK" && startPageScrollResult.startsWith ("OK") // (round 190qf: slots260) (rollup 0.1.31 step 7, round 190pw; and the three rounds' items its branches reported but did not count:)
+                        && slides190piResult == "OK" && automodes190paResult == "OK" && heldSteps190ozResult == "OK"
+                        && issues190qoResult == "OK" // (round 190qo)
+                        && flparity190prResult == "OK"
+                        && hotfix190qpWfResult == "OK" // (round 190qp)
+                        && sweep190reResult == "OK" // (round 190re)
+                        && renderAgainResult.startsWith ("OK") && determinismResult.startsWith ("OK")
                         && remoteHistoryResult.startsWith ("OK") && hostedStateLockResult.startsWith ("OK")
-                        && hostedStateContentionResult.startsWith ("OK")
+                        && hostedStateContentionResult.startsWith ("OK") && modulators190oxResult == "OK"
+                        && generatorSmartResult.startsWith ("OK") && jsfxResult.startsWith ("OK") && jsfxFpResult == "OK"
                         && danceWindowResult == "OK" && clickActivationResult == "OK" && motionOverlayResult.startsWith ("OK")
-                        && editorHolesResult.startsWith ("OK") && loopTakeResult == "OK";
+                        && editorHolesResult.startsWith ("OK") && loopTakeResult == "OK" && picker190qiResult == "OK";
 
         juce::String report;
         report << "connections=" << offline.getNumGraphConnections() << "\n"
@@ -8241,6 +14129,8 @@ private:
                << "remote_history=" << remoteHistoryResult << "\n"
                << "hosted_state_lock=" << hostedStateLockResult << "\n"
                << "hosted_state_contention=" << hostedStateContentionResult << "\n"
+               << "modulators190ox=" << modulators190oxResult << "\n"
+               << "generator_smart_disable=" << generatorSmartResult << "\n"
                << "fonts=" << fontsResult << "\n"
                << "paint_caches=" << paintCachesResult << "\n"
                << "motion_overlay=" << motionOverlayResult << "\n"
@@ -8252,6 +14142,7 @@ private:
                << "midi=" << (midiOk ? "OK" : "ERROR") << "\n"
                << "package=" << (packageOk ? "OK" : "ERROR") << "\n"
                << "projectSave=" << (projectSaveOk ? "OK" : "ERROR") << "\n"
+               << "folderNames=" << (folderNamesOk ? "OK " : "ERROR ") << folderNamesDetail << "\n"
                << "online_session=" << sessionResult << "\n"
                << "live_session=" << liveResult << "\n"
                << "wavpack=" << wavpack << "\n"
@@ -8266,6 +14157,9 @@ private:
                << "plugin_art=" << artResult << "\n"
                << "plugin_sidechain=" << sidechainResult << "\n"
                << "loop_take_markers=" << loopTakeResult << "\n"
+               << "jsfx190pj=" << jsfxResult << "\n"
+               << "jsfx_fp_environment=" << jsfxFpResult << "\n"
+               << "picker190qi=" << picker190qiResult << "\n"
                << "versions_panel=" << versionsResult << "\n"
                << "plugins_off=" << pluginsOffResult << "\n"
                << "missing_files_rows=" << missingFilesResult << "\n"
@@ -8278,6 +14172,14 @@ private:
                << "livescr190dr=" << livescr190drResult << "\n"
                << "livewf190ef=" << livewf190efResult << "\n"
                << "livewf190em=" << livewf190emResult << "\n"
+               << "trackclips190ne=" << trackclips190neResult << "\n"
+               << "trackstates190op=" << trackstates190opResult << "\n"
+               << "automodes190pa=" << automodes190paResult << "\n"
+               << "tracker190nw=" << tracker190nwResult << "\n"
+               << "tracker190ob=" << tracker190obResult << "\n"
+               << "rackauto190oo=" << rackauto190ooResult << "\n"
+               << "tracker190om=" << tracker190omResult << "\n"
+               << "rackauto190ow=" << rackauto190owResult << "\n"
                << "midigen190fm_saved=" << midigen190fmResult << "\n"
                << "trackauto190gz_saved=" << trackauto190gzResult << "\n"
                << "clipenv190gi_saved=" << clipenv190giResult << "\n"
@@ -8287,6 +14189,128 @@ private:
                << "sf_mod_base190he=" << sfModBase190heResult << "\n"
                << "community190hq_saved=" << community190hqResult << "\n"
                << "rollup030_copy_for_0128=" << rollup030Result << "\n"
+               << "rollup031_copy_for_0130=" << rollup031Result << "\n"
+               << "rollup031s2_copy_for_0130=" << rollup031s2Result << "\n"
+               << "keys190nu_key_markers=" << keys190nuResult << "\n"
+               << "rollup031s3_copy_for_0130=" << rollup031s3Result << "\n"
+               << "helix4_khs190oc_copy_for_0130=" << helix4khs190ocResult << "\n"
+               << "rollup031s4_copy_for_0130=" << rollup031s4Result << "\n"
+               << "rollup031s5_copy_for_0130=" << rollup031s5Result << "\n"
+               << "rollup031s6_copy_for_0130=" << rollup031s6Result << "\n"
+               << "rollup031s7_copy_for_0130=" << rollup031s7Result << "\n"
+               << "rollup031s8_copy_for_0130=" << rollup031s8Result << "\n"
+               << "rollup032_copy_for_0131=" << rollup032Result << "\n"
+               << "headergear248=" << headerGearResult << "\n"
+               << "pertab259=" << perTab259Result << "\n"
+               << "slots260=" << slots260Result << "\n"
+               << "startpagescroll190ra=" << startPageScrollResult << "\n"
+               << "simpleduck190ot=" << simpleDuck190otResult << "\n"
+               << "tracks190pe=" << tracks190peResult << "\n"
+               << "feel190qe=" << feel190qeResult << "\n"
+               << "issue258=" << issue258Result << "\n"
+               << "autolive190qp=" << autolive190qpResult << "\n"
+               << "issue282=" << issue282Result << (issue282Result == "OK" ? juce::String() : " | " + issue282Log.replace ("\n", "; ")) << "\n"
+               << "issues190qr=" << issues190qrResult << "\n"
+               << "backlog190rc=" << backlog190rcResult << "\n"
+               << "community190ri=" << community190riResult << "\n"
+               << "flparity190tc=" << flParity190tcResult << "\n"
+               << "q1a190rw=" << q1a190rwResult << "\n"
+               << "iox190rm=" << iox190rmResult << "\n"
+               << "issues190rt=" << issues190rtResult << "\n" << issues190rtLog
+               << "perf190rn=" << perf190rnResult << "\n"
+               << "perf190sb=" << perf190sbResult << (perf190sbResult == "OK" ? juce::String() : " | " + perf190sbLog.replace ("\n", "; ")) << "\n"
+               << "cachecheck190tg=" << cachecheck190tgResult << (cachecheck190tgResult == "OK" ? juce::String() : " | " + cachecheck190tgLog.replace ("\n", "; ")) << "\n"
+               << "undo190sp=" << undo190spResult << (undo190spResult == "OK" ? juce::String() : " | " + undo190spLog.replace ("\n", "; ")) << "\n"
+               << "menuwindows190sk=" << menuwindows190skResult << (menuwindows190skResult == "OK" ? juce::String() : " | " + menuwindows190skLog.replace ("\n", "; ")) << "\n"
+               << "issues330sk=" << issues330skResult << (issues330skResult == "OK" ? juce::String() : " | " + issues330skLog.replace ("\n", "; ")) << "\n"
+               << "yannik190sq=" << yannik190sqResult << (yannik190sqResult == "OK" ? juce::String() : " | " + yannik190sqLog.replace ("\n", "; ")) << "\n"
+               << "batch334sv=" << batch334svResult << (batch334svResult == "OK" ? juce::String() : " | " + batch334svLog.replace ("\n", "; ")) << "\n"
+               << "rea190ta=" << rea190taResult << (rea190taResult == "OK" ? juce::String() : " | " + rea190taLog.replace ("\n", "; ")) << "\n"
+               << "details190td=" << details190tdResult << (details190tdResult == "OK" ? juce::String() : " | " + details190tdLog.replace ("\n", "; ")) << "\n"
+               << "round190ti=" << round190tiResult << (round190tiResult == "OK" ? juce::String() : " | " + round190tiLog.replace ("\n", "; ")) << "\n"
+               << "round190tn=" << round190tnResult << (round190tnResult == "OK" ? juce::String() : " | " + round190tnLog.replace ("\n", "; ")) << "\n"
+               << "round190tp=" << round190tpResult << (round190tpResult == "OK" ? juce::String() : " | " + round190tpLog.replace ("\n", "; ")) << "\n"
+               << "round190tr=" << round190trResult << (round190trResult == "OK" ? juce::String() : " | " + round190trLog.replace ("\n", "; ")) << "\n"
+               << "round190tk=" << round190tkResult << (round190tkResult == "OK" ? juce::String() : " | " + round190tkLog.replace ("\n", "; ")) << "\n"
+               << "round190tm=" << round190tmResult << (round190tmResult == "OK" ? juce::String() : " | " + round190tmLog.replace ("\n", "; ")) << "\n"
+               << "round190to=" << round190toResult << (round190toResult == "OK" ? juce::String() : " | " + round190toLog.replace ("\n", "; ")) << "\n"
+               << "round190ub=" << round190ubResult << (round190ubResult == "OK" ? juce::String() : " | " + round190ubLog.replace ("\n", "; ")) << "\n"
+               << "round190ua=" << round190uaResult << (round190uaResult == "OK" ? juce::String() : " | " + round190uaLog.replace ("\n", "; ")) << "\n"
+               << "round190uk=" << round190ukResult << (round190ukResult == "OK" ? juce::String() : " | " + round190ukLog.replace ("\n", "; ")) << "\n"
+               << "round190ud=" << round190udResult << (round190udResult == "OK" ? juce::String() : " | " + round190udLog.replace ("\n", "; ")) << "\n"
+               << "round190un=" << round190unResult << (round190unResult == "OK" ? juce::String() : " | " + round190unLog.replace ("\n", "; ")) << "\n"
+               << "round190uz=" << round190uzResult << (round190uzResult == "OK" ? juce::String() : " | " + round190uzLog.replace ("\n", "; ")) << "\n"
+               << "round190vd=" << round190vdResult << (round190vdResult == "OK" ? juce::String() : " | " + round190vdLog.replace ("\n", "; ")) << "\n"
+               << "round190vh=" << round190vhResult << (round190vhResult == "OK" ? juce::String() : " | " + round190vhLog.replace ("\n", "; ")) << "\n"
+               << "round190vl=" << round190vlResult << (round190vlResult == "OK" ? juce::String() : " | " + round190vlLog.replace ("\n", "; ")) << "\n"
+               << "round190vq=" << round190vqResult << (round190vqResult == "OK" ? juce::String() : " | " + round190vqLog.replace ("\n", "; ")) << "\n"
+               << "round190vt=" << round190vtResult << (round190vtResult == "OK" ? juce::String() : " | " + round190vtLog.replace ("\n", "; ")) << "\n"
+               << "round190vy=" << round190vyResult << (round190vyResult == "OK" ? juce::String() : " | " + round190vyLog.replace ("\n", "; ")) << "\n"
+               << "round190vu=" << round190vuResult << (round190vuResult == "OK" ? juce::String() : " | " + round190vuLog.replace ("\n", "; ")) << "\n"
+               << "round190vi=" << round190viResult << (round190viResult == "OK" ? juce::String() : " | " + round190viLog.replace ("\n", "; ")) << "\n"
+               << "round190vm=" << round190vmResult << (round190vmResult == "OK" ? juce::String() : " | " + round190vmLog.replace ("\n", "; ")) << "\n"
+               << "round190ue=" << round190ueResult << (round190ueResult == "OK" ? juce::String() : " | " + round190ueLog.replace ("\n", "; ")) << "\n"
+               << "round190ug=" << round190ugResult << (round190ugResult == "OK" ? juce::String() : " | " + round190ugLog.replace ("\n", "; ")) << "\n"
+               << "round190tv=" << round190tvResult << (round190tvResult == "OK" ? juce::String() : " | " + round190tvLog.replace ("\n", "; ")) << "\n"
+               << "round190tx=" << round190txResult << (round190txResult == "OK" ? juce::String() : " | " + round190txLog.replace ("\n", "; ")) << "\n"
+               << "smallbugs190sr=" << smallbugs190srResult << (smallbugs190srResult == "OK" ? juce::String() : " | " + smallbugs190srLog.replace ("\n", "; ")) << "\n"
+               << "quickwins190sr=" << quickwins190srResult << (quickwins190srResult == "OK" ? juce::String() : " | " + quickwins190srLog.replace ("\n", "; ")) << "\n"
+               << "audioedit190st=" << audioedit190stResult << (audioedit190stResult == "OK" ? juce::String() : " | " + audioedit190stLog.replace ("\n", "; ")) << "\n"
+               << "drumsynth190sy=" << drumsynth190syResult << (drumsynth190syResult == "OK" ? juce::String() : " | " + drumsynth190syLog.replace ("\n", "; ")) << "\n"
+               << "batch292_190sw=" << batch292_190swResult << (batch292_190swResult == "OK" ? juce::String() : " | " + batch292_190swLog.replace ("\n", "; ")) << "\n"
+               << "round190te=" << round190teResult << (round190teResult == "OK" ? juce::String() : " | " + round190teLog.replace ("\n", "; ")) << "\n"
+               << "round190ts=" << round190tsResult << (round190tsResult == "OK" ? juce::String() : " | " + round190tsLog.replace ("\n", "; ")) << "\n"
+               << "round190ty=" << round190tyResult << (round190tyResult == "OK" ? juce::String() : " | " + round190tyLog.replace ("\n", "; ")) << "\n"
+               << "round190uc=" << round190ucResult << (round190ucResult == "OK" ? juce::String() : " | " + round190ucLog.replace ("\n", "; ")) << "\n"
+               << "round190uf=" << round190ufResult << (round190ufResult == "OK" ? juce::String() : " | " + round190ufLog.replace ("\n", "; ")) << "\n"
+               << "round190ul=" << round190ulResult << (round190ulResult == "OK" ? juce::String() : " | " + round190ulLog.replace ("\n", "; ")) << "\n"
+               << "round190uy=" << round190uyResult << (round190uyResult == "OK" ? juce::String() : " | " + round190uyLog.replace ("\n", "; ")) << "\n"
+               << "round190vz=" << round190vzResult << (round190vzResult == "OK" ? juce::String() : " | " + round190vzLog.replace ("\n", "; ")) << "\n"
+               << "round190uo=" << round190uoResult << (round190uoResult == "OK" ? juce::String() : " | " + round190uoLog.replace ("\n", "; ")) << "\n"
+               << "round190up=" << round190upResult << (round190upResult == "OK" ? juce::String() : " | " + round190upLog.replace ("\n", "; ")) << "\n"
+               << "round190uq=" << round190uqResult << (round190uqResult == "OK" ? juce::String() : " | " + round190uqLog.replace ("\n", "; ")) << "\n"
+               << "round190ur=" << round190urResult << (round190urResult == "OK" ? juce::String() : " | " + round190urLog.replace ("\n", "; ")) << "\n"
+               << "round190us=" << round190usResult << (round190usResult == "OK" ? juce::String() : " | " + round190usLog.replace ("\n", "; ")) << "\n"
+               << "round190ve=" << round190veResult << (round190veResult == "OK" ? juce::String() : " | " + round190veLog.replace ("\n", "; ")) << "\n"
+               << "round190vg=" << round190vgResult << (round190vgResult == "OK" ? juce::String() : " | " + round190vgLog.replace ("\n", "; ")) << "\n"
+               << "round190vj=" << round190vjResult << (round190vjResult == "OK" ? juce::String() : " | " + round190vjLog.replace ("\n", "; ")) << "\n"
+               << "round190vo=" << round190voResult << (round190voResult == "OK" ? juce::String() : " | " + round190voLog.replace ("\n", "; ")) << "\n"
+               << "round190vk=" << round190vkResult << (round190vkResult == "OK" ? juce::String() : " | " + round190vkLog.replace ("\n", "; ")) << "\n"
+               << "round190ut=" << round190utResult << (round190utResult == "OK" ? juce::String() : " | " + round190utLog.replace ("\n", "; ")) << "\n"
+               << "round190uv=" << round190uvResult << (round190uvResult == "OK" ? juce::String() : " | " + round190uvLog.replace ("\n", "; ")) << "\n"
+               << "qa190rb=" << qa190rbResult << "\n"
+               << "bugs190rv=" << bugs190rvResult << (bugs190rvResult == "OK" ? juce::String() : " | " + bugs190rvLog.replace ("\n", "; ")) << "\n"
+               << "q6190sa=" << q6190saResult << (q6190saResult == "OK" ? juce::String() : " | " + q6190saLog.replace ("\n", "; ")) << "\n"
+               << "issue325=" << issue325Result << (issue325Result == "OK" ? juce::String() : " | " + issue325Log.replace ("\n", "; ")) << "\n"
+               << "keysheet190sj=" << keysheet190sjResult << (keysheet190sjResult == "OK" ? juce::String() : " | " + keysheet190sjLog.replace ("\n", "; ")) << "\n"
+               << "details190tb=" << details190tbResult << (details190tbResult == "OK" ? juce::String() : " | " + details190tbLog.replace ("\n", "; ")) << "\n"
+               << "children190th=" << children190thResult << (children190thResult == "OK" ? juce::String() : " | " + children190thLog.replace ("\n", "; ")) << "\n"
+               << "notes190tj=" << notes190tjResult << (notes190tjResult == "OK" ? juce::String() : " | " + notes190tjLog.replace ("\n", "; ")) << "\n"
+               << "stab190rp=" << stab190rpResult << (stab190rpResult == "OK" ? juce::String() : " | " + stab190rpLog.replace ("\n", "; ")) << "\n"
+               << "repeats190pm=" << repeats190pmResult << "\n"
+               << "mixerqol190qh=" << mixerqol190qhResult << "\n"
+               << "hotfixplaces190qp=" << hotfixPlacesResult << "\n"
+               << "toolbar_overflow_190qg=" << toolbar190qgResult << "\n"
+               << "extras190qk=" << extras190qkResult << "\n"
+               << "extras190ro=" << extras190roResult << "\n"
+               << "playlistview190so=" << playlistview190soResult << "\n"
+               << "custom190ss=" << custom190ssResult << "\n"
+               << "discord190qu=" << discord190quResult << "\n"
+               << "nofl190rh=" << nofl190rhResult << " | " << nofl190rhLog.replace ("\n", "; ") << "\n"
+               << "downgrade0132_190tf=" << downgrade0132Result << (downgrade0132Result == "OK" ? juce::String() : " | " + downgrade0132Log.replace ("\n", "; ")) << "\n"
+               << "trialmark190qt=" << trialmark190qtResult << (trialmark190qtResult == "OK" ? juce::String() : " | " + trialmark190qtLog.replace ("\n", "; ")) << "\n"
+               << "optionsux190qx=" << optionsux190qxResult << "\n"
+               << "autolinks190ov=" << autolinks190ovResult << "\n"
+               << "sections190ol=" << sections190olResult << "\n"
+               << "heldsteps190oz=" << heldSteps190ozResult << "\n"
+               << "slides190pi=" << slides190piResult << "\n"
+               << "issues190qo=" << issues190qoResult << "\n"
+               << "flparity190pr=" << flparity190prResult << "\n"
+               << "chordlane190pf=" << chordlane190pfResult << "\n"
+               << "renderagain190ou=" << renderAgainResult << "\n"
+               << "determinism190po=" << determinismResult << "\n"
+               << "hotfix190qp_wf=" << hotfix190qpWfResult << "\n"
+               << "sweep190re=" << sweep190reResult << "\n"
                << "metronome=" << metronomeResult << " (FL sounds " << metronomeFlSounds << "/" << lynx::metronome::soundCount
                << ", downbeat peak " << juce::String (metronomeMaster, 4) << ")\n";
 
@@ -8424,6 +14448,149 @@ private:
 
     // --opentest (round 157a): see the command line. Runs on the message loop (the editors' timers, animations and
     // native windows are real); one step per timer tick.
+    // --windowopentime (round 190rd)
+    void runWindowOpenTime (const juce::String& reportPath, const juce::StringArray& pluginFiles)
+    {
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+        lynx::AudioEngine engine (false);
+        juce::String text;
+        text << "LYNX " << getApplicationVersion() << ", " << juce::SystemStats::getCpuModel() << "\n";
+        const lynx::platform::ThreadInstructions instructions;
+        struct Cost
+        {
+            double wall = 0.0, cpu = 0.0;
+            long long instr = -1;
+        };
+        // every window shown now (none of them existed before the open): painted once into a picture, as its first frame
+        const auto paintShown = [] (const std::set<juce::Component*>& before) {
+            auto& desktop = juce::Desktop::getInstance();
+            for (int k = desktop.getNumComponents(); --k >= 0;)
+                if (auto* c = desktop.getComponent (k); c != nullptr && c->isVisible() && before.count (c) == 0 && c->getWidth() > 0 && c->getHeight() > 0
+                                                        && c->getWidth() < 8000 && c->getHeight() < 8000)
+                {
+                    juce::Image image (juce::Image::ARGB, c->getWidth(), c->getHeight(), true);
+                    juce::Graphics g (image);
+                    c->paintEntireComponent (g, false);
+                }
+        };
+        const auto shown = [] {
+            std::set<juce::Component*> list;
+            auto& desktop = juce::Desktop::getInstance();
+            for (int k = 0; k < desktop.getNumComponents(); ++k)
+                list.insert (desktop.getComponent (k));
+            return list;
+        };
+        const auto timed = [&] (const std::function<void()>& open) {
+            const auto before = shown();
+            Cost cost;
+            const auto w0 = juce::Time::getMillisecondCounterHiRes();
+            const auto c0 = lynx::threadCpuSeconds();
+            const auto i0 = instructions.now();
+            open();
+            paintShown (before);
+            const auto i1 = instructions.now();
+            cost.wall = juce::Time::getMillisecondCounterHiRes() - w0;
+            cost.cpu = 1000.0 * (lynx::threadCpuSeconds() - c0);
+            cost.instr = i0 >= 0 && i1 >= i0 ? i1 - i0 : -1;
+            return cost;
+        };
+        std::vector<double> firsts, seconds;
+        const auto line = [&] (const juce::String& name, const Cost& a, const Cost& b) {
+            text << name << ": first " << juce::String (a.wall, 2) << " ms (cpu " << juce::String (a.cpu, 2) << ", instr " << juce::String ((juce::int64) a.instr)
+                 << "), second " << juce::String (b.wall, 2) << " ms (cpu " << juce::String (b.cpu, 2) << ", instr " << juce::String ((juce::int64) b.instr) << ")\n";
+            firsts.push_back (a.wall);
+            seconds.push_back (b.wall);
+            juce::File (reportPath).replaceWithText (text);
+        };
+        const auto songWith = [] (const lynx::EffectSlot& fx) {
+            auto song = lynx::Song::makeDefault();
+            song.mixer.resize (2);
+            song.mixer[0].name = "Master";
+            song.mixer[1].name = "Insert 1";
+            song.mixer[1].effects.assign (1, fx);
+            return song;
+        };
+        // LYNX_WINDOWOPENTIME_NATIVES=0: the plugin files' windows only (a profiler run of those)
+        const auto natives = juce::SystemStats::getEnvironmentVariable ("LYNX_WINDOWOPENTIME_NATIVES", "1") != "0";
+        for (int k = 0; natives && k <= (int) lynx::lastEffectKind; ++k)
+        {
+            const auto kind = (lynx::EffectKind) k;
+            if (! lynx::NativeEffectWindows::canOpen (kind) || kind == lynx::EffectKind::patcher)
+                continue;
+            engine.setSong (songWith (lynx::natives::newEffect (kind, lynx::flStudioAccess()).value_or (lynx::makeEffectSlot (kind))));
+            engine.dispatchPendingMessages();
+            Cost a, b;
+            for (auto* cost : { &a, &b })
+            {
+                *cost = timed ([&engine] { lynx::NativeEffectWindows::open (engine, 1, 0); });
+                lynx::NativeEffectWindows::closeAll();
+            }
+            line ("effect " + juce::String::fromUTF8 (lynx::effectInfo (kind).name), a, b);
+        }
+        for (int k = 0; natives && k <= (int) lynx::InstrumentKind::soundfont; ++k)
+        {
+            const auto kind = (lynx::InstrumentKind) k;
+            if (kind == lynx::InstrumentKind::plugin || kind == lynx::InstrumentKind::patcher)
+                continue;
+            auto song = lynx::Song::makeDefault();
+            lynx::ChannelDef def;
+            def.instrument = kind;
+            def.name = "Test";
+            const auto channel = lynx::natives::makeChannel (kind, lynx::flStudioAccess());
+            song.channels.push_back (channel ? *channel : def);
+            const auto index = (int) song.channels.size() - 1;
+            engine.setSong (std::move (song));
+            engine.dispatchPendingMessages();
+            Cost a, b;
+            for (auto* cost : { &a, &b })
+            {
+                *cost = timed ([&engine, index] { lynx::openChannelSettings (engine, index); });
+                lynx::closeChannelSettings();
+            }
+            line ("instrument " + juce::String (k), a, b);
+        }
+        // hosted plugins: each type in each file, in LYNX's plugin window (the wrapper header and the plugin's own editor)
+        lynx::PluginHost host (false);
+        for (const auto& file : pluginFiles)
+        {
+            host.addPluginFile (juce::File (file));
+            for (const auto& type : host.getKnownPlugins().getTypes())
+            {
+                if (juce::File (type.fileOrIdentifier).getFileName() != juce::File (file).getFileName())
+                    continue;
+                juce::String error;
+                const auto load0 = juce::Time::getMillisecondCounterHiRes();
+                auto instance = std::shared_ptr<juce::AudioPluginInstance> (lynx::createRightInstance (host.getFormats(), type, 48000.0, 512, error).release());
+                if (instance == nullptr || ! instance->hasEditor())
+                {
+                    text << "plugin " << type.name << ": not opened (" << (instance == nullptr ? error : juce::String ("no editor")) << ")\n";
+                    continue;
+                }
+                lynx::preparePlugin (*instance, 48000.0, 512);
+                text << "plugin " << type.name << ": instance " << juce::String (juce::Time::getMillisecondCounterHiRes() - load0, 1) << " ms\n";
+                Cost a, b;
+                for (auto* cost : { &a, &b })
+                {
+                    *cost = timed ([&instance] { lynx::PluginWindows::open (instance, *instance, instance->getName()); });
+                    lynx::PluginWindows::close (*instance);
+                }
+                line ("plugin " + type.name, a, b);
+            }
+        }
+        const auto sum = [] (const std::vector<double>& v) {
+            double total = 0.0;
+            for (const auto x : v)
+                total += x;
+            return total;
+        };
+        text << "windows " << (int) firsts.size() << ", first opens total " << juce::String (sum (firsts), 1) << " ms, second opens total "
+             << juce::String (sum (seconds), 1) << " ms\nresult=OK\n";
+        juce::File (reportPath).replaceWithText (text);
+        lynx::PluginWindows::closeAll();
+        lynx::NativeEffectWindows::closeAll();
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+    }
+
     void runOpenTest (const juce::String& reportPath, bool visible, std::function<void (bool)> done)
     {
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
@@ -8967,7 +15134,8 @@ private:
         test->step ("plugins_in_file=" + juce::String (host.addPluginFile (juce::File (pluginPath))));
         std::optional<juce::PluginDescription> chosen;
         for (const auto& type : host.getKnownPlugins().getTypes())
-            if (juce::File (type.fileOrIdentifier).getFileName() == juce::File (pluginPath).getFileName() || type.fileOrIdentifier == pluginPath)
+            if (juce::File (type.fileOrIdentifier).getFileName() == juce::File (pluginPath).getFileName() || type.fileOrIdentifier == pluginPath
+                || (pluginPath.endsWithIgnoreCase (".lv2") && type.pluginFormatName == "LV2")) // (round 190rf: an LV2 bundle's plugin, known by URI)
             {
                 chosen = type;
                 break;
@@ -9312,7 +15480,8 @@ private:
         test->step ("plugins_in_file=" + juce::String (host.addPluginFile (juce::File (pluginPath))));
         std::optional<juce::PluginDescription> chosen;
         for (const auto& type : host.getKnownPlugins().getTypes())
-            if (juce::File (type.fileOrIdentifier).getFileName() == juce::File (pluginPath).getFileName() || type.fileOrIdentifier == pluginPath)
+            if (juce::File (type.fileOrIdentifier).getFileName() == juce::File (pluginPath).getFileName() || type.fileOrIdentifier == pluginPath
+                || (pluginPath.endsWithIgnoreCase (".lv2") && type.pluginFormatName == "LV2")) // (round 190rf: an LV2 bundle's plugin, known by URI)
             {
                 chosen = type;
                 break;
@@ -9866,7 +16035,7 @@ private:
                                                         return channelIndex < 0 || channelIndex >= (int) song.channels.size()
                                                                    ? nullptr : &song.channels[(size_t) channelIndex].plugin;
                                                     return song.mixer.size() < 2 || song.mixer[1].effects.empty() ? nullptr : &song.mixer[1].effects[0].plugin;
-                                                }, instrument });
+                                                }, instrument, instrument ? -1 : 1, instrument ? -1 : 0 }); // (round 190rv: an effect's insert / slot, as the Mixer opens it)
                     owner.reset();
                     step ("window_open=" + juce::String ((int) lynx::PluginWindows::isOpen (*instance)));
                     phase = 1;
@@ -9995,7 +16164,8 @@ private:
         test->step ("plugins_in_file=" + juce::String (host.addPluginFile (juce::File (pluginPath))));
         std::optional<juce::PluginDescription> chosen;
         for (const auto& type : host.getKnownPlugins().getTypes())
-            if ((juce::File (type.fileOrIdentifier).getFileName() == juce::File (pluginPath).getFileName() || type.fileOrIdentifier == pluginPath)
+            if ((juce::File (type.fileOrIdentifier).getFileName() == juce::File (pluginPath).getFileName() || type.fileOrIdentifier == pluginPath
+                 || (pluginPath.endsWithIgnoreCase (".lv2") && type.pluginFormatName == "LV2")) // (round 190rf: an LV2 bundle's plugin, known by URI)
                 && (only.isEmpty() || type.name == only))
             {
                 chosen = type;
@@ -12512,6 +18682,160 @@ private:
     // LYNX.exe --wrappershot "LYNX Test Drums.dll" <folder> (round 188d): the wrapper's Processing tab drawn offscreen
     // (no window, no focus) for the FL | LYNX review: wrap-default.png (a fresh plugin), wrap-automap.png (Auto map
     // outputs, output 3 off: FL's shot b23), wrap-settings.png. Scale 1.5 (FL's shots are at 150 %).
+    // (round 190oh, --wrappershot190oh: the steps run from a timer, so the editors' windows get their messages)
+    struct WrapperShot190oh final : juce::Timer
+    {
+        std::function<bool()> step; // false: done
+        void timerCallback() override
+        {
+            if (! step())
+                stopTimer();
+        }
+    };
+    std::unique_ptr<WrapperShot190oh> wrapperShot190oh;
+
+    void runWrapperShot190oh (const juce::String& pluginPath, const juce::String& folderPath, bool openEditors)
+    {
+        struct State
+        {
+            juce::File folder;
+            juce::String report;
+            bool ok = true;
+            std::shared_ptr<lynx::AudioEngine> engine;
+            std::optional<juce::PluginDescription> type;
+            int phase = 0, wait = 0;
+            void expect (const char* name, bool value)
+            {
+                report << name << "=" << (value ? 1 : 0) << "\n";
+                ok = ok && value;
+            }
+            static lynx::PluginRef* find (lynx::Song& s)
+            {
+                return s.mixer.size() < 2 || s.mixer[1].effects.empty() ? nullptr : &s.mixer[1].effects[0].plugin;
+            }
+            std::shared_ptr<lynx::PluginEffect> effect() { return std::dynamic_pointer_cast<lynx::PluginEffect> (engine->getEffect (1, 0)); }
+            bool save (const juce::String& name, float scale)
+            {
+                auto fx = effect();
+                if (fx == nullptr)
+                    return false;
+                const auto image = lynx::wrapperSettingsSnapshot (*engine, &State::find, fx->getInstance(), false, 0, scale, 1, 0);
+                auto file = folder.getChildFile (name);
+                file.deleteFile();
+                juce::FileOutputStream out (file);
+                return out.openedOk() && juce::PNGImageFormat().writeImageToStream (image, out);
+            }
+            void open()
+            {
+                if (auto fx = effect())
+                {
+                    lynx::PluginWindows::WrapperContext context;
+                    context.engine = engine.get();
+                    context.find = &State::find;
+                    context.track = 1;
+                    context.slot = 0;
+                    lynx::PluginWindows::open (fx, fx->getInstance(), type->name, context);
+                }
+            }
+            // what the open editor was marked with and (Windows) the DPI awareness of its window and of the windows
+            // inside it (the plugin's own)
+            void describe (const char* tag)
+            {
+                auto fx = effect();
+                if (fx == nullptr)
+                    return;
+                auto& instance = fx->getInstance();
+                auto* editor = instance.getActiveEditor();
+                report << tag << ".editor=" << (editor != nullptr ? 1 : 0);
+                if (editor != nullptr)
+                    report << " size=" << editor->getWidth() << "x" << editor->getHeight()
+                           << " unaware_mark=" << (int) (bool) editor->getProperties()["lynxDpiUnaware"]
+                           << " dims_mark=" << (int) (bool) editor->getProperties()["lynxScaleEditorDimensions"];
+                report << " docked=" << (int) lynx::PluginWindows::isDocked (instance);
+                int windows = 0;
+                if (const auto unaware = lynx::platform::dpiUnawareWindowCount (lynx::PluginWindows::hostWindowHandle (instance), windows); unaware >= 0)
+                {
+                    report << " windows=" << windows << " unaware_windows=" << unaware;
+                    expect ((juce::String (tag) + "_unaware_as_set").toRawUTF8(),
+                            juce::String (tag) == "default" ? unaware == 0 : (windows > 0 && unaware == windows));
+                }
+                report << "\n";
+                lynx::PluginWindows::close (instance);
+            }
+            void change()
+            {
+                engine->editSong ([] (lynx::Song& s) {
+                    s.mixer[1].effects[0].plugin.dpiAware = false;
+                    s.mixer[1].effects[0].plugin.scaleEditorDimensions = true;
+                });
+                engine->renderOffline (0.05, 48000.0); // ("DPI aware" reloads the plugin)
+            }
+        };
+        auto st = std::make_shared<State>();
+        st->folder = juce::File (folderPath);
+        st->folder.createDirectory();
+        st->engine = std::make_shared<lynx::AudioEngine> (false);
+        st->engine->getPluginHost().addPluginFile (juce::File (pluginPath));
+        for (const auto& t : st->engine->getPluginHost().getKnownPlugins().getTypes())
+            if (! st->type && (juce::File (t.fileOrIdentifier) == juce::File (pluginPath) || juce::File (pluginPath).isAChildOf (juce::File (t.fileOrIdentifier))
+                               || juce::File (t.fileOrIdentifier).isAChildOf (juce::File (pluginPath))))
+                st->type = t;
+        st->expect ("plugin_found", st->type.has_value());
+        if (st->type)
+        {
+            st->report << "plugin=" << st->type->name << " (" << st->type->pluginFormatName << ")\n";
+            auto song = lynx::Song::makeDefault();
+            auto slot = lynx::makeEffectSlot (lynx::EffectKind::plugin);
+            slot.plugin.id = st->type->createIdentifierString().toStdString();
+            slot.plugin.name = st->type->name.toStdString();
+            song.mixer[1].effects = { slot };
+            st->engine->setSong (song);
+            st->engine->renderOffline (0.05, 48000.0);
+            const auto* ref = State::find (const_cast<lynx::Song&> (st->engine->getSong()));
+            st->expect ("fl_defaults", ref != nullptr && ref->dpiAware && ! ref->scaleEditorDimensions);
+            st->expect ("shot_default_100", st->save ("gui-default.png", 1.0f));
+            st->expect ("shot_default_150", st->save ("gui-default@150.png", 1.5f));
+        }
+        auto finish = [this, st] {
+            st->folder.getChildFile ("report.txt").replaceWithText (st->report + "result=" + (st->ok ? "OK" : "FAIL") + "\n");
+            st->engine.reset();
+            setApplicationReturnValue (st->ok ? 0 : 1);
+            quit();
+        };
+        if (! st->type || ! openEditors)
+        {
+            if (st->type)
+            {
+                st->change();
+                st->expect ("shot_changed_100", st->save ("gui-changed.png", 1.0f));
+                st->expect ("shot_changed_150", st->save ("gui-changed@150.png", 1.5f));
+            }
+            finish();
+            return;
+        }
+        // with --open: open the editor (default settings), look after 1 s, close; change; open again, look, close
+        wrapperShot190oh = std::make_unique<WrapperShot190oh>();
+        wrapperShot190oh->step = [st, finish] {
+            if (st->wait-- > 0)
+                return true;
+            switch (st->phase++)
+            {
+                case 0: st->open(); st->wait = 10; return true;
+                case 1: st->describe ("default"); st->wait = 3; return true;
+                case 2:
+                    st->change();
+                    st->expect ("shot_changed_100", st->save ("gui-changed.png", 1.0f));
+                    st->expect ("shot_changed_150", st->save ("gui-changed@150.png", 1.5f));
+                    st->open();
+                    st->wait = 10;
+                    return true;
+                case 3: st->describe ("changed"); st->wait = 3; return true;
+                default: finish(); return false;
+            }
+        };
+        wrapperShot190oh->startTimer (100);
+    }
+
     void runWrapperShot (const juce::String& pluginPath, const juce::String& folderPath)
     {
         const juce::File folder (folderPath);
@@ -13042,7 +19366,10 @@ private:
             std::sort (v.begin(), v.end());
             return v[v.size() / 2];
         };
-        for (const auto& name : lynx::perfprojects::names())
+        auto all = lynx::perfprojects::names();
+        if (wanted.contains ("q3big")) // (round 190ry: only when asked for)
+            all.push_back ("q3big");
+        for (const auto& name : all)
         {
             if (! wanted.isEmpty() && ! wanted.contains (juce::String (name)))
                 continue;
@@ -13396,7 +19723,52 @@ private:
         quit();
     }
 
-    // --savetest: File › Save writes the project file on a thread of its own (MainComponent::saveProjectTo). A project
+    // Linux: a folder that holds names which are not valid UTF-8 (Latin-1 / CP1252 names from another system) is listed
+    // without them, the other names whole. JUCE's listing wrote past the end of a heap block for such a name and LYNX ended
+    // seconds after its start, in the Browser's indexer (upstream issue #532; cmake/LynxPatchJuce.cmake, fix 470).
+    static bool folderListingSkipsNamesThatAreNotUtf8 (juce::String& detail)
+    {
+       #if JUCE_LINUX
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("lynx-selftest-names-" + juce::Uuid().toString());
+        dir.createDirectory();
+        const std::string base = dir.getFullPathName().toStdString() + "/";
+        // (0xE0 + ASCII decoded as the text's end, so the rest of the name went past the block: a long one goes far past it)
+        const std::string bad[] = { "Voil\xe0 take 01 (very long name, far past the decoded part of it).wav", "\x80 euro folder", "Caf\xe9.wav",
+                                    "\xc0\x80 overlong.wav", "\xed\xa0\x80 surrogate.wav", "\xf4\x90\x80\x80 past U+10FFFF.wav", "cut \xe1\x80" };
+        const std::string good[] = { "ok.wav", "Voil\xc3\xa0 take.wav", "\xe2\x82\xac euro.wav", "\xf0\x9f\x8e\xb5 note.wav" };
+        int made = 0;
+        const auto make = [&base] (const std::string& name) {
+            const auto fd = ::open ((base + name).c_str(), O_CREAT | O_WRONLY, 0644);
+            return fd >= 0 && ::close (fd) == 0;
+        };
+        juce::StringArray expected, names;
+        for (const auto& name : bad)
+            made += make (name) ? 1 : 0;
+        for (const auto& name : good)
+        {
+            made += make (name) ? 1 : 0;
+            expected.add (juce::String::fromUTF8 (name.data(), (int) name.size()));
+        }
+        for (int pass = 0; pass < 20; ++pass) // (the overflow did not always abort at once)
+        {
+            names.clear();
+            for (const auto& f : dir.findChildFiles (juce::File::findFilesAndDirectories, false, "*"))
+                names.add (f.getFileName());
+        }
+        names.sort (false);
+        expected.sort (false);
+        for (const auto& name : bad) // (JUCE does not see these, so it could not delete the folder)
+            ::unlink ((base + name).c_str());
+        dir.deleteRecursively();
+        detail = juce::String (made) + " files made, listed: " + names.joinIntoString (" | ");
+        return made == (int) (std::size (bad) + std::size (good)) && names == expected;
+       #else
+        detail = "not checked (Linux only)";
+        return true;
+       #endif
+    }
+
+    // --savetest: File › Save writes the project file on a thread of its own (MainComponent::writeProjectInBackground). A project
     // holding an Edison recording of `seconds` (60 s of stereo noise is a 31 MB project file) is saved as File › Save
     // does, off screen, and the report says
     //  - how long the old way took (ProjectFile::save on the message thread: the window was frozen that long), beside
@@ -13543,13 +19915,18 @@ private:
             song.channels[1].plugin.state = std::string (3000, 'q') + "\"\\\n" + std::string (3000, 'q');
             for (std::size_t i = 0; i < 3; ++i)
             {
-                auto& bytes = i == 0 ? song.channels[2].controllerState : i == 1 ? song.channels[2].pluginState : song.mixer[1].effects.emplace_back().state;
-                bytes.resize (3000 + i);
+                std::vector<std::uint8_t> bytes (3000 + i);
                 for (auto& b : bytes)
                 {
                     seed = seed * 1664525u + 1013904223u;
                     b = (std::uint8_t) (seed >> 24);
                 }
+                if (i == 0)
+                    song.channels[2].controllerState = std::move (bytes);
+                else if (i == 1)
+                    song.channels[2].pluginState = std::move (bytes);
+                else
+                    song.mixer[1].effects.emplace_back().state = std::move (bytes);
             }
         }
         engine->setSong (std::move (song));
@@ -13788,7 +20165,8 @@ private:
         engine = std::make_unique<lynx::AudioEngine>();
         juce::String error;
         auto ok = false;
-        if (project.hasFileExtension ("flp"))
+        // (round 190nq: a Live set, FL Studio Mobile project or DAWproject takes the same import, issue #193's set)
+        if (project.hasFileExtension ("flp;als;flm;dawproject"))
             ok = engine->importFlpFile (project, error);
         else if (auto song = lynx::ProjectFile::load (project, error))
         {
@@ -13798,6 +20176,7 @@ private:
         juce::String text = "project: " + project.getFullPathName() + "\n";
         if (ok)
         {
+            text << "video tracks: " << (int) engine->getSong().videoTracks.size() << "\n";
             auto playlist = std::make_unique<lynx::PlaylistComponent> (*engine);
             playlist->setBounds (0, 0, 1466, 930);
             playlist->setVisible (true);
@@ -13892,7 +20271,7 @@ private:
         juce::String error;
         auto ok = false;
         const auto loadStart = juce::Time::getMillisecondCounterHiRes();
-        if (project.hasFileExtension ("flp;als;flm;band;blx")) // (round 190gr: a Live set, its Session clips in the grid)
+        if (project.hasFileExtension ("flp;als;flm;band;blx;mmp;mmpz")) // (round 190gr: a Live set, its Session clips in the grid)
             ok = engine->importFlpFile (project, error);
         else if (auto song = lynx::ProjectFile::load (project, error))
         {
@@ -13908,6 +20287,11 @@ private:
             return;
         }
 
+        // LYNX_UIPERF_STANDIN=1 (round 190qe): no audio device here (Xvfb under WSL): the self-tests' stand-in device plays the
+        // song, so the "playing" steps move (the playhead of UX-A10's check above all)
+        if (juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_STANDIN", {}) == "1" && engine->getDeviceManager().getCurrentAudioDevice() == nullptr)
+            if (const auto e = engine->openStandInDevice (48000.0, 512); e.isNotEmpty())
+                std::fprintf (stderr, "uiperf: stand-in device: %s\n", e.toRawUTF8());
         // LYNX_UIPERF_MUTE=1: the Master fader down (the meters of the inserts still move): a run on a desktop someone uses
         if (juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_MUTE", {}) == "1")
             engine->editSong ([] (lynx::Song& s) { if (! s.mixer.empty()) s.mixer[0].volume = 0.0f; }, false);
@@ -13959,6 +20343,9 @@ private:
             lynx::RtStats::Snapshot rtStart; // (presentsStart: 190jy's, above)
             std::map<std::string, std::pair<long long, long long>> tickersStart; // round 190kr
             int coveredStart = 0;
+            // round 190os: LYNX_UIPERF_STALLS=<folder>, each step's wall-clock thread samples and frame times there
+            // (crashguard::startStallSampler; perf190os/s/stalls.py)
+            juce::String stallsFolder = juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_STALLS", {});
 
             UiPerf (LynxApplication& a, juce::File r) : app (a), report (std::move (r))
             {
@@ -13999,6 +20386,18 @@ private:
                     cpuStart = lynx::processCpuSeconds();
                     messageCpuStart = lynx::threadCpuSeconds();
                     peerCpuStart = peerCpuSeconds (peerPid);
+                    // round 190os: LYNX_UIPERF_UIPRIO="<priority>[,m]" — the UI's helper threads (Direct2D's swap chain
+                    // waiters, the vblank and timer threads; with ",m" the message thread too) at that Windows thread
+                    // priority, for the stall A/B
+                    if (const auto prio = juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_UIPRIO", {}); prio.isNotEmpty())
+                        text << "    (UI threads at priority " << prio.getIntValue() << ": "
+                             << lynx::setThreadPriorities ({ "swap chain", "VBlank", "Timer" }, prio.endsWith (",m"), prio.getIntValue()) << " set)\n";
+                    // LYNX_UIPERF_DRVPRIO=<priority>: the graphics driver's own threads in this process (NVIDIA, AMD, Intel)
+                    if (const auto prio = juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_DRVPRIO", {}); prio.isNotEmpty())
+                        text << "    (driver threads at priority " << prio.getIntValue() << ": "
+                             << lynx::setThreadPriorities ({ "module:nvwgf2um", "module:amdxx", "module:atidxx", "module:igd10", "module:igd12" }, false, prio.getIntValue()) << " set)\n";
+                    if (stallsFolder.isNotEmpty())
+                        lynx::crashguard::startStallSampler ({ "swap chain", "VBlank", "Timer" }, 2000, &app.engine->getOverloadGuard().stateTag());
                     presentsStart = uiPerfPresents();
                     if (threadsWanted) // round 190ih: LYNX_UIPERF_THREADS=1, the CPU of every thread over the step
                         threadsStart = lynx::threadCpuList();
@@ -14071,6 +20470,21 @@ private:
                     text << "    callbacks " << juce::String ((juce::int64) (r.callbacks - rtStart.callbacks)) << ", over the deadline "
                          << juce::String ((juce::int64) (r.overBudget - rtStart.overBudget)) << ", 80-100 % " << juce::String ((juce::int64) (r.nearBudget - rtStart.nearBudget))
                          << ", late " << juce::String ((juce::int64) (r.lateCalls - rtStart.lateCalls)) << "\n";
+                    // round 190ok (P24): Settings › Audio › "Safe overloads" (core/OverloadGuard.h), since the start
+                    const auto& guard = app.engine->getOverloadGuard();
+                    text << "    safe overloads " << (guard.isEnabled() ? "on" : "off") << ": engaged " << (juce::int64) guard.timesEngaged()
+                         << " times" << (guard.engaged() ? " (now)" : "") << ", yielded " << juce::String (guard.yieldedMs(), 0) << " ms"
+                         // round 190px: the render-ahead thread's catch-up paced while the UI starved
+                         << ", render-ahead paced " << (juce::int64) guard.timesPaced() << " times (" << juce::String (guard.pacedMs(), 0) << " ms)";
+                    // round 190os: the last release in this step — why, and how long after the callbacks kept their
+                    // deadline again
+                    if (const auto at = guard.lastReleaseAtMs(); at >= wallStart && guard.lastReleaseReason() != lynx::OverloadGuard::notReleased)
+                    {
+                        const char* why[] { "", "the transport stopped", "the load dropped", "a probe passed" };
+                        text << "; let go " << juce::String (at - wallStart, 0) << " ms into the step (" << why[juce::jlimit (0, 3, guard.lastReleaseReason())]
+                             << ", " << juce::String (guard.lastReleaseLagMs(), 0) << " ms after the callbacks kept their deadline)";
+                    }
+                    text << "\n";
                 }
                 if (threadsWanted && wall > 0.0)
                 {
@@ -14112,6 +20526,16 @@ private:
                     }
                     text << "; covered skips " << juce::String (1000.0 * (double) (lynx::nativechild::coveredSkips().load() - coveredStart) / wall, 0) << "/s\n";
                 }
+                if (stallsFolder.isNotEmpty())
+                {
+                    juce::File (stallsFolder).createDirectory();
+                    lynx::crashguard::stopStallSampler (juce::File (stallsFolder).getChildFile ("stall-" + juce::String ((int) step) + ".txt").getFullPathName().toStdString());
+                    juce::String list;
+                    for (const auto t : frames)
+                        list << juce::String (t, 3) << "\n";
+                    juce::File (stallsFolder).getChildFile ("frames-" + juce::String ((int) step) + ".txt").replaceWithText (list);
+                    text << "    stall samples: " << stallsFolder << " (step " << (int) step << ")\n";
+                }
                 if (s.finish)
                     text << s.finish();
                 juce::File (report).replaceWithText (text);
@@ -14124,15 +20548,16 @@ private:
                 std::sort (sorted.begin(), sorted.end());
                 const auto at = [&sorted] (double q) { return sorted.empty() ? 0.0 : sorted[(std::size_t) juce::jlimit (0, (int) sorted.size() - 1, (int) (q * (double) sorted.size()))]; };
                 double sum = 0.0;
-                int over = 0;
+                int over = 0, over33 = 0;
                 for (auto t : sorted)
                 {
                     sum += t;
                     over += t > 16.0 ? 1 : 0;
+                    over33 += t > 33.0 ? 1 : 0; // (round 190ry: two frames missed at 60 Hz)
                 }
                 return juce::String ((int) sorted.size()) + ", mean " + juce::String (sorted.empty() ? 0.0 : sum / (double) sorted.size(), 1)
                        + " ms, p95 " + juce::String (at (0.95), 1) + " ms, max " + juce::String (sorted.empty() ? 0.0 : sorted.back(), 1)
-                       + " ms, >16 ms " + juce::String (over);
+                       + " ms, >16 ms " + juce::String (over) + ", p99 " + juce::String (at (0.99), 1) + " ms, >33 ms " + juce::String (over33);
             }
 
             void finish()
@@ -14168,13 +20593,15 @@ private:
         mainWindow->onFrame = [r = run.get()] (double ms) { if (r->frame >= 0) r->rendered.push_back (ms); };
         // round 173f: every frame the window paints; a fader drag's moves count as shown when a frame covers the fader
         auto drag = std::make_shared<UiPerfDrag>();
-        mainWindow->watchFrames ([r = run.get(), drag] (double now, juce::Rectangle<int> area) {
+        auto latency = std::make_shared<UiPerfLatency>(); // (round 190ry)
+        mainWindow->watchFrames ([r = run.get(), drag, latency] (double now, juce::Rectangle<int> area) {
             if (r->frame >= 0)
             {
                 r->frames.push_back (now);
                 r->paintedPixels += (double) area.getWidth() * (double) area.getHeight();
             }
             drag->framePainted (now, area);
+            latency->framePainted (now, area);
         });
         run->text << "project: " << project.getFullPathName() << "\n"
                    << "LYNX " << getApplicationVersion() << ", " << juce::SystemStats::getOperatingSystemName() << ", "
@@ -14312,6 +20739,101 @@ private:
                                          wheelAt (ui->getPlaylistForSnapshot(), 0.0f, (f / 9) % 2 == 0 ? 0.15f : -0.15f, juce::ModifierKeys (juce::ModifierKeys::ctrlModifier));
                                  }, 120 });
         run->steps.push_back ({ "playlist after the zoom (settles)", {}, {}, 500 });
+        // round 190qe (TOP-NEXT R1): "edgescroll" — a clip held 20 px past the Playlist's right edge for 2 s: the view runs on
+        // the view's frames at FL's speed (Pattern layout: ≈ 223 px/s), so the window's frames a second are the display's rate
+        // (compare "playlist maximised, playing"); the move is undone after. "UX-A10" — the overview strip's window dragged
+        // sideways for 5 s while the song plays: the playhead drawn must move every frame (no stall, then jump, as FL's)
+        {
+            struct FeelPerf
+            {
+                double startScroll = 0.0, startMs = 0.0, ppt = 1.0;
+                juce::Point<int> press, held;
+                std::vector<double> playheads;
+                int stalls = 0, longestStall = 0, run = 0;
+            };
+            auto feel = std::make_shared<FeelPerf>();
+            auto inject = [this] (juce::Component& target, juce::Point<int> p, bool down) {
+                auto* peer = mainWindow->getPeer();
+                if (peer == nullptr)
+                    return;
+                const auto mods = down ? juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys();
+                juce::ModifierKeys::currentModifiers = mods;
+                const auto local = peer->globalToLocal (target.localPointToGlobal (p).toFloat());
+                peer->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, local, mods, juce::MouseInputSource::defaultPressure,
+                                        juce::MouseInputSource::defaultOrientation, juce::Time::currentTimeMillis());
+            };
+            run->steps.push_back ({ "playlist edgescroll: a clip held 20 px past the right edge (2 s)", [this, ui, feel, inject] {
+                                       engine->stop();
+                                       ui->selectTabForSnapshot (2);
+                                       auto& pl = ui->getPlaylistForSnapshot();
+                                       const auto grid = pl.gridAreaForSnapshot();
+                                       // the first clip at least 24 px wide fully in view
+                                       const auto& list = engine->getSong().playlist;
+                                       for (int i = 0; i < (int) list.size(); ++i)
+                                           if (const auto b = pl.clipBoundsForSnapshot (i); b.getWidth() >= 24 && grid.contains (b) && b.getHeight() >= 12)
+                                           {
+                                               feel->press = { b.getX() + 12, b.getBottom() - 4 };
+                                               break;
+                                           }
+                                       feel->held = { grid.getRight() - 1 + 20, feel->press.y };
+                                       feel->startScroll = pl.viewNowForTests().scroll;
+                                       feel->ppt = pl.viewNowForTests().pixelsPerUnit;
+                                       inject (pl, feel->press, false);
+                                       inject (pl, feel->press, true);
+                                       inject (pl, { (feel->press.x + feel->held.x) / 2, feel->press.y }, true);
+                                       inject (pl, feel->held, true);
+                                       feel->startMs = juce::Time::getMillisecondCounterHiRes();
+                                   }, {}, 2000, [this, ui, feel, inject] {
+                                       auto& pl = ui->getPlaylistForSnapshot();
+                                       const auto ms = juce::Time::getMillisecondCounterHiRes() - feel->startMs;
+                                       const auto moved = (pl.viewNowForTests().scroll - feel->startScroll) * feel->ppt;
+                                       inject (pl, feel->held, false);
+                                       juce::ModifierKeys::currentModifiers = {};
+                                       engine->undo();
+                                       return "    edge scroll: " + juce::String (moved, 0) + " px in " + juce::String (ms / 1000.0, 2) + " s = "
+                                              + juce::String (ms > 0.0 ? 1000.0 * moved / ms : 0.0, 0) + " px/s (FL's law 20 px out: 223 px/s; press at "
+                                              + feel->press.toString() + ")\n";
+                                   } });
+            run->steps.push_back ({ "playlist overview drag while playing (UX-A10, 5 s)", [this, ui, feel, inject] {
+                                       ui->selectTabForSnapshot (2);
+                                       auto& pl = ui->getPlaylistForSnapshot();
+                                       pl.setViewForSnapshot (64.0, 0, 0);
+                                       engine->getTransport().songMode = true;
+                                       engine->rewind();
+                                       engine->play();
+                                       auto& strip = pl.overviewForSnapshot();
+                                       const auto w = strip.windowAreaForSnapshot();
+                                       feel->press = pl.getLocalPoint (&strip, juce::Point<int> ((int) w.getCentreX(), (int) w.getCentreY()));
+                                       feel->playheads.clear();
+                                       feel->stalls = feel->longestStall = feel->run = 0;
+                                       inject (pl, feel->press, false);
+                                       inject (pl, feel->press, true);
+                                   },
+                                   [ui, feel, inject] (int f) {
+                                       auto& pl = ui->getPlaylistForSnapshot();
+                                       // 2 px a frame to the right for 2.5 s, then back
+                                       const auto dx = f < 150 ? 2 * f : 2 * (300 - f);
+                                       inject (pl, feel->press.translated (dx, 0), true);
+                                       const auto now = pl.playheadTickForSnapshot();
+                                       if (! feel->playheads.empty() && now == feel->playheads.back())
+                                       {
+                                           feel->longestStall = juce::jmax (feel->longestStall, ++feel->run);
+                                           ++feel->stalls;
+                                       }
+                                       else
+                                           feel->run = 0;
+                                       feel->playheads.push_back (now);
+                                   }, 300, [this, ui, feel, inject] {
+                                       auto& pl = ui->getPlaylistForSnapshot();
+                                       inject (pl, feel->press, false);
+                                       juce::ModifierKeys::currentModifiers = {};
+                                       engine->stop();
+                                       const auto ok = feel->longestStall < 2;
+                                       return "    UX-A10: " + juce::String ((int) feel->playheads.size()) + " frames, the playhead stood still on "
+                                              + juce::String (feel->stalls) + " (longest run " + juce::String (feel->longestStall) + " frames) "
+                                              + (ok ? "OK" : "STALLS") + "\n";
+                                   } });
+        }
         run->steps.push_back ({ "whole window repainted", {}, [this] (int) { mainWindow->repaint(); }, 40 });
         run->steps.push_back ({ "channel rack scroll", [ui] { ui->selectTabForSnapshot (0); },
                                  [wheelAt, ui, none] (int f) { wheelAt (ui->getRackViewportForSnapshot(), 0.0f, f < 30 ? -0.25f : 0.25f, none); }, 60 });
@@ -14334,6 +20856,53 @@ private:
                                        engine->rewind();
                                        engine->play();
                                    }, {}, playMs });
+            // round 190ok (P24): LYNX_UIPERF_RECOVERY=1 — the song stopped after it, 3 s: the safe-overload guard lets go
+            // and the callbacks keep their deadline again (the report's "safe overloads" line: no "(now)")
+            // (round 190os: and when the guard let go after the stop was asked)
+            if (juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_RECOVERY", "0") == "1")
+            {
+                auto stopAt = std::make_shared<double> (0.0);
+                run->steps.push_back ({ "overlay A/B: playlist maximised, stopped after the song (recovery)", [this, stopAt] {
+                                           *stopAt = juce::Time::getMillisecondCounterHiRes();
+                                           engine->stop();
+                                       }, {}, 3000, [this, stopAt] {
+                                           const auto& guard = engine->getOverloadGuard();
+                                           const auto at = guard.lastReleaseAtMs();
+                                           return at >= *stopAt && guard.lastReleaseReason() != lynx::OverloadGuard::notReleased
+                                                      ? "    safe overloads let go " + juce::String (at - *stopAt, 1) + " ms after the stop\n"
+                                                      : juce::String ("    safe overloads: not let go after the stop\n");
+                                       } });
+            }
+            // round 190os: LYNX_UIPERF_LOAD_ENDS=<ms> — the song played again, and that many ms in every note and every
+            // playlist clip removed while the transport keeps running: the notes stop, the tails die out and the overload ends while playing.
+            // The report's "safe overloads" line says when the guard let go after the callbacks kept their deadline.
+            if (const auto endsMs = juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_LOAD_ENDS", "0").getIntValue(); endsMs > 0)
+            {
+                auto emptiedAt = std::make_shared<double> (0.0);
+                run->steps.push_back ({ "overlay A/B: playlist maximised, the load ends while playing", [this, ui, endsMs, emptiedAt] {
+                                           ui->selectTabForSnapshot (2);
+                                           engine->getTransport().songMode = true;
+                                           engine->rewind();
+                                           engine->play();
+                                           juce::Timer::callAfterDelay (endsMs, [this, emptiedAt] {
+                                               *emptiedAt = juce::Time::getMillisecondCounterHiRes();
+                                               engine->editSong ([] (lynx::Song& song) {
+                                                   for (auto& pattern : song.patterns)
+                                                       pattern.notes.clear();
+                                                   song.playlist.clear(); // (its audio and automation clips too)
+                                               }, false);
+                                           });
+                                       }, {}, endsMs + 4000, [this, emptiedAt] {
+                                           const auto& guard = engine->getOverloadGuard();
+                                           const auto at = guard.lastReleaseAtMs();
+                                           const auto playing = engine->getTransport().playing.load();
+                                           engine->stop();
+                                           return "    notes removed (still playing: " + juce::String (playing ? "yes" : "no") + "); safe overloads "
+                                                  + (at >= *emptiedAt && *emptiedAt > 0.0 ? "let go " + juce::String (at - *emptiedAt, 0) + " ms after it, "
+                                                                                              + juce::String (guard.lastReleaseLagMs(), 0) + " ms after the callbacks kept their deadline\n"
+                                                                                        : juce::String ("not let go after it\n"));
+                                       } });
+            }
             run->steps.push_back ({ "overlay A/B: piano roll maximised, pattern playing", [ui, playPattern] { ui->selectTabForSnapshot (1); playPattern(); }, {}, playMs,
                                    [this] { engine->stop(); return juce::String(); } });
         }
@@ -14737,9 +21306,292 @@ private:
                                    ui->setLayoutStyle (lynx::layoutstyle::Style::pattern, false);
                                    return juce::String();
                                } });
-        // LYNX_UIPERF_ONLY=text: only the steps whose name has that text
+        // round 190ry (Q3 fluidity, 0.1.32): the Piano roll, the Playlist and the clip grid scrolled and zoomed while
+        // playing; input -> paint of a note click, a knob turned, a mute button, a clip dragged and keys typed in the
+        // Browser's search box; the open time of the main views, the Settings window and its pages, the menus, the command
+        // palette, and 30 effect windows (then the song playing with them open). LYNX_UIPERF_ONLY="q3" runs these alone.
+        {
+            auto paintAll = [] {
+                auto& desktop = juce::Desktop::getInstance();
+                for (int k = 0; k < desktop.getNumComponents(); ++k)
+                    if (auto* c = desktop.getComponent (k); c != nullptr && c->isShowing())
+                        if (auto* p = c->getPeer())
+                            p->performAnyPendingRepaintsNow();
+            };
+            auto mouse = [this] (juce::Component& target, juce::Point<int> p, juce::ModifierKeys mods) {
+                auto* peer = mainWindow->getPeer();
+                if (peer == nullptr)
+                    return;
+                juce::ModifierKeys::currentModifiers = mods;
+                const auto local = peer->globalToLocal (target.localPointToGlobal (p).toFloat());
+                peer->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, local, mods, juce::MouseInputSource::defaultPressure,
+                                        juce::MouseInputSource::defaultOrientation, juce::Time::currentTimeMillis());
+            };
+            auto inWindow = [this] (juce::Component& c, juce::Rectangle<int> r) { return mainWindow->getLocalArea (&c, r); };
+            const auto left = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+            const auto ctrl = juce::ModifierKeys (juce::ModifierKeys::ctrlModifier);
+            const auto ctrlLeft = juce::ModifierKeys (juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::leftButtonModifier);
+            auto playSong = [this] (bool song) {
+                engine->getTransport().songMode = song;
+                engine->rewind();
+                engine->play();
+            };
+
+            // --- scroll and zoom while playing ----------------------------------------------------------------------
+            run->steps.push_back ({ "q3 playlist scroll down/up, song playing", [ui, playSong] { ui->selectTabForSnapshot (2); playSong (true); },
+                                     [wheelAt, ui, none] (int f) { wheelAt (ui->getPlaylistForSnapshot(), 0.0f, f < 40 ? -0.15f : 0.15f, none); }, 80 });
+            run->steps.push_back ({ "q3 playlist scroll sideways, song playing", {},
+                                     [wheelAt, ui, none] (int f) { wheelAt (ui->getPlaylistForSnapshot(), f < 40 ? -0.15f : 0.15f, 0.0f, none); }, 80 });
+            run->steps.push_back ({ "q3 playlist zoom (Ctrl+wheel), song playing", {},
+                                     [wheelAt, ui, ctrl] (int f) {
+                                         if (f % 3 == 0)
+                                             wheelAt (ui->getPlaylistForSnapshot(), 0.0f, (f / 9) % 2 == 0 ? 0.15f : -0.15f, ctrl);
+                                     }, 120 });
+            run->steps.push_back ({ "q3 piano roll scroll down/up, pattern playing", [this, ui, playSong] {
+                                       engine->stop();
+                                       ui->selectTabForSnapshot (1);
+                                       playSong (false);
+                                   },
+                                     [wheelAt, ui, none] (int f) { wheelAt (ui->getPianoRollForSnapshot(), 0.0f, f < 40 ? -0.15f : 0.15f, none); }, 80 });
+            run->steps.push_back ({ "q3 piano roll scroll sideways, pattern playing", {},
+                                     [wheelAt, ui, none] (int f) { wheelAt (ui->getPianoRollForSnapshot(), f < 40 ? -0.15f : 0.15f, 0.0f, none); }, 80 });
+            run->steps.push_back ({ "q3 piano roll zoom (Ctrl+wheel), pattern playing", {},
+                                     [wheelAt, ui, ctrl] (int f) {
+                                         if (f % 3 == 0)
+                                             wheelAt (ui->getPianoRollForSnapshot(), 0.0f, (f / 9) % 2 == 0 ? 0.15f : -0.15f, ctrl);
+                                     }, 120 });
+            run->steps.push_back ({ "q3 mixer scroll sideways, song playing", [this, ui, playSong] {
+                                       engine->stop();
+                                       ui->selectTabForSnapshot (3);
+                                       playSong (true);
+                                   },
+                                     [wheelAt, ui, none] (int f) { wheelAt (ui->getMixerForSnapshot(), 0.0f, f < 30 ? -0.25f : 0.25f, none); }, 60 });
+
+            // --- input -> paint --------------------------------------------------------------------------------------
+            // Ctrl+click on a note (every tool: the note joins / leaves the selection), two notes in turn so no click
+            // makes a double-click
+            run->steps.push_back ({ "q3 latency: Ctrl+click on a note (piano roll)", [this, ui] {
+                                       engine->stop();
+                                       ui->selectTabForSnapshot (1);
+                                   },
+                                     [ui, mouse, inWindow, latency, ctrl, ctrlLeft] (int f) {
+                                         if (f % 8 != 4)
+                                             return;
+                                         auto& pr = ui->getPianoRollForSnapshot();
+                                         const auto a = pr.firstVisibleNoteForSnapshot();
+                                         if (a.index < 0)
+                                             return;
+                                         const auto b = pr.firstVisibleNoteForSnapshot (a.index, { pr.getWidth(), pr.getHeight() });
+                                         const auto& n = (f / 8) % 2 == 0 || b.index < 0 ? a : b;
+                                         mouse (pr, n.bounds.getCentre(), ctrl); // (over the note first, as a real mouse)
+                                         latency->arm (inWindow (pr, n.bounds));
+                                         mouse (pr, n.bounds.getCentre(), ctrlLeft);
+                                         mouse (pr, n.bounds.getCentre(), ctrl);
+                                         juce::ModifierKeys::currentModifiers = {};
+                                     }, 192, [latency] { return latency->take ("a note's selection"); } });
+            // a knob: the pan knob of insert 1's strip dragged up 3 px a move (one move every 6 frames), then released
+            run->steps.push_back ({ "q3 latency: mixer pan knob drag", [this, ui, mouse, left] {
+                                       ui->selectTabForSnapshot (3);
+                                       auto& strips = ui->getMixerForSnapshot().getStripsForSnapshot();
+                                       const auto pan = strips.panAreaForSnapshot (1);
+                                       mouse (strips, pan.getCentre(), {});
+                                       mouse (strips, pan.getCentre(), left);
+                                       juce::ignoreUnused (this);
+                                   },
+                                     [ui, mouse, inWindow, latency, left] (int f) {
+                                         if (f % 6 != 3)
+                                             return;
+                                         auto& strips = ui->getMixerForSnapshot().getStripsForSnapshot();
+                                         const auto pan = strips.panAreaForSnapshot (1);
+                                         latency->arm (inWindow (strips, pan.expanded (4)));
+                                         mouse (strips, pan.getCentre().translated (0, -3 * (1 + (f / 6) % 12)), left);
+                                     }, 150, [this, ui, mouse, latency] {
+                                         auto& strips = ui->getMixerForSnapshot().getStripsForSnapshot();
+                                         mouse (strips, strips.panAreaForSnapshot (1).getCentre(), {});
+                                         juce::ModifierKeys::currentModifiers = {};
+                                         const auto pan = engine->getSong().mixer.size() > 1 ? engine->getSong().mixer[1].pan : 0.0f;
+                                         engine->undo();
+                                         return latency->take ("the knob") + "    pan of insert 1 at the release " + juce::String (pan, 3) + "\n";
+                                     } });
+            // a button: insert 1's mute, clicked every 30 frames (no double-click), an even number of times
+            run->steps.push_back ({ "q3 latency: mixer mute click", {},
+                                     [ui, mouse, inWindow, latency, left] (int f) {
+                                         if (f % 30 != 15)
+                                             return;
+                                         auto& strips = ui->getMixerForSnapshot().getStripsForSnapshot();
+                                         const auto m = strips.muteAreaForSnapshot (1);
+                                         mouse (strips, m.getCentre(), {});
+                                         latency->arm (inWindow (strips, m));
+                                         mouse (strips, m.getCentre(), left);
+                                         mouse (strips, m.getCentre(), {});
+                                         juce::ModifierKeys::currentModifiers = {};
+                                     }, 240, [this, latency] {
+                                         return latency->take ("the mute button") + "    insert 1 muted at the end: "
+                                                + (engine->getSong().mixer.size() > 1 && engine->getSong().mixer[1].muted ? "yes" : "no") + "\n";
+                                     } });
+            // a clip dragged sideways in the Playlist, 24 px a move (one every 6 frames), then dropped and undone
+            auto clipPress = std::make_shared<juce::Point<int>>();
+            run->steps.push_back ({ "q3 latency: playlist clip drag", [this, ui, mouse, left, clipPress] {
+                                       ui->selectTabForSnapshot (2);
+                                       auto& pl = ui->getPlaylistForSnapshot();
+                                       pl.setViewForSnapshot (64.0, 0, 0);
+                                       const auto grid = pl.gridAreaForSnapshot();
+                                       *clipPress = {};
+                                       for (int i = 0; i < (int) engine->getSong().playlist.size(); ++i)
+                                           if (const auto b = pl.clipBoundsForSnapshot (i); b.getWidth() >= 24 && grid.contains (b) && b.getHeight() >= 12
+                                                                                            && b.getRight() < grid.getCentreX())
+                                           {
+                                               *clipPress = { b.getX() + 12, b.getBottom() - 4 };
+                                               break;
+                                           }
+                                       mouse (pl, *clipPress, {});
+                                       mouse (pl, *clipPress, left);
+                                   },
+                                     [ui, mouse, inWindow, latency, left, clipPress] (int f) {
+                                         if (f % 6 != 3 || clipPress->isOrigin())
+                                             return;
+                                         auto& pl = ui->getPlaylistForSnapshot();
+                                         const auto grid = pl.gridAreaForSnapshot();
+                                         latency->arm (inWindow (pl, grid.withY (clipPress->y - 20).withHeight (40)));
+                                         mouse (pl, clipPress->translated (24 * (1 + (f / 6) % 10), 0), left);
+                                     }, 120, [this, ui, mouse, latency, clipPress] {
+                                         auto& pl = ui->getPlaylistForSnapshot();
+                                         mouse (pl, *clipPress, {});
+                                         juce::ModifierKeys::currentModifiers = {};
+                                         engine->undo();
+                                         const auto moved = engine->getPublishCount();
+                                         return latency->take ("the dragged clip") + "    (pressed at " + clipPress->toString() + ", song published "
+                                                + juce::String ((juce::int64) moved) + " times)\n";
+                                     } });
+            // keys typed in the Browser's search box (one every 6 frames), then taken back with Backspace
+            auto typed = std::make_shared<int> (0);
+            run->steps.push_back ({ "q3 latency: typing in the Browser's search box", [ui, typed] {
+                                       ui->showDesktopForSnapshot (false);
+                                       ui->runActionForSnapshot ("browser.search");
+                                       *typed = 0;
+                                   },
+                                     [this, ui, inWindow, latency, typed] (int f) {
+                                         static const juce::String text ("kick drum loop");
+                                         if (f % 6 != 3 || *typed >= text.length())
+                                             return;
+                                         auto& browser = ui->getBrowserForSnapshot();
+                                         std::function<juce::TextEditor* (juce::Component&)> findBox = [&findBox] (juce::Component& c) -> juce::TextEditor* {
+                                             for (auto* child : c.getChildren())
+                                                 if (auto* t = dynamic_cast<juce::TextEditor*> (child); t != nullptr && t->isShowing())
+                                                     return t;
+                                                 else if (auto* deeper = findBox (*child))
+                                                     return deeper;
+                                             return nullptr;
+                                         };
+                                         if (auto* box = browser.isShowing() ? findBox (browser) : nullptr)
+                                         {
+                                             latency->arm (inWindow (browser, browser.getLocalBounds()));
+                                             const auto c = text[*typed];
+                                             box->keyPressed (juce::KeyPress ((int) c, {}, c));
+                                             ++*typed;
+                                         }
+                                     }, 96, [this, ui, latency, typed] {
+                                         auto text = latency->take ("a key in the search box") + "    search box: \"" + ui->getBrowserForSnapshot().searchTextForSnapshot() + "\"\n";
+                                         ui->getBrowserForSnapshot().setSearchForSnapshot ({});
+                                         return text;
+                                     } });
+
+            // --- open times ------------------------------------------------------------------------------------------
+            const char* views[] { "channel rack", "piano roll", "playlist", "mixer" };
+            for (int tab : { 3, 1, 0, 2 })
+                run->steps.push_back ({ juce::String ("q3 open: ") + views[tab] + " maximised", [this, ui, tab, paintAll] {
+                                           engine->stop();
+                                           ui->selectTabForSnapshot (tab);
+                                           paintAll();
+                                       }, {}, 600 });
+            run->steps.push_back ({ "q3 open: Settings window (General)", [this, paintAll] {
+                                       lynx::closeSettings();
+                                       lynx::showSettings (*engine, lynx::SettingsPage::general);
+                                       paintAll();
+                                   }, {}, 1500 });
+            const char* pages[] { "Project", "Info", "Files", "General", "Audio", "MIDI", "Theme", "LYNX extras", "Link" };
+            for (int page = 0; page <= (int) lynx::SettingsPage::link; ++page)
+                run->steps.push_back ({ juce::String ("q3 open: Settings page ") + pages[page], [page, paintAll] {
+                                           lynx::switchSettingsPage ((lynx::SettingsPage) page);
+                                           paintAll();
+                                       }, {}, 600 });
+            run->steps.push_back ({ "q3 open: Settings closed", [paintAll] { lynx::closeSettings(); paintAll(); }, {}, 400 });
+            const auto menuNames = ui->getMenuNamesForSnapshot();
+            for (int m = 0; m < menuNames.size(); ++m)
+                run->steps.push_back ({ "q3 open: menu " + menuNames[m], [ui, m, paintAll] {
+                                           auto menu = ui->getMenuForSnapshot (m);
+                                           menu.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (ui->getScreenBounds().withSize (40, 20).translated (40 * m, 0)));
+                                           paintAll();
+                                       }, {}, 500, [] { juce::PopupMenu::dismissAllActiveMenus(); return juce::String(); } });
+            run->steps.push_back ({ "q3 open: command palette", [ui, paintAll] {
+                                       ui->runActionForSnapshot ("view.commandPalette");
+                                       paintAll();
+                                   }, {}, 600, [ui] {
+                                       const auto ms = ui->paletteOpenMsForSnapshot();
+                                       ui->closeActionSearchForSnapshot();
+                                       return "    palette's own open time " + juce::String (ms, 1) + " ms\n";
+                                   } });
+            // 30 effect windows (the first effects that have a LYNX editor), then the song playing with them open
+            auto opened = std::make_shared<int> (0);
+            run->steps.push_back ({ "q3 open: 30 effect windows", [this, opened, paintAll] {
+                                       engine->stop();
+                                       *opened = 0;
+                                       const auto& mixer = engine->getSong().mixer;
+                                       for (int t = 0; t < (int) mixer.size() && *opened < 30; ++t)
+                                           for (int s = 0; s < (int) mixer[(std::size_t) t].effects.size() && *opened < 30; ++s)
+                                               if (lynx::NativeEffectWindows::canOpen (mixer[(std::size_t) t].effects[(std::size_t) s]))
+                                               {
+                                                   lynx::NativeEffectWindows::open (*engine, t, s);
+                                                   ++*opened;
+                                               }
+                                       paintAll();
+                                   }, {}, 1500, [opened] { return "    effect windows opened: " + juce::String (*opened) + "\n"; } });
+            run->steps.push_back ({ "q3 30 effect windows open, song playing", [ui, playSong] { ui->selectTabForSnapshot (2); playSong (true); }, {}, 4000 });
+            run->steps.push_back ({ "q3 effect windows closed", [this, paintAll] {
+                                       engine->stop();
+                                       lynx::NativeEffectWindows::closeAll();
+                                       paintAll();
+                                   }, {}, 500 });
+
+            // --- the clip grid (last: the Clip-launch layout stays until the step ends) -------------------------------
+            run->steps.push_back ({ "q3 open: Clip-launch layout", [ui, paintAll] {
+                                       ui->selectTabForSnapshot (2);
+                                       ui->setClipLaunchWorkflow (true);
+                                       ui->setClipGridView (lynx::PlaylistArea::GridView::grid);
+                                       paintAll();
+                                   }, {}, 1500 });
+            run->steps.push_back ({ "q3 clip grid scroll down/up, clips launched", [this] {
+                                       engine->getTransport().songMode = true;
+                                       if (const auto& grid = engine->getSong().clipGrid)
+                                           for (int scene = 0; scene < juce::jmin (8, (int) grid->scenes.size()); ++scene)
+                                               engine->launcherCommand ({ lynx::launcher::Command::Type::launchScene, 0, scene });
+                                   },
+                                     [wheelAt, ui, none] (int f) {
+                                         if (auto* grid = ui->getClipGridForSnapshot())
+                                             wheelAt (*grid, 0.0f, f < 40 ? -0.15f : 0.15f, none);
+                                     }, 80 });
+            run->steps.push_back ({ "q3 clip grid scroll sideways, clips launched", {},
+                                     [wheelAt, ui, none] (int f) {
+                                         if (auto* grid = ui->getClipGridForSnapshot())
+                                             wheelAt (*grid, f < 40 ? -0.15f : 0.15f, 0.0f, none);
+                                     }, 80, [this, ui] {
+                                         engine->launcherCommand ({ lynx::launcher::Command::Type::stopAll });
+                                         engine->stop();
+                                         return juce::String();
+                                     } });
+            run->steps.push_back ({ "q3 open: Pattern layout again", [ui, paintAll] { ui->setClipLaunchWorkflow (false); paintAll(); }, {}, 800 });
+        }
+        // LYNX_UIPERF_ONLY=text: only the steps whose name has that text (round 190ry: "a|b|c", any of them)
         if (const auto only = juce::SystemStats::getEnvironmentVariable ("LYNX_UIPERF_ONLY", {}); only.isNotEmpty())
-            run->steps.erase (std::remove_if (run->steps.begin(), run->steps.end(), [&only] (const auto& s) { return ! juce::String (s.name).contains (only); }), run->steps.end());
+        {
+            const auto any = juce::StringArray::fromTokens (only, "|", "");
+            run->steps.erase (std::remove_if (run->steps.begin(), run->steps.end(), [&any] (const auto& s) {
+                                  for (const auto& t : any)
+                                      if (t.isNotEmpty() && juce::String (s.name).contains (t))
+                                          return false;
+                                  return true;
+                              }), run->steps.end());
+        }
         // let the window draw the project first
         perf = std::move (run);
         juce::Timer::callAfterDelay (1500, [this] { if (perf != nullptr) perf->startTimer (16); });
@@ -15190,13 +22042,16 @@ private:
         };
         // (the recursion through the message loop; written out so each step lets the engine's timer run)
         auto drive = std::make_shared<std::function<void (std::shared_ptr<Pass>)>>();
-        *drive = [this, runPass, drive, device] (std::shared_ptr<Pass> pass) { // (the stand-in lives while the passes run)
+        // (round 190rf: the step holds itself weakly, the timer's call strongly: a strong self-capture never freed the passes'
+        // takes, ~4 MB, LeakSanitizer in the sanitizer sweep)
+        *drive = [this, runPass, weakDrive = std::weak_ptr (drive), device] (std::shared_ptr<Pass> pass) { // (the stand-in lives while the passes run)
             if (engine == nullptr)
                 return;
             (*runPass) (pass);
             if (pass->block < pass->blocks)
             {
-                juce::Timer::callAfterDelay (40, [pass, drive] { (*drive) (pass); });
+                if (auto self = weakDrive.lock())
+                    juce::Timer::callAfterDelay (40, [pass, self] { (*self) (pass); });
                 return;
             }
             engine->stop();
@@ -15228,7 +22083,10 @@ private:
                 return;
             auto first = std::make_shared<Pass>();
             first->blocks = (int) (rate * 18.0 / n); // count-in + 8 bars
-            first->done = [this, first, step, finish, drive, onsets] {
+            first->done = [this, weakFirst = std::weak_ptr (first), step, finish, drive, onsets] { // (round 190rf: not itself)
+                const auto first = weakFirst.lock();
+                if (first == nullptr)
+                    return;
                 const auto clicks = onsets (first->out);
                 juce::String list;
                 for (std::size_t i = 0; i < std::min<std::size_t> (clicks.size(), 8); ++i)
@@ -15666,7 +22524,12 @@ private:
         auto outputs = std::make_shared<std::vector<std::vector<float>>>();
         auto ok = std::make_shared<bool> (true);
         auto run = std::make_shared<std::function<void (std::size_t, int)>>();
-        *run = [this, scenarios, step, outputs, ok, run, block, seconds, report] (std::size_t index, int pass) {
+        // (round 190rf, LeakSanitizer: the step holds itself weakly, what is pending holds it: a strong self-capture kept the
+        // last engine's outputs for good)
+        *run = [this, scenarios, step, outputs, ok, weakRun = std::weak_ptr (run), block, seconds, report] (std::size_t index, int pass) {
+            const auto run = weakRun.lock();
+            if (run == nullptr)
+                return;
             if (index >= scenarios->size())
             {
                 lynx::renderAheadOption().store (true);
@@ -16123,6 +22986,7 @@ private:
         {
             song.mixer[1].name = "Loop In";
             song.mixer[1].monitor = lynx::InputMonitor::off; // (the loopback must not hear itself)
+            song.mixer[1].recordSource = lynx::RecordSource::externalInput; // (round 190rj: FL's Post EQ records what the insert hears: nothing with the monitor off)
         }
         engine->setSong (std::move (song));
         engine->setInsertInput (1, 0, false);
@@ -16737,7 +23601,7 @@ private:
         juce::String error, report;
         bool ok = false;
 
-        if (input.hasFileExtension ("flp;als;flm;songtmpl;band;blx")) // (round 190ic: a GarageBand .band folder too)
+        if (input.hasFileExtension ("flp;als;flm;songtmpl;band;blx;mod;xm;s3m;it;dawproject;mmp;mmpz")) // (round 190ic: a GarageBand .band folder too; 190nw: a module; 190ri: a DAWproject)
             ok = offline.importFlpFile (input, error);
         else if (auto song = lynx::ProjectFile::load (input, error))
         {
@@ -16805,8 +23669,9 @@ private:
                                                            static_cast<const std::uint8_t*> (data.getData()) + data.getSize());
                     try
                     {
-                        const auto uses = input.hasFileExtension ("als") ? lynx::alsForeignPlugins (bytes)
-                                                                         : lynx::flpForeignPlugins (flp::parseProject ({ bytes.data(), bytes.size() }));
+                        const auto uses = input.hasFileExtension ("als")        ? lynx::alsForeignPlugins (bytes)
+                                          : input.hasFileExtension ("mmp;mmpz") ? lynx::lmmsForeignPlugins (bytes) // (round 190tx)
+                                                                                : lynx::flpForeignPlugins (flp::parseProject ({ bytes.data(), bytes.size() }));
                         loader.getPluginHost().scanFiles (loader.getPluginHost().filesToScanFor (uses), {});
                     }
                     catch (const std::exception&)
@@ -16814,7 +23679,7 @@ private:
                     }
                 }
             }
-            if (input.hasFileExtension ("flp;als;flm;songtmpl;band;blx"))
+            if (input.hasFileExtension ("flp;als;flm;songtmpl;band;blx;mod;xm;s3m;it;mmp;mmpz"))
                 ok = loader.importFlpFile (input, error);
             else if (auto song = lynx::ProjectFile::load (input, error))
             {
@@ -18205,6 +25070,8 @@ private:
         // (rollup 0.1.30: since round 190ib, switching the link on asks first when it moves inserts or routes channels;
         // this run accepts, as the user clicking "Link")
         PlaylistComponent::answerLinkConfirmation = [] (const autolink::Report&) { return true; };
+        // (round 190qk: the inserts column is on by default now; this route starts with it off, as before, and puts it back)
+        const auto insertsWere = std::exchange (PlaylistComponent::showTrackInserts, false);
         pl.runAction ("playlist.linkTracks");
         PlaylistComponent::answerLinkConfirmation = nullptr;
         engine.dispatchPendingMessages();
@@ -18214,7 +25081,7 @@ private:
         const auto kick = song().playlistTracks.size() > 0 ? song().playlistTracks[0].mixerTrack : -1;
         check ("linked", song().linkTracksToMixer && vox > 0 && song().mixer[(std::size_t) vox].name == "Vox chain" && pl.headerWidthForSnapshot() == PlaylistComponent::linkedHeaderWidth,
                juce::String (pl.headerWidthForSnapshot()));
-        check ("inserts_off_by_default", ! PlaylistComponent::showTrackInserts && pl.insertsListForSnapshot (1).isEmpty());
+        check ("inserts_off", ! PlaylistComponent::showTrackInserts && pl.insertsListForSnapshot (1).isEmpty());
         const auto shotRows = [&] (const juce::String& name, int rows) {
             engine.dispatchPendingMessages();
             const auto bottom = pl.trackRowForSnapshot (rows).getY();
@@ -18306,6 +25173,7 @@ private:
         pl.runAction ("playlist.trackInserts");
         engine.dispatchPendingMessages();
         check ("inserts_off_again", ! PlaylistComponent::showTrackInserts && pl.headerWidthForSnapshot() == PlaylistComponent::linkedHeaderWidth);
+        PlaylistComponent::showTrackInserts = insertsWere;
 
         juce::File (prefix + "-checks.txt").replaceWithText (report.joinIntoString ("\n") + "\nresult=" + (allOk ? "OK" : "FAIL") + "\n");
         return allOk;
@@ -18314,21 +25182,154 @@ private:
 #include "WorkflowShot190iu.inc" // round 190iu
 #include "PlaylistShot190jq.inc" // round 190jq
 #include "IssuesShot190jz.inc" // round 190jz
+#include "AudioEdit190stShot.inc" // round 190st
+#include "DrumSynth190syCheck.inc" // round 190sy: the Kick / Snare / Clap / Hat editors and docked rack windows
 #include "IssuesShot190lw.inc" // round 190lw
 #include "IssuesShot190mq.inc" // round 190mq
 #include "Focus218Shot190ng.inc" // round 190ng (issue #218)
 #include "Mixer221Shot190ng.inc" // round 190ng (issue #221)
+#include "MixerQolShot190qh.inc" // round 190qh (research190qa R5, Mixer QoL)
+#include "Slots260Shot190qf.inc" // round 190qf (PR #260)
 #include "IssuesShot190ng.inc" // round 190ng (issues #215, #217, #219, #220, #222)
+#include "TrackClipsShot190ne.inc" // round 190ne
+#include "TrackStatesShot190op.inc" // round 190op
+#include "AutoModesShot190pa.inc" // round 190pa
+#include "Tracks190peShot.inc" // round 190pe
+#include "HeaderGearShot248.inc" // rollup 0.1.31 step 7 (PRs #248 / #256)
+#include "PerTabShot259.inc" // round 190pw (PR #259)
+#include "HotfixUi190qp.inc" // hotfix 0.1.31.1 (round 190qp)
+#include "Hotfix190ra.inc" // hotfix 0.1.31.2 (round 190ra)
+#include "TrackerShot190nw.inc" // round 190nw
+#include "IssuesShot190nq.inc" // round 190nq (issues #193, #225-#230)
+#include "Research190onShot.inc" // round 190on (research190oe P2, P8, P10)
+#include "IssuesShot190ns.inc" // round 190ns (issues #231-#235)
+#include "Rollup031S3Shot.inc" // rollup 0.1.31 step 3 (round 190ny)
+#include "Tabs2Test190nz.inc" // round 190nz (issue #232 stage 2)
+#include "IssuesShot190od.inc" // round 190od (issues #236-#242)
+#include "Design190ojShot.inc" // round 190oj (design review of every view)
+#include "Design190ooShot.inc" // round 190oo (design review 2: the owner's options and the round's fixes)
+#include "Extras190qkShot.inc" // round 190qk (the LYNX extras on by default)
+#include "Extras190roShot.inc" // round 190ro (LYNX extras review 2)
+#include "PlaylistView190soShot.inc" // round 190so (0.1.33 block A3, the Playlist view group)
+#include "Custom190ssShot.inc" // round 190ss (0.1.33 block C, the customisation group)
+#include "Q5fix190rsShot.inc" // round 190rs (0.1.32 stage Q5 fixes)
+#include "Optionsux190qx.inc" // round 190qx (the owner's "make the options easy")
+#include "SettingsShots190qx.inc" // round 190qx (Settings pages before / after)
+#include "Polish190qwShot.inc" // round 190qw (design polish pass, the Soft look)
+#include "IssuesShot190oq.inc" // round 190oq (issues #243-#252)
+#include "IssuesShot190qb.inc" // round 190qb (follow-ups of issues #206, #215)
+#include "Picker190qiShot.inc" // round 190qi (TOP-NEXT R6): picker and Browser quality of life
+#include "PickerPaintBench190qi.inc" // round 190qi: the plugin lists' and the Browser's paint gate
+#include "IssuesShot190qo.inc" // round 190qo (issues #239, #215, #251, #270)
+#include "RackAuto190owShot.inc" // round 190ow (PAT-7 rest, DE-123: the automation clip rows at work)
 #include "DetailsShot190kn.inc" // round 190kn
+#include "SmartTipShot190ok.inc" // round 190ok (D1)
+#include "SimpleDuckShot190ot.inc" // round 190ot (research190oe P5)
+#include "Discord190quShot.inc" // round 190qu (Discord #general 11-24)
+#include "Repeats190pmShot.inc" // round 190pm (research190oe P19, P23)
 #include "DetailsShot190ld.inc" // round 190ld
 #include "DetailsShot190lr.inc" // round 190lr
 #include "DetailsShot190lx.inc" // round 190lx
 #include "DetailsShot190mf.inc" // round 190mf
 #include "DetailsShot190mk.inc" // round 190mk
 #include "DetailsShot190mp.inc" // round 190mp
+#include "HWheel254Test.inc" // round 190ou: issue #254, the horizontal wheel
+#include "Feel190qeTest.inc" // round 190qe (TOP-NEXT R1): edge scroll, view stack, glide, keep labels
+#include "MultiEditor255Test.inc" // round 190ou: issue #255, several plugin editors in use
+#include "Issue258Test.inc" // round 190pv: issue #258, a cloned channel's own automation
+#include "Hotfix190qpTest.inc" // round 190qp: imported automation heard and shown (issue #253)
+#include "Sweep190re.inc" // round 190re: the 0.1.32 regression sweep (open, layouts, panels, reload, undo)
+#include "Hotfix190qpWf.inc" // round 190qp: 0.1.31.1 hotfix (track clips open their notes; Export... with folders in the name)
+#include "Issue282Check.inc" // round 190qs: issue #282, FL's trial mark and the Patcher generator in Export to FL Studio
+#include "ToolbarShot190qg.inc" // round 190qg: the toolbar never hides anything silently (walk, pictures)
+#include "Issues190qrCheck.inc" // round 190qr: issues #274-#281 (markers, rack meter, zoom, extras)
+#include "NoFl190rhCheck.inc" // round 190rh: the FL natives without FL Studio
+#include "Downgrade0132_190tfCheck.inc" // round 190tf (rollup 0.1.33): Save a copy for LYNX SHARE 0.1.32
+#include "TrialMark190qtCheck.inc" // round 190qt: a project from an FL trial save goes back to FL as one (option A)
+#include "Community190riCheck.inc" // round 190ri: the 0.1.32 community batch
+#include "FlParity190tcCheck.inc" // round 190tc: FL parity block D part 1 (notes of no length, Shift+5 rows, ghosts, target links, slot names)
+#include "Perf190rnCheck.inc" // round 190rn: the undo history's memory cap
+#include "Perf190sbCheck.inc" // round 190sb: FL's plugin database kept between starts
+#include "CacheCheck190tgCheck.inc" // round 190tg: the disk caches' integrity check
+#include "StoppedBench190sp.inc" // round 190sp: the device callback while stopped, for instruction-count compares
+#include "HostMem190ts.inc" // round 190ts: the memory of N instances of one hosted plugin (LYNX's wrapper vs JUCE alone)
+#include "Undo190spCheck.inc" // round 190sp: the undo history shares the song's big containers (core/CowVector.h)
+#include "MenuWindows190skCheck.inc" // round 190sk: the File menu's "..." items open their windows (DAWproject export did nothing)
+#include "Issues330skCheck.inc" // round 190sk: audio2000's Linux issues #330-#342
+#include "Yannik190sqCheck.inc" // round 190sq: yannik's issues #346, #251 follow-up, #347
+#include "Batch334svCheck.inc" // round 190sv: #334 drops into plugin editors (XDND relay), #290 touchpad pinch, #304 command markers
+#include "Rea190taCheck.inc" // round 190ta: the 0.1.33 REA gap-hunt's small FL-exact fixes
+#include "Details190tdCheck.inc" // round 190td: undo names per layout (D2), Esc clears the selection first (D1), items 73-78
+#include "Round190tiCheck.inc" // round 190ti: Slicex's pitch automation paths, the Playlist's Add key marker
+#include "Round190tnCheck.inc" // round 190tn: the native effects' preset box and LYNX's own banks (issue #363)
+#include "Round190tpCheck.inc" // round 190tp: issues #365 / #366 (track header drag and keys, Ctrl+V of copied files)
+#include "Round190trCheck.inc" // round 190tr: #300 Customize › Menus, #349 the defaults for clip fades and crossfades
+#include "Round190tkCheck.inc" // round 190tk: FL's automation timing for imported FL projects
+#include "Round190tmCheck.inc" // round 190tm: Reload re-reads the file, the Playlist ▾ Time markers, Song mode key markers, muted clips
+#include "Round190toCheck.inc" // round 190to: FL's per-insert effects switch, the Master's / Current column's icons, Extra large
+#include "Round190ubCheck.inc" // round 190ub: #371, armed inserts record their routed audio without an input device
+#include "Round190ueCheck.inc" // round 190ue: PR #373, FL's Save as window for a new project
+#include "Round190vhCheck.inc" // round 190vh: the Browser lists m4a / aac, one audio list
+#include "Round190vlCheck.inc" // round 190vl: #401 / #403 the quick tip's bubble under the pointer, #402 dialogs at small heights
+#include "Round190vqCheck.inc" // round 190vq: #411 the Piano roll Chopper, #407 Clone keeps names, #412 the shortcut set
+#include "Round190vyCheck.inc" // round 190vy: #437 the wheel gesture latch (Theme page knobs)
+#include "Round190vtCheck.inc" // round 190vt: the 0.1.34 REA quick wins (FL, Live, FL Studio Mobile)
+#include "Round190vmCheck.inc" // round 190vm: the 0.1.34 UI round (#405, #412)
+#include "Round190vuCheck.inc" // round 190vu: issue #433, the safe start after a start that did not finish; start-up project fallbacks
+#include "Round190ugCheck.inc" // round 190ug: the 0.1.34 Ableton Live study (.als clip envelopes, Create Follow Action Chain)
+#include "Round190uaCheck.inc" // round 190ua: issue #370, an effect dragged from a mixer slot onto another insert is copied
+#include "Round190ukCheck.inc" // round 190uk: issue #378, the keys each system keeps reach it
+#include "Round190udCheck.inc" // round 190ud: #375, the live pitch on sounding notes and clips, M4A / AAC samples
+#include "Round190unCheck.inc" // round 190un: #381, a tempo change never blocks the message thread on a long warped clip
+#include "Round190tvCheck.inc" // round 190tv: #364, FL's tempo digits, the target mixer track box, a wheel spin = one undo step
+#include "Round190txCheck.inc" // round 190tx: #362, LMMS .mmp / .mmpz projects through the open path
+#include "SmallBugs190srCheck.inc" // round 190sr: #350, #349, QUEUE 0.1.33 items 42 / 43
+#include "QuickWins190srCheck.inc" // round 190sr: the quick wins (#318 ...)
+#include "Batch292Check190sw.inc" // round 190sw: #292 routing cables, #322 macOS's menu bar, #289 the hardware outputs export
+#include "Round190tsCheck.inc" // round 190ts: sleep while stopped (Patcher graphs, built-in effects)
+#include "Round190tyCheck.inc" // round 190ty: #369, the Chord helper reads the key from all the chords and the scale set
+#include "Round190ucCheck.inc" // round 190uc: #372, Newtone's knobs move; its preview / Send to Playlist through a 48 kHz / 1024 device
+#include "Round190ufCheck.inc" // round 190uf: Discord sidthenugget, stretched clips repeat right after their notes
+#include "Round190ulCheck.inc" // round 190ul: issue #379, text that doesn't fit is cut with "…", never squeezed
+#include "Round190uyCheck.inc" // round 190uy: the Online session version notice for 0.1.32 guests and hosts
+#include "Round190vzCheck.inc" // round 190vz: the Online session version notice for a 0.1.33 peer (Diptych), the gate follows the downgrade steps
+#include "Round190uoCheck.inc" // round 190uo: issue #383, a plain click on the overview strip leaves the view
+#include "Round190upCheck.inc" // round 190up: PR #384, FL's Shift / Ctrl selection in the Piano roll and the PR's Shift extra
+#include "Round190uqCheck.inc" // round 190uq: Discord sidthenugget 12-03, Simple double-click / "+" row / Add menu, empty Song mode
+#include "Round190utCheck.inc" // round 190ut: #389 linked mutes agree, #390 rack selection knobs, item 132 FL's Playlist Ctrl / Shift
+#include "Round190urCheck.inc" // round 190ur: #385 helper processes out of macOS's Dock / ⌘Tab, #387 the palette's Esc
+#include "Round190usCheck.inc" // round 190us: issue #388 font list previews; queue item 134 Clip-launch plays on past the song's end
+#include "Round190veCheck.inc" // round 190ve (rollup 0.1.34): JUCE fix 66, the arrow keys scroll a long menu
+#include "Round190vgCheck.inc" // round 190vg (0.1.34 block D): the Tools guide, Show me and the tour of the main windows
+#include "Round190vjCheck.inc" // round 190vj (0.1.34 block C): the Analyse sample panel, Recent downloads, Get from a link
+#include "Round190voCheck.inc" // round 190vo (rollup 0.1.34): Save a copy for LYNX SHARE 0.1.33
+#include "Round190vkCheck.inc" // round 190vk (issue #398): Diptych, the dimension chorus
+#include "Round190uvCheck.inc" // round 190uv: #393 every text naming a key shows the platform's key
+#include "Round190teCheck.inc" // round 190te: #356 latency-compensated transport (LYNX extra), item 58 XDND finished accepted, item 82 Time markers Delete
+#include "Backlog190rcCheck.inc" // round 190rc: #288 native presets, #287 MIDI drop, #283 #285 #286, PR #284, Discord 11-24
+#include "Bugs190rvCheck.inc" // round 190rv: 0.1.32 open bug issues (#317 header LED, #319 pin)
+#include "Q6Check190sa.inc" // round 190sa: 0.1.32 Q6 (files) + the Simple layout's sound drop
+#include "KeySheetCheck190sj.inc" // round 190sj: issue #327, every key of the F1 shortcut sheet runs its action
+#include "Details190tbCheck.inc" // round 190tb: 0.1.33 details pass (hint readouts, FL's pointers and arrows)
+#include "Children190thCheck.inc" // round 190th: issue #359, what a plugin's child processes get from LYNX (Shrub's hang)
+#include "Notes190tjCheck.inc" // round 190tj: issue #358, the Notes window
+#include "Uhe190sjTest.inc" // round 190sj: issues #329 / #255, u-he editors opened, closed and removed (--uhe190sjtest)
+#include "Issue325Check190sg.inc" // round 190sg: issue #325, a sample dropped on an audio clip replaces its channel's sample (FL)
+#include "Qa190rbCheck.inc" // round 190rb: the 0.1.32 quality round's crash / memory fixes, checked
+#include "Stab190rpCheck.inc" // round 190rp: 0.1.32 Q4 stability (recovery box, device lost, recovery round trip, sample 0)
+#include "Iox190rmCheck.inc" // round 190rm: the 0.1.32 import / export sweep (--convert190rm)
+#include "Issues190rtShot.inc" // round 190rt: issues #309 / #310 / #311 (--issues190rtshot, --issues190rttest)
 #include "DetailsShot190mr.inc" // round 190mr
 #include "DetailsShot190mv.inc" // round 190mv
 #include "DetailsShot190my.inc" // round 190my
+#include "DetailsShot190oa.inc" // round 190oa
+#include "DetailsSweep190tb.inc" // round 190tb
+#include "RackShot190nc.inc" // round 190nc
+#include "OnboardShot190np.inc" // round 190np
+#include "Demo190pgCheck.inc" // round 190pg
+#include "Demo190plCheck.inc" // round 190pl
+#include "Demo190qxCheck.inc" // round 190qx
+#include "AutoLinks190ovCheck.inc" // round 190ov (FL automation clips linked to several controls)
     // --trackautoshot190gz (round 190gz): see the dispatch above
     bool runTrackAutoShot190gz (const juce::String& prefix)
     {
@@ -18817,7 +25818,7 @@ private:
                 {
                     if (plain (it.getItem().text) == plain (lynx::tr ("Auto-create audio clip (the rendered files go on the Playlist)")))
                         after = i;
-                    if (plain (it.getItem().text) == plain (lynx::tr ("Latency compensation")))
+                    if (plain (it.getItem().text) == plain (lynx::tr ("Line up recordings with the audio latency")))
                     {
                         at = i;
                         ticked = it.getItem().isTicked;
@@ -18827,7 +25828,7 @@ private:
                    juce::String (after) + " " + juce::String (at));
             saveMenus (juce::StringArray { "Disk recording" }, std::vector<juce::PopupMenu> { disk != nullptr ? *disk : juce::PopupMenu() },
                        prefix + "-disk-recording.png");
-            check ("latency_comp_toggles", disk != nullptr && click (*disk, lynx::tr ("Latency compensation")) && ! engine.getRecordOptions().latencyCompensation);
+            check ("latency_comp_toggles", disk != nullptr && click (*disk, lynx::tr ("Line up recordings with the audio latency")) && ! engine.getRecordOptions().latencyCompensation);
         }
 
         juce::File (prefix + "-checks.txt").replaceWithText (report.joinIntoString ("\n") + "\nresult=" + (allOk ? "OK" : "FAIL") + "\n");
@@ -20362,6 +27363,443 @@ private:
         }
     }
 
+    // Round 190ox (modulators stage 2): the Modulators window with one modulator of each kind (the LFO in Assign mode),
+    // a native effect editor and the LYNX Synth page with modulation rings, the parameter menu's "Modulate with"
+    // submenu; checks in prefix-checks.txt. --shot-scale 1.5 --shot-suffix @150 for the 150 % pictures.
+    void runModShot190ox (const juce::String& prefix)
+    {
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+        const juce::ScopedValueSetter<bool> shown (lynx::ui::showingForShots(), true);
+        juce::String checks;
+        int failures = 0;
+        const auto flush = [&] { juce::File (lynx::shot::file (juce::File (prefix + "-checks.txt"))).replaceWithText (checks + (failures == 0 ? "ALL OK\n" : juce::String (failures) + " FAILED\n")); };
+        const auto check = [&] (const juce::String& what, bool ok) {
+            checks << (ok ? "ok   " : "FAIL ") << what << "\n";
+            failures += ok ? 0 : 1;
+            flush();
+        };
+        lynx::AudioEngine offline (false);
+        lynx::modring::setEngine (&offline);
+        const auto settle = [&] {
+            for (int k = 0; k < 3; ++k)
+                offline.dispatchPendingMessages();
+        };
+        const auto write = [&prefix, &settle] (juce::Component& c, const juce::String& name) {
+            settle();
+            savePng (lynx::shot::snapshot (c), prefix + "-" + name + ".png");
+        };
+        using namespace lynx;
+        offline.editSong ([] (Song& s) {
+            if (s.channels.size() < 2)
+                s.channels.resize (2);
+            s.channels[0].name = "Kick";
+            s.channels[0].instrument = InstrumentKind::sampler;
+            s.channels[0].mixerTrack = 1;
+            s.channels[1].name = "Keys";
+            s.channels[1].instrument = InstrumentKind::synth;
+            s.channels[1].mixerTrack = 2;
+            if (s.mixer.size() < 4)
+                s.mixer.resize (4);
+            s.mixer[1].name = "Kick";
+            s.mixer[2].name = "Keys";
+            s.mixer[2].effects.clear();
+            s.mixer[2].effects.push_back (makeEffectSlot (EffectKind::filter));
+            s.mixer[2].effects.push_back (makeEffectSlot (EffectKind::delay));
+            const AutomationTarget cutoff { AutomationTargetKind::effectParam, 2, 0, 1 }, res { AutomationTargetKind::effectParam, 2, 0, 2 }; // (the Filter's Cutoff, Reso.)
+            const AutomationTarget synthCutoff { AutomationTargetKind::channelParam, 1, 0, synthparam::target (synthparam::cutoff) };
+            const AutomationTarget synthRes { AutomationTargetKind::channelParam, 1, 0, synthparam::target (synthparam::resonance) };
+            s.modulators.clear();
+            auto add = [&s] (ModKind kind, const char* name, AutomationTarget host, std::vector<ModRoute> routes) {
+                auto m = Modulator::make (kind);
+                m.name = name;
+                m.host = host;
+                m.routes = std::move (routes);
+                s.modulators.push_back (m);
+                return (int) s.modulators.size() - 1;
+            };
+            const AutomationTarget onKick { AutomationTargetKind::mixerVolume, 1, 0, 0 }, onKeys { AutomationTargetKind::channelVolume, 1, 0, 0 };
+            add (ModKind::lfo, "LFO 1", { AutomationTargetKind::mixerVolume, 2, 0, 0 }, { { cutoff, 0.3f }, { synthCutoff, 0.2f } });
+            s.modulators.back().shape = ModShape::triangle;
+            add (ModKind::follower, "Follower 1", onKick, { { cutoff, -0.4f } });
+            s.modulators.back().input = { AutomationTargetKind::mixerVolume, 1, 0, 0 };
+            add (ModKind::envelope, "Envelope 1", onKeys, { { synthRes, 0.35f } });
+            add (ModKind::steps, "Steps 1", { AutomationTargetKind::mixerVolume, 2, 0, 0 }, { { res, 0.25f } });
+            add (ModKind::random, "Random 1", onKeys, { { synthCutoff, -0.15f } });
+            s.modulators.back().smooth = 0.5f;
+            add (ModKind::macro, "Macro 1", onKeys, { { synthRes, 0.2f }, { { AutomationTargetKind::effectParam, 2, 1, 0 }, 0.3f } });
+            s.modulators.back().macro = 0.4f;
+            add (ModKind::keytrack, "Keytrack 1", onKeys, { { synthCutoff, 0.1f } });
+            add (ModKind::velocity, "Velocity 1", onKeys, {});
+        }, false);
+        settle();
+        modring::setArmed (0);
+
+        // the Modulators window's panel, tall enough for every row
+        {
+            auto panel = makeModulatorsPanel (offline);
+            panel->setSize (900, 1500);
+            settle();
+            write (*panel, "modulators");
+        }
+        modring::setArmed (0); // (the panel ends Assign mode when it goes)
+        // a native editor's knobs with their rings (the filter's cutoff: LFO 1 armed, Follower 1)
+        {
+            modring::Ring ring;
+            check ("ring on the filter's cutoff: 2 routes, the armed one first",
+                   modring::ringFor ({ AutomationTargetKind::effectParam, 2, 0, 1 }, ring) && ring.count == 2 && ring.armedRoute == 0);
+            if (auto editor = makeNativeEffectEditor (offline, 2, 0))
+                write (*editor, "filter-rings");
+            if (auto editor = makeNativeEffectEditor (offline, 2, 1))
+                write (*editor, "delay-rings");
+            modring::setArmed (-1);
+            if (auto editor = makeNativeEffectEditor (offline, 2, 0))
+                write (*editor, "filter-rings-unarmed");
+        }
+        // the LYNX Synth page: its tagged knobs show rings
+        {
+            auto page = makeChannelSettingsPanel (offline, 1);
+            page->setSize (juce::jmax (page->getWidth(), 760), juce::jmax (page->getHeight(), 520));
+            write (*page, "synth-rings");
+        }
+        // the parameter menu: the Modulate with submenu of a knob (the routed ones ticked, a new one of each kind)
+        {
+            juce::PopupMenu menu;
+            addAutomationItem (menu, offline, { AutomationTargetKind::effectParam, 2, 0, 1 }, true);
+            juce::PopupMenu modulate;
+            juce::StringArray rows;
+            for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                if (it.getItem().subMenu != nullptr && it.getItem().text == tr ("Modulate with"))
+                    modulate = *it.getItem().subMenu;
+            for (juce::PopupMenu::MenuItemIterator it (modulate); it.next();)
+                rows.add (it.getItem().text);
+            check ("Modulate with: the routed ones and a new one of each kind (" + rows.joinIntoString (" | ") + ")",
+                   rows.size() >= 8 + 8 + 1 && rows.contains (tr ("New {0}", { tr ("Envelope follower") })));
+            saveMenus (juce::StringArray { "Parameter menu", "Modulate with" }, std::vector<juce::PopupMenu> { menu, modulate },
+                       prefix + "-menu.png");
+        }
+        modring::setEngine (nullptr);
+        flush();
+    }
+
+    void runGapShot190og (const juce::String& prefix)
+    {
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+        const juce::ScopedValueSetter<bool> shown (lynx::ui::showingForShots(), true);
+        juce::String checks;
+        int failures = 0;
+        const auto flush = [&] { juce::File (lynx::shot::file (juce::File (prefix + "-checks.txt"))).replaceWithText (checks + (failures == 0 ? "ALL OK\n" : juce::String (failures) + " FAILED\n")); };
+        const auto check = [&] (const juce::String& what, bool ok) {
+            checks << (ok ? "ok   " : "FAIL ") << what << "\n";
+            failures += ok ? 0 : 1;
+            flush();
+        };
+        const auto line = [&] (const juce::String& what) { checks << "     " << what << "\n"; flush(); };
+        const auto menuRows = [] (const juce::PopupMenu& menu) {
+            juce::StringArray rows;
+            for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                rows.add (it.getItem().isSeparator ? juce::String ("--") : (it.getItem().isEnabled ? "" : "(off) ") + it.getItem().text.replace ("\t", " | "));
+            return rows;
+        };
+        const auto itemOf = [] (const juce::PopupMenu& menu, const juce::String& start) -> const juce::PopupMenu::Item* {
+            for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                if (! it.getItem().isSeparator && it.getItem().text.startsWith (start))
+                    return &it.getItem();
+            return nullptr;
+        };
+        lynx::AudioEngine offline (false);
+        lynx::MainComponent ui (offline, false);
+        ui.setSize (1600, 900);
+        const auto settle = [&] {
+            for (int k = 0; k < 3; ++k)
+                offline.dispatchPendingMessages();
+        };
+        const auto write = [&prefix, &settle] (juce::Component& c, const juce::String& name) {
+            settle();
+            savePng (lynx::shot::snapshot (c), prefix + "-" + name + ".png");
+        };
+        const auto area = [&prefix, &settle] (juce::Component& c, juce::Rectangle<int> r, const juce::String& name) {
+            settle();
+            savePng (lynx::shot::snapshot (c).getClippedImage ((r.toFloat() * lynx::shot::scale()).toNearestInt()), prefix + "-" + name + ".png");
+        };
+        ui.setVisible (true);
+        lynx::DetailView::shownSetting = true;
+        lynx::DetailView::devicesPage = true;
+        ui.setClipLaunchWorkflow (true);
+        ui.showPanelsForSnapshot ({ lynx::workspace::Panel::playlist });
+        const auto bar = 4 * lynx::ppq;
+        offline.editSong ([bar] (lynx::Song& s) {
+            if (s.channels.size() < 1)
+                s.channels.resize (1);
+            s.channels[0].name = "Keys";
+            s.channels[0].instrument = lynx::InstrumentKind::synth;
+            s.channels[0].mixerTrack = 2;
+            if (s.mixer.size() < 4)
+                s.mixer.resize (4);
+            s.mixer[2].name = "Keys";
+            s.mixer[2].effects.clear();
+            for (auto kind : { lynx::EffectKind::eq, lynx::EffectKind::compressor, lynx::EffectKind::delay })
+                s.mixer[2].effects.push_back (lynx::makeEffectSlot (kind));
+            while (s.patterns.size() < 1)
+                s.patterns.emplace_back();
+            auto& p = s.patterns[0];
+            p.name = "Chords";
+            p.notes.clear();
+            // a one-bar loop with a rising line; a note crossing the loop's end and one after it (Duplicate Loop / Crop)
+            const int keys[] { 60, 64, 67, 72, 71, 67, 64, 62 };
+            for (int i = 0; i < 8; ++i)
+            {
+                lynx::Note n;
+                n.channel = 0;
+                n.key = keys[i];
+                n.start = i * (bar / 8);
+                n.length = bar / 8 - 60;
+                n.velocity = (float) (40 + i * 10) / 127.0f;
+                p.notes.push_back (n);
+            }
+            lynx::Note tail;
+            tail.channel = 0;
+            tail.key = 55;
+            tail.start = bar + lynx::ppq;
+            tail.length = lynx::ppq;
+            p.notes.push_back (tail);
+            p.lengthTicks = 2 * bar;
+            s.playlistTracks.resize (std::max<std::size_t> (s.playlistTracks.size(), 3));
+            s.playlistTracks[1].name = "Keys";
+            lynx::Clip clip;
+            clip.pattern = 0;
+            clip.length = bar;
+            lynx::launcher::setClip (s, 1, 0, clip);
+            if (auto* c = const_cast<lynx::Clip*> (lynx::launcher::clipAt (*s.clipGrid, 1, 0)))
+                c->offset = 0, c->length = bar; // (a one-bar loop over the two-bar pattern)
+        }, false);
+        settle();
+        ui.resized();
+        auto* detail = ui.getDetailViewForSnapshot();
+        auto* grid = ui.getClipGridForSnapshot();
+        if (detail == nullptr || grid == nullptr)
+        {
+            check ("the Clip-launch layout has its detail view and grid", false);
+            return;
+        }
+        const auto editMenu = [&ui] {
+            const auto names = ui.getMenuNamesForSnapshot();
+            return ui.getMenuForSnapshot (juce::jmax (0, names.indexOf (lynx::tr ("Edit"))));
+        };
+        const auto fxNames = [&offline] {
+            juce::StringArray names;
+            for (const auto& fx : offline.getSong().mixer[2].effects)
+                names.add (juce::String ((int) fx.kind));
+            return names.joinIntoString (",");
+        };
+
+        // --- deviceview-0012: the Edit menu's Live block on the Device View ---------------------------------------------
+        detail->showSelection (1, 0);
+        detail->setPage (lynx::DetailView::Page::devices);
+        settle();
+        detail->selectCardForCheck (2); // (card 0 the instrument, 1 the EQ, 2 the Compressor)
+        settle();
+        write (ui, "01-devices-window");
+        write (*detail, "01b-devices");
+        {
+            const auto menu = editMenu();
+            saveMenus (juce::StringArray { lynx::tr ("Edit") }, std::vector<juce::PopupMenu> { menu }, prefix + "-02-edit-menu-device.png");
+            line ("Edit menu: " + menuRows (menu).joinIntoString ("  //  "));
+            const auto* cut = itemOf (menu, lynx::tr ("Cut") + "\t");
+            const auto* paste = itemOf (menu, lynx::tr ("Paste") + "\t");
+            check ("Edit menu (Clip-launch): Live's Cut | Ctrl+X, Copy, Paste, Duplicate, Delete | Del after Undo / Redo",
+                   cut != nullptr && cut->text.endsWith ("Ctrl+X") && itemOf (menu, lynx::tr ("Copy") + "\tCtrl+C") != nullptr
+                       && paste != nullptr && itemOf (menu, lynx::tr ("Duplicate") + "\tCtrl+D") != nullptr && itemOf (menu, lynx::tr ("Delete") + "\tDel") != nullptr
+                       && menuRows (menu).indexOf ("--") < menuRows (menu).indexOf (lynx::tr ("Cut") + " | Ctrl+X"));
+            check ("a selected device: Cut / Copy / Duplicate / Delete on, Paste off with nothing copied", cut != nullptr && cut->isEnabled && paste != nullptr && ! paste->isEnabled);
+        }
+        const auto invoke = [&] (const juce::String& start) {
+            const auto menu = editMenu();
+            if (const auto* item = itemOf (menu, start); item != nullptr && item->isEnabled && item->action != nullptr)
+            {
+                item->action();
+                settle();
+                return true;
+            }
+            return false;
+        };
+        line ("effects before: " + fxNames());
+        check ("Edit > Copy on the Compressor", invoke (lynx::tr ("Copy") + "\t"));
+        detail->selectCardForCheck (3); // the Delay
+        settle();
+        check ("Edit > Paste with the Delay selected: in front of it (Live: \"Pasted devices are inserted in front of the selected device\")",
+               invoke (lynx::tr ("Paste") + "\t") && fxNames() == juce::String ((int) lynx::EffectKind::eq) + "," + juce::String ((int) lynx::EffectKind::compressor) + ","
+                                                                       + juce::String ((int) lynx::EffectKind::compressor) + "," + juce::String ((int) lynx::EffectKind::delay));
+        line ("effects after Paste: " + fxNames());
+        write (*detail, "03-devices-after-paste");
+        check ("Edit > Duplicate", invoke (lynx::tr ("Duplicate") + "\t") && offline.getSong().mixer[2].effects.size() == 5);
+        check ("Edit > Delete", invoke (lynx::tr ("Delete") + "\t") && offline.getSong().mixer[2].effects.size() == 4);
+        detail->selectCardForCheck (2); // (Delete left nothing selected)
+        settle();
+        check ("Edit > Cut", invoke (lynx::tr ("Cut") + "\t") && offline.getSong().mixer[2].effects.size() == 3);
+        line ("effects after Duplicate, Delete, Cut: " + fxNames());
+        // the Pattern layout keeps FL's Edit menu
+        ui.setClipLaunchWorkflow (false);
+        settle();
+        check ("the Pattern layout's Edit menu has no Live block", itemOf (editMenu(), lynx::tr ("Cut") + "\t") == nullptr);
+        ui.setClipLaunchWorkflow (true);
+        settle();
+        ui.resized();
+
+        // --- detail-019: the Clip panel's Duplicate (Loop) button ------------------------------------------------------
+        detail->showSelection (1, 0);
+        detail->setPage (lynx::DetailView::Page::clip);
+        detail->setClipTab (false);
+        lynx::DetailView::devicesPage = false;
+        detail->clipSectionsForSnapshot (true, true, true, 0);
+        settle();
+        ui.resized();
+        write (ui, "04-clip-window");
+        write (*detail, "04b-clip-detail");
+        const auto clipNow = [&offline] () -> lynx::Clip {
+            const auto& g = offline.getSong().clipGrid;
+            const auto* c = g ? lynx::launcher::clipAt (*g, 1, 0) : nullptr;
+            return c != nullptr ? *c : lynx::Clip();
+        };
+        const auto noteCount = [&offline] { return (int) offline.getSong().patterns[0].notes.size(); };
+        // (the grid keeps a MIDI clip as long as its pattern: the loop is the pattern's two bars, all 9 notes inside it)
+        const auto loopBefore = clipNow().length;
+        int inLoop = 0;
+        for (const auto& n : offline.getSong().patterns[0].notes)
+            inLoop += n.start >= clipNow().offset && n.start < clipNow().offset + loopBefore ? 1 : 0;
+        const auto lastBefore = offline.getSong().patterns[0].notes.back().start;
+        line ("before: loop " + juce::String (clipNow().offset) + " + " + juce::String (loopBefore) + ", " + juce::String (noteCount()) + " notes, "
+              + juce::String (inLoop) + " in the loop");
+        check ("the clip is a MIDI clip with 9 notes in its pattern", loopBefore > 0 && noteCount() == 9);
+        check ("the Duplicate button pressed", detail->duplicateLoopForCheck());
+        settle();
+        line ("after Duplicate Loop: loop " + juce::String (clipNow().offset) + " + " + juce::String (clipNow().length) + ", " + juce::String (noteCount()) + " notes, last at "
+              + juce::String (offline.getSong().patterns[0].notes.back().start));
+        check ("Duplicate Loop: the loop twice as long, the notes in it copied one loop later",
+               clipNow().length == 2 * loopBefore && noteCount() == 9 + inLoop && offline.getSong().patterns[0].notes.back().start == lastBefore + loopBefore);
+        write (*detail, "05-clip-after-duplicate-loop");
+        check ("one undo step brings the one-bar loop back", [&] { ui.runActionForSnapshot ("edit.undo"); settle(); return clipNow().length == loopBefore && noteCount() == 9; }());
+
+        // --- detail-047: the Velocity lane's Randomize footer ---------------------------------------------------------
+        auto& roll = ui.getPianoRollForSnapshot();
+        roll.setLaneForSnapshot (lynx::PianoRollComponent::laneVelocity);
+        settle();
+        ui.resized();
+        settle();
+        const auto footer = roll.liveRandomizeBoundsForCheck();
+        line ("roll " + roll.getBounds().toString() + ", footer " + juce::String (roll.liveFooterHeight()) + " px, Randomize " + footer.toString());
+        check ("the docked roll (Live look) shows Live's Velocity footer with Randomize", roll.liveFooterHeight() == lynx::PianoRollComponent::liveFooterBar && ! footer.isEmpty());
+        write (ui, "06-velocity-footer-window");
+        if (roll.getParentComponent() != nullptr)
+            area (roll, roll.getLocalBounds().removeFromBottom (90), "06b-velocity-footer");
+        {
+            std::vector<float> before;
+            for (const auto& n : offline.getSong().patterns[0].notes)
+                before.push_back (n.velocity);
+            lynx::PianoRollComponent::liveRandomizeAmount = 20;
+            roll.liveRandomizeVelocity();
+            settle();
+            int moved = 0, within = 0;
+            const auto& notes = offline.getSong().patterns[0].notes;
+            for (std::size_t i = 0; i < notes.size() && i < before.size(); ++i)
+            {
+                const auto d = std::abs (juce::roundToInt (notes[i].velocity * 127.0f) - juce::roundToInt (before[i] * 127.0f));
+                moved += d > 0 ? 1 : 0;
+                within += d <= 20 ? 1 : 0;
+            }
+            line ("Randomize (amount 20, nothing selected): " + juce::String (moved) + " of " + juce::String ((int) notes.size()) + " notes moved");
+            check ("Randomize with nothing selected moves the notes' velocities by at most the amount", moved > 0 && within == (int) notes.size());
+            lynx::PianoRollComponent::liveRandomizeAmount = 100;
+            write (ui, "07-velocity-after-randomize");
+        }
+
+        // --- detail-020: Crop Clip in the clip's menu and on Ctrl+Shift+J ---------------------------------------------
+        {
+            const auto menu = lynx::clipGridSlotMenu (*grid, 1, 0);
+            saveMenus (juce::StringArray { "Clip" }, std::vector<juce::PopupMenu> { menu }, prefix + "-08-clip-menu.png");
+            line ("clip menu: " + menuRows (menu).joinIntoString ("  //  "));
+            const auto rows = menuRows (menu);
+            const auto crop = rows.indexOf (lynx::tr ("Crop Clip") + " | Ctrl+Shift+J");
+            check ("the clip menu (Live look) has Crop Clip | Ctrl+Shift+J in its own group before the colours",
+                   crop > 0 && rows[crop - 1] == "--" && rows[crop + 1] == "--" && rows.indexOf (lynx::tr ("Deactivate Clip") + " | 0") < crop);
+        }
+        offline.editSong ([bar] (lynx::Song& s) {
+            if (auto* c = s.clipGrid ? const_cast<lynx::Clip*> (lynx::launcher::clipAt (*s.clipGrid, 1, 0)) : nullptr)
+                c->offset = bar / 2, c->length = bar / 2; // the loop on the second half bar
+        });
+        settle();
+        lynx::selectClipGridSlotForSnapshot (*grid, 1, 0);
+        const auto keyed = lynx::clipGridKeyForSnapshot (*grid, juce::KeyPress ('j', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0));
+        settle();
+        juce::String kept;
+        for (const auto& n : offline.getSong().patterns[0].notes)
+            kept << n.start << ":" << n.key << " ";
+        line ("after Ctrl+Shift+J: loop " + juce::String (clipNow().offset) + " + " + juce::String (clipNow().length) + ", notes " + kept);
+        check ("Ctrl+Shift+J crops the clip: the half bar's 4 notes kept, moved to the start; the loop starts at 0",
+               keyed && noteCount() == 4 && offline.getSong().patterns[0].notes.front().start == 0 && clipNow().offset == 0 && clipNow().length == bar / 2);
+        write (*detail, "09-clip-after-crop");
+
+        // --- mapping-0028: Key Map Mode on the transport switches -------------------------------------------------------
+        {
+            using namespace lynx::remotemap;
+            offline.editSong ([] (lynx::Song& s) {
+                assignKey (s, Target::of (lynx::RemoteAction::overdub), 'O');
+                assignKey (s, Target::of (lynx::RemoteAction::loopSwitch), 'L');
+                assignKey (s, Target::of (lynx::RemoteAction::punchIn), 'I');
+                assignKey (s, Target::of (lynx::RemoteAction::punchOut), 'U');
+            });
+            settle();
+            for (const auto mode : { Mode::key, Mode::midi })
+            {
+                ui.setMapMode (mode);
+                settle();
+                if (auto* overlay = ui.mapOverlayForSnapshot())
+                {
+                    overlay->refresh();
+                    const auto& spots = overlay->spots();
+                    const auto count = [&spots] (lynx::RemoteAction a) { return (int) std::count_if (spots.begin(), spots.end(), [a] (const auto& sp) { return sp.target.action == a; }); };
+                    line (juce::String (mode == Mode::key ? "key" : "midi") + " map: " + juce::String ((int) spots.size()) + " spots; overdub " + juce::String (count (lynx::RemoteAction::overdub))
+                          + ", loop " + juce::String (count (lynx::RemoteAction::loopSwitch)) + ", punch in " + juce::String (count (lynx::RemoteAction::punchIn)) + ", punch out "
+                          + juce::String (count (lynx::RemoteAction::punchOut)));
+                    check (juce::String (mode == Mode::key ? "Key" : "MIDI") + " Map Mode: Arrangement Overdub, Loop, Punch-In and Punch-Out are mappable in the Control Bar",
+                           count (lynx::RemoteAction::overdub) == 1 && count (lynx::RemoteAction::loopSwitch) == 1 && count (lynx::RemoteAction::punchIn) == 1
+                               && count (lynx::RemoteAction::punchOut) == 1);
+                }
+                write (ui, mode == Mode::key ? "10-keymap" : "11-midimap");
+                if (mode == Mode::key)
+                    area (ui, ui.getLocalBounds().removeFromTop (60), "10b-keymap-controlbar");
+                if (mode == Mode::key)
+                    if (auto* browser = ui.mappingBrowserForSnapshot())
+                        write (*browser, "12-key-mappings-browser");
+            }
+            ui.setMapMode (Mode::off);
+            settle();
+            // the mapped keys switch them, and the mappings survive a save
+            const auto options = [&offline] { return offline.getRecordOptions(); };
+            const auto blend = options().mode;
+            const auto loopBefore = offline.getSong().loopPlays();
+            const auto inBefore = options().punchLoopRegion && options().punchIn;
+            const auto press = [&] (int key) {
+                for (const auto& f : keyFires (offline.getSong(), key, true))
+                    ui.fireRemote (f);
+                settle();
+            };
+            press ('O');
+            press ('L');
+            press ('I');
+            check ("the mapped keys switch Overdub, Loop and Punch-In", options().mode != blend && offline.getSong().loopPlays() != loopBefore
+                                                                           && (options().punchLoopRegion && options().punchIn) != inBefore);
+            juce::String error;
+            const auto back = lynx::ProjectFile::fromJson (lynx::ProjectFile::toJson (offline.getSong()), error);
+            int kept4 = 0;
+            if (back)
+                for (const auto& m : back->remoteMappings)
+                    kept4 += m.action == lynx::RemoteAction::overdub || m.action == lynx::RemoteAction::loopSwitch || m.action == lynx::RemoteAction::punchIn
+                                     || m.action == lynx::RemoteAction::punchOut ? 1 : 0;
+            check ("the four mappings are saved with the project and read back", kept4 == 4);
+        }
+        flush();
+    }
+
     void runUndoShot190mz (const juce::String& prefix)
     {
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
@@ -20403,6 +27841,13 @@ private:
             const auto bpm = [&engine] { return engine.getSong().bpm; };
             const auto start = bpm();
             const auto swing0 = engine.getSong().swing;
+            // round 190td (item 72): the step's name in the layout shown (FL's in Pattern, Live's in Clip-launch)
+            const auto nameOf = [] (lynx::undonames::Action action, const char* lynxName) {
+                lynx::ChangeLabel label;
+                label.text = lynxName;
+                label.action = action;
+                return lynx::ui::undoStepName (label, false);
+            };
             const auto log = [&] (const juce::String& state) {
                 report << "     " << state << ": bpm " << bpm() << ", level " << engine.getHistoryPosition() + 1 << "/" << engine.getHistorySize()
                        << ", Edit menu: " << editMenuText().joinIntoString ("  //  ") << "\n";
@@ -20417,16 +27862,16 @@ private:
             log ("three edits");
             saveEditMenu ("pattern-1-three-edits");
             check ("menu names the step: Undo Tempo | Ctrl+Z, no Redo item (FL)",
-                   editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { lynx::tr ("Tempo") })) && editMenuText()[0].contains ("Ctrl+Z")
-                       && ! editMenuText()[1].startsWith (lynx::tr ("Redo {0}", { lynx::tr ("Tempo") })));
+                   editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { nameOf (lynx::undonames::Action::tempo, "Tempo") })) && editMenuText()[0].contains ("Ctrl+Z")
+                       && ! editMenuText()[1].startsWith (lynx::tr ("Redo {0}", { nameOf (lynx::undonames::Action::tempo, "Tempo") })));
 
             // the reporter's case (issue #214): Ctrl+Z pressed again keeps going back
             key ("edit.undo");
             log ("Ctrl+Z");
             saveEditMenu ("pattern-2-alt-ctrl-z");
             check ("alternate: menu shows Undo Swing | Ctrl+Z and Redo Tempo | Ctrl+Alt+Z (FL)",
-                   editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { lynx::tr ("Swing") })) && editMenuText()[0].endsWith ("Ctrl+Z")
-                       && editMenuText()[1].startsWith (lynx::tr ("Redo {0}", { lynx::tr ("Tempo") })) && editMenuText()[1].endsWith ("Ctrl+Alt+Z"));
+                   editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { nameOf (lynx::undonames::Action::swing, "Swing") })) && editMenuText()[0].endsWith ("Ctrl+Z")
+                       && editMenuText()[1].startsWith (lynx::tr ("Redo {0}", { nameOf (lynx::undonames::Action::tempo, "Tempo") })) && editMenuText()[1].endsWith ("Ctrl+Alt+Z"));
             key ("edit.undo");
             log ("Ctrl+Z x2");
             check ("alternate: Ctrl+Z twice goes two steps back (swing undone, bpm 101)", bpm() == 101.0 && engine.getSong().swing == swing0);
@@ -20450,8 +27895,8 @@ private:
             log ("default mode, Ctrl+Z");
             saveEditMenu ("pattern-4-toggle-ctrl-z");
             check ("toggle mode: menu shows Undo Swing | Ctrl+Alt+Z and Redo Tempo | Ctrl+Z (FL)",
-                   editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { lynx::tr ("Swing") })) && editMenuText()[0].endsWith ("Ctrl+Alt+Z")
-                       && editMenuText()[1].startsWith (lynx::tr ("Redo {0}", { lynx::tr ("Tempo") })) && editMenuText()[1].endsWith ("Ctrl+Z"));
+                   editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { nameOf (lynx::undonames::Action::swing, "Swing") })) && editMenuText()[0].endsWith ("Ctrl+Alt+Z")
+                       && editMenuText()[1].startsWith (lynx::tr ("Redo {0}", { nameOf (lynx::undonames::Action::tempo, "Tempo") })) && editMenuText()[1].endsWith ("Ctrl+Z"));
             key ("edit.undo");
             log ("default mode, Ctrl+Z x2");
             check ("toggle mode: Ctrl+Z again redoes the step", bpm() == 103.0 && ! engine.canRedo());
@@ -20473,7 +27918,7 @@ private:
                 log (name);
                 saveEditMenu (name + "-1-newest");
                 check (name + ": Undo Tempo | Ctrl+Z, Nothing to redo | Ctrl+Y",
-                       editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { lynx::tr ("Tempo") })) && editMenuText()[0].endsWith ("Ctrl+Z")
+                       editMenuText()[0].startsWith (lynx::tr ("Undo {0}", { nameOf (lynx::undonames::Action::tempo, "Tempo") })) && editMenuText()[0].endsWith ("Ctrl+Z")
                            && editMenuText()[1].startsWith ("(off) " + lynx::tr ("Nothing to redo")) && editMenuText()[1].endsWith ("Ctrl+Y"));
                 key ("edit.undo");
                 key ("edit.undo");
@@ -20607,7 +28052,7 @@ private:
             lynx::AudioEngine loader (false);
             const juce::File input (inputPath);
             // a Live set opens through the same import as an .flp (as File › Open does, and --export-als accepts an .flp)
-            if (input.hasFileExtension ("flp;als"))
+            if (input.hasFileExtension ("flp;als;flm;songtmpl;band;blx;mod;xm;s3m;it;dawproject;mmp;mmpz")) // (round 190ri: every format File › Open imports)
                 ok = loader.importFlpFile (input, error);
             else if (auto song = lynx::ProjectFile::load (input, error))
             {
@@ -20684,7 +28129,7 @@ private:
                     }
             }
 
-            if (input.hasFileExtension ("flp;als")) // a Live set opens through the same import (round 182b)
+            if (input.hasFileExtension ("flp;als;mod;xm;s3m;it;mmp;mmpz")) // a Live set opens through the same import (round 182b); a module too (190nw)
                 ok = loader.importFlpFile (input, error);
             else if (auto song = lynx::ProjectFile::load (input, error))
             {
@@ -22516,7 +29961,7 @@ private:
         offline.editSong ([] (lynx::Song& s) {
             s.video.startTimecode = 3600.0;
             s.video.burnIn = true;
-            if (s.videoTracks.size() < 2)
+            while (s.videoTracks.size() < 2) // (round 190rf, ASan: no video could be imported at all)
                 s.videoTracks.push_back ({});
             s.videoTracks[0].name = "Picture";
             s.videoTracks[1].name = "Reference";
@@ -22810,7 +30255,7 @@ private:
         out.instrument = lynx::InstrumentKind::midiOut;
         lynx::midictl::MidiOutSettings settings;
         settings.port = 1;
-        lynx::midictl::writeMidiOut (out.pluginState, settings);
+        lynx::midictl::writeMidiOut (out.pluginState.edit(), settings);
         song.channels.push_back (out);
         // a Layer (round 164) over three synths split across the keyboard, crossfading
         for (const auto* name : { "Bass", "Pad", "Lead" })
@@ -22963,9 +30408,13 @@ private:
             const auto added = notes();
             check ("roll_press_adds_a_note_and_drags_it", added == before + 1 && roll.dragActiveForTests(),
                    juce::String ((int) before) + " -> " + juce::String ((int) added) + " notes");
-            offline.undo();
+            offline.undo(); // (refused while the button is held: AudioEngine::isEditGestureHeld, round 190rw)
             offline.dispatchPendingMessages();
-            check ("roll_undo_takes_the_note_away", notes() == before);
+            check ("roll_undo_waits_for_the_drag", notes() == added || notes() == before);
+            // ... so the note goes by an edit from elsewhere (a live session, the remote control, a recording)
+            offline.editSong ([] (lynx::Song& s) { s.activePattern().notes.clear(); });
+            offline.dispatchPendingMessages();
+            check ("roll_the_note_is_taken_away", notes() == before);
             roll.dragForSnapshot (at.translated (60, -36), left);
             roll.dragForSnapshot (at.translated (120, -60), left);
             check ("roll_drag_ends_with_its_note_gone", ! roll.dragActiveForTests() && notes() == before);
@@ -23000,9 +30449,11 @@ private:
             juce::ModifierKeys::currentModifiers = left;
             playlist.mouseDown (event (grab, left, false));
             check ("playlist_press_grabs_the_clip", playlist.dragActiveForTests());
-            offline.undo();
+            offline.undo(); // (refused while the button is held, as above)
             offline.dispatchPendingMessages();
-            check ("playlist_undo_takes_the_clip_away", offline.getSong().playlist.size() == clips - 1);
+            offline.editSong ([clips] (lynx::Song& s) { s.playlist.resize (clips - 1); }); // (an edit from elsewhere takes the clip away)
+            offline.dispatchPendingMessages();
+            check ("playlist_the_clip_is_taken_away", offline.getSong().playlist.size() == clips - 1);
             playlist.mouseDrag (event (grab.translated (80.0f, 0.0f), left, true));
             playlist.mouseDrag (event (grab.translated (160.0f, 0.0f), left, true));
             check ("playlist_drag_ends_with_its_clip_gone", ! playlist.dragActiveForTests() && offline.getSong().playlist.size() == clips - 1);
@@ -24956,10 +32407,15 @@ private:
                 frame.setSize (panel->getWidth(), panel->getHeight());
                 frame.addAndMakeVisible (*panel);
                 panel->setTopLeftPosition (0, 0);
-                juce::Image image (juce::Image::ARGB, frame.getWidth(), frame.getHeight(), true);
+                // round 190sc: the text-fit list (-textfit.txt, as --snapshot's) and the shot scale (--shot-scale /
+                // --shot-suffix; scale 1 = the same pixels as before)
+                checkTextFit (frame, "settings-" + name);
+                const auto k = lynx::shot::scale();
+                juce::Image image (juce::Image::ARGB, juce::roundToInt ((float) frame.getWidth() * k), juce::roundToInt ((float) frame.getHeight() * k), true);
                 {
                     juce::Graphics g (image);
                     g.fillAll (lynx::theme::panel);
+                    g.addTransform (juce::AffineTransform::scale (k));
                     frame.paintEntireComponent (g, false);
                 }
                 savePng (image, prefix + "-settings-" + name + ".png");
@@ -24992,6 +32448,7 @@ private:
                 lynx::themeui::apply (before, false);
             }
         }
+        juce::File (prefix + "-settings-textfit.txt").replaceWithText (textFitLog().joinIntoString ("\n") + "\n");
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }
 
@@ -25115,6 +32572,7 @@ private:
                 const auto menu = playlist.getTrackMenuForSnapshot (track);
                 juce::StringArray names { "Track " + juce::String (track + 1) };
                 std::vector<juce::PopupMenu> menus { menu };
+                menus.reserve (3); // (round 190rf, ASan: the iterator below walks menus[1] while the third is added)
                 for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
                     if (it.getItem().subMenu != nullptr && it.getItem().text == lynx::theme::mnemonic (lynx::tr ("Track mode"), 'T'))
                     {
@@ -25769,6 +33227,181 @@ private:
             flush();
             return false;
         }
+        // round 190rp (coordinator: Thief's frozen mix doesn't null against live, -2.8 dB): "perchannel" = each target
+        // alone (the others muted), live and frozen, nulled; the lag where the frozen one matches best and the residual
+        // there say whether it is a time offset (latency) or a different sound
+        if (mode == "perchannel")
+        {
+            const auto solo = [] (lynx::Song s, int keep) {
+                for (int k = 0; k < (int) s.channels.size(); ++k)
+                    s.channels[(std::size_t) k].muted = k != keep;
+                return s;
+            };
+            for (const auto c : targets)
+            {
+                offline.setSong (before);
+                offline.dispatchPendingMessages();
+                const auto liveSong = solo (offline.getSong(), c);
+                const auto liveC = renderMix ("solo-live", &liveSong);
+                const auto error = lynx::freezeChannelNow (offline, c);
+                offline.dispatchPendingMessages();
+                const auto frozenSong = solo (offline.getSong(), c);
+                const auto frozenC = renderMix ("solo-frozen", &frozenSong);
+                float peak = 0.0f;
+                const auto direct = residual (liveC, frozenC, peak);
+                // the lag (frozen behind live, samples) with the smallest difference over the loudest 2 s
+                const auto n = juce::jmin (liveC.audio.getNumSamples(), frozenC.audio.getNumSamples());
+                int loudAt = 0;
+                float loud = 0.0f;
+                for (int i = 0; i < n; i += 256)
+                    if (const auto v = std::abs (liveC.audio.getSample (0, i)); v > loud)
+                    {
+                        loud = v;
+                        loudAt = i;
+                    }
+                const auto from = juce::jmax (0, loudAt - 48000), to = juce::jmin (n - 8192, loudAt + 48000);
+                int bestLag = 0;
+                double best = -1.0;
+                for (int lag = -4096; lag <= 4096; ++lag)
+                {
+                    double sum = 0.0;
+                    for (int i = from; i < to; i += 4)
+                    {
+                        const auto j = i + lag;
+                        if (j < 0 || j >= frozenC.audio.getNumSamples())
+                            continue;
+                        const auto d = (double) frozenC.audio.getSample (0, j) - (double) liveC.audio.getSample (0, i);
+                        sum += d * d;
+                    }
+                    if (best < 0.0 || sum < best)
+                    {
+                        best = sum;
+                        bestLag = lag;
+                    }
+                }
+                double energy = 0.0;
+                for (int i = from; i < to; i += 4)
+                    energy += (double) liveC.audio.getSample (0, i) * liveC.audio.getSample (0, i);
+                const auto atLag = energy > 0.0 ? 10.0 * std::log10 (juce::jmax (best, 1.0e-30) / energy) : -200.0;
+                // where they part: the first sample 60 dB under the peak apart, and the largest difference (seconds, bars)
+                int firstApart = -1, worstAt = 0;
+                float worst = 0.0f;
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < n; ++i)
+                        if (const auto d = std::abs (liveC.audio.getSample (ch, i) - frozenC.audio.getSample (ch, i)); d > 0.0f)
+                        {
+                            if (d > peak * 1.0e-3f && (firstApart < 0 || i < firstApart))
+                                firstApart = i;
+                            if (d > worst)
+                            {
+                                worst = d;
+                                worstAt = i;
+                            }
+                        }
+                const auto rate = offline.getTransport().sampleRate.load();
+                const auto bars = [&before, rate] (int sample) {
+                    const auto beats = sample / rate * before.bpm / 60.0;
+                    return juce::String (beats / juce::jmax (1, before.beatsPerBar) + 1.0, 2);
+                };
+                report << "    apart from " << (firstApart < 0 ? juce::String ("nowhere") : juce::String (firstApart / rate, 3) + " s (bar " + bars (firstApart) + ")")
+                       << ", largest difference at " << juce::String (worstAt / rate, 3) << " s (bar " << bars (worstAt) << "): live "
+                       << juce::String (liveC.audio.getSample (0, worstAt), 4) << ", frozen " << juce::String (frozenC.audio.getSample (0, worstAt), 4) << "\n";
+                if (const auto keep = juce::SystemStats::getEnvironmentVariable ("LYNX_FREEZETEST_KEEP", {}); juce::File::isAbsolutePath (keep))
+                {
+                    const juce::File dir (keep);
+                    dir.createDirectory();
+                    for (const auto* m : { &liveC, &frozenC })
+                    {
+                        const auto out = dir.getChildFile ("ch" + juce::String (c + 1) + (m == &liveC ? "-live.wav" : "-frozen.wav"));
+                        out.deleteFile();
+                        juce::WavAudioFormat wav;
+                        if (std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (out.createOutputStream().release(), rate, 2, 32, {}, 0)); w != nullptr)
+                            w->writeFromAudioSampleBuffer (m->audio, 0, m->audio.getNumSamples());
+                    }
+                }
+                report << "channel " << (c + 1) << " '" << juce::String::fromUTF8 (before.channels[(std::size_t) c].name.c_str()) << "' instrument "
+                       << (int) before.channels[(std::size_t) c].instrument << (error.isEmpty() ? juce::String() : " (freeze: " + error + ")")
+                       << ": null " << juce::String (direct, 1) << " dB (peak " << juce::String (peak, 3) << "), best lag " << bestLag
+                       << " samples, residual there " << juce::String (atLag, 1) << " dB of its energy, lengths " << liveC.audio.getNumSamples() << " / "
+                       << frozenC.audio.getNumSamples() << "\n";
+                // the same with the channel's volume and pan neutral on both sides (the freeze renders its stem so and
+                // applies them after): a null here and none above = the level / pan reach the instrument itself
+                if (direct >= -90.0)
+                {
+                    const auto neutral = [&solo, c] (lynx::Song s) {
+                        auto& ch = s.channels[(std::size_t) c];
+                        ch.volume = 1.0f;
+                        ch.pan = 0.0f;
+                        ch.misc.levels.volume = 1.0f;
+                        ch.misc.levels.pan = 0.0f;
+                        return solo (std::move (s), c);
+                    };
+                    offline.setSong (before);
+                    offline.dispatchPendingMessages();
+                    const auto liveNSong = neutral (offline.getSong());
+                    const auto liveN = renderMix ("solo-live-neutral", &liveNSong);
+                    lynx::freezeChannelNow (offline, c);
+                    offline.dispatchPendingMessages();
+                    const auto frozenNSong = neutral (offline.getSong());
+                    const auto frozenN = renderMix ("solo-frozen-neutral", &frozenNSong);
+                    float peakN = 0.0f;
+                    const auto nullN = residual (liveN, frozenN, peakN);
+                    report << "    volume " << before.channels[(std::size_t) c].volume << ", pan " << before.channels[(std::size_t) c].pan
+                           << "; with both neutral: null " << juce::String (nullN, 1) << " dB\n";
+                    // and live against itself (a second live render from the same start): what does not null there is
+                    // the instrument's own randomness (by design), not the freeze
+                    offline.setSong (before);
+                    offline.dispatchPendingMessages();
+                    const auto againSong = solo (offline.getSong(), c);
+                    const auto again = renderMix ("solo-live-again", &againSong);
+                    float peakA = 0.0f;
+                    const auto nullA = residual (liveC, again, peakA);
+                    report << "    live against live: null " << juce::String (nullA, 1) << " dB\n";
+                    // and live with the other channels taken out as the freeze's render takes them out (freeze::lighten):
+                    // a null here = what differs comes from the others being there (their events splitting the blocks)
+                    auto lightSong = solo (before, c);
+                    lynx::freeze::lighten (lightSong, c, before.channels[(std::size_t) c].mixerTrack); // (its own insert kept: it plays through it)
+                    offline.setSong (before);
+                    offline.dispatchPendingMessages();
+                    const auto light = renderMix ("solo-live-lightened", &lightSong);
+                    float peakL = 0.0f;
+                    report << "    live with the others taken out against live: null " << juce::String (residual (liveC, light, peakL), 1)
+                           << " dB, against frozen: " << juce::String (residual (light, frozenC, peakL), 1) << " dB\n";
+                    // and live in the chunks a stem's render uses (neutralise: Song::automationChunks on when automation plays)
+                    auto chunked = solo (before, c);
+                    chunked.automationChunks = true;
+                    offline.setSong (before);
+                    offline.dispatchPendingMessages();
+                    const auto inChunks = renderMix ("solo-live-chunked", &chunked);
+                    report << "    automationChunks " << (before.automationChunks ? "on" : "off") << "; live in automation chunks against frozen: null "
+                           << juce::String (residual (inChunks, frozenC, peakL), 1) << " dB, against live: " << juce::String (residual (liveC, inChunks, peakL), 1) << " dB\n";
+                    // and both raw, straight to the Master with every insert's effects off (no latency anywhere in the
+                    // render): a null here = the difference comes from the insert's path (its delay compensation moves
+                    // where the blocks fall, and the instrument rounds per block)
+                    const auto raw = [c] (lynx::Song s) {
+                        s.channels[(std::size_t) c].mixerTrack = 0;
+                        lynx::freeze::lighten (s, c, -1);
+                        return s;
+                    };
+                    offline.setSong (before);
+                    offline.dispatchPendingMessages();
+                    const auto rawLiveSong = raw (solo (before, c));
+                    const auto rawLive = renderMix ("solo-live-raw", &rawLiveSong);
+                    lynx::freezeChannelNow (offline, c);
+                    offline.dispatchPendingMessages();
+                    const auto rawFrozenSong = raw (solo (offline.getSong(), c));
+                    const auto rawFrozen = renderMix ("solo-frozen-raw", &rawFrozenSong);
+                    report << "    both raw to the Master, no insert effects: null " << juce::String (residual (rawLive, rawFrozen, peakL), 1) << " dB (insert "
+                           << before.channels[(std::size_t) c].mixerTrack << ", " << (int) before.mixer[(std::size_t) juce::jlimit (0, (int) before.mixer.size() - 1, before.channels[(std::size_t) c].mixerTrack)].effects.size() << " effects)\n";
+                }
+                report << "    levels in the stems: " << (offline.getSong().channels[(std::size_t) c].freeze.levels ? "yes" : "no") << "\n";
+                check (direct < -90.0, "channel " + juce::String (c + 1) + " frozen alone nulls against it live (" + juce::String (direct, 1) + " dB)");
+                flush();
+            }
+            flush();
+            return failures == 0;
+        }
+
         const auto first = targets.front();
         offline.setSelectedChannel (first);
         ui.selectTabForSnapshot (0);
@@ -25777,7 +33410,7 @@ private:
         const auto live = renderMix ("live");
         line ("live     ", live);
         hostedLine ("live");
-        const auto hostedState = hostedChannel >= 0 ? before.channels[(std::size_t) hostedChannel].plugin.state : std::string();
+        const auto hostedState = hostedChannel >= 0 ? before.channels[(std::size_t) hostedChannel].plugin.state.str() : std::string();
         if (hostedChannel >= 0)
             check (! hostedState.empty(), "the hosted plugin's state is in the project (" + juce::String ((int) hostedState.size()) + " characters)");
         flush();
@@ -26407,6 +34040,17 @@ private:
         juce::String text;
         text << "project: " << project.getFullPathName() << "\nLYNX " << getApplicationVersion() << ", " << juce::SystemStats::getCpuModel()
              << ", window " << ui.getWidth() << "x" << ui.getHeight() << "\n";
+        // LYNX_PAINTBENCH_MIXER_EXTRAS=0|1 (rollup 0.1.32 step 2): round 190qh's peak values and correlation bars off / on
+        // (on by default since 0.1.32), for an A/B of their paint cost
+        if (const auto extras = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_MIXER_EXTRAS", {}); extras.isNotEmpty())
+        {
+            if (lynx::mixeroptions::setShowPeakValues && lynx::mixeroptions::setShowCorrelation)
+            {
+                lynx::mixeroptions::setShowPeakValues (extras.getIntValue() != 0);
+                lynx::mixeroptions::setShowCorrelation (extras.getIntValue() != 0);
+            }
+            text << "mixer peak values / correlation " << (extras.getIntValue() != 0 ? "on" : "off") << " (LYNX_PAINTBENCH_MIXER_EXTRAS)\n";
+        }
         if (project.existsAsFile())
         {
             // (round perfgate190id) the time to open it headless, and the memory after
@@ -26417,6 +34061,70 @@ private:
             text << "open: " << juce::String (juce::Time::getMillisecondCounterHiRes() - open0, 1) << " ms wall, "
                  << juce::String (1000.0 * (lynx::threadCpuSeconds() - cpu0), 1) << " ms message thread CPU, working set "
                  << juce::String ((double) lynx::toolbar::PerformanceMeter::processMemoryBytes() / 1048576.0, 0) << " MB\n";
+        }
+        // LYNX_PAINTBENCH_ROW=<px> (round 190oo): the Playlist's row height after the open, so a build whose .flp import
+        // reads FL's own row height (PAT-6: Thief at 26 px) can be compared with one at 48 px for the same drawing
+        if (const auto row = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_ROW", {}).getIntValue(); row > 0)
+        {
+            offline.editSong ([row] (lynx::Song& s) { s.playlistRowHeight = row; }, false);
+            offline.dispatchPendingMessages();
+            text << "playlist rows forced to " << row << " px (LYNX_PAINTBENCH_ROW)\n";
+        }
+        // LYNX_PAINTBENCH_SELECT=<track> (round 190ro): that Playlist track selected (a header click), so PR #267's "Dim
+        // unselected tracks" veil is in the frames; LYNX_PAINTBENCH_DIM=0|1 switches that extra off / on for an A/B
+        if (const auto select = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_SELECT", {}); select.isNotEmpty())
+        {
+            ui.getPlaylistForSnapshot().selectTrack (select.getIntValue());
+            offline.dispatchPendingMessages();
+            text << "playlist track " << select.getIntValue() << " selected (LYNX_PAINTBENCH_SELECT)\n";
+        }
+        // LYNX_PAINTBENCH_CABLES=0|1 (round 190sw, issue #292): the routing cables' gutter off / on (with LYNX_PAINTBENCH_SELECT for
+        // a selected track whose cables are drawn)
+        if (const auto cables = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_CABLES", {}); cables.isNotEmpty())
+        {
+            lynx::workflowextras::setExtra ("playlist.routingCables", cables.getIntValue() != 0);
+            ui.applyRoutingCables();
+            offline.dispatchPendingMessages();
+            text << "routing cables " << (lynx::routecables::on ? "on" : "off") << " (LYNX_PAINTBENCH_CABLES)\n";
+        }
+        if (const auto dim = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_DIM", {}); dim.isNotEmpty())
+        {
+            lynx::PlaylistComponent::dimUnselectedTracks = dim.getIntValue() != 0;
+            text << "dim unselected tracks " << (lynx::PlaylistComponent::dimUnselectedTracks ? "on" : "off") << " (LYNX_PAINTBENCH_DIM)\n";
+        }
+        // LYNX_PAINTBENCH_190SO=0|1 (round 190so): the Playlist view group's extras off / on together (the Master and return
+        // rows, wide track meters, the toolbar meter's numbers, the second time readout); pins come from the project itself
+        if (const auto group = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_190SO", {}); group.isNotEmpty())
+        {
+            const auto on = group.getIntValue() != 0;
+            lynx::mixerrows::shown = lynx::widemeter::on = lynx::toolbarextras::meterValues = lynx::toolbarextras::secondaryTime = on;
+            ui.getPlaylistForSnapshot().refreshViewOptions();
+            ui.getPlaylistForSnapshot().stepMetersForSnapshot();
+            ui.resized();
+            offline.dispatchPendingMessages();
+            text << "playlist view group (190so) extras " << (on ? "on" : "off") << " (LYNX_PAINTBENCH_190SO)\n";
+        }
+        // LYNX_PAINTBENCH_KEYS=0|1|2 (round 190oo): the Piano roll's keyboard style (flat, lined piano keys, FL's keys)
+        if (const auto keys = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_KEYS", {}); keys.isNotEmpty())
+        {
+            lynx::PianoRollComponent::keyStyle = lynx::pianokeys::styleFromInt (keys.getIntValue());
+            text << "keyboard style " << keys.getIntValue() << " (LYNX_PAINTBENCH_KEYS)\n";
+        }
+        // LYNX_PAINTBENCH_SETTLE=<ms> (round 190sz, the coordinator's lead from round 190sw: a frame that comes out in one of
+        // two states from run to run): the message loop and the engine's messages run that long after the open before
+        // anything is measured, so what the open started in the background (sample loads, caches) has finished
+        if (const auto settle = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_SETTLE", {}).getIntValue(); settle > 0)
+        {
+            const auto end = juce::Time::getMillisecondCounterHiRes() + settle;
+            while (juce::Time::getMillisecondCounterHiRes() < end)
+            {
+               #if JUCE_LINUX || JUCE_WINDOWS
+                while (juce::detail::dispatchNextMessageOnSystemQueue (true)) {}
+               #endif
+                offline.dispatchPendingMessages();
+                juce::Thread::sleep (5);
+            }
+            text << "settled " << settle << " ms after the open (LYNX_PAINTBENCH_SETTLE)\n";
         }
         const auto& song = offline.getSong();
         text << "channels " << (int) song.channels.size() << ", patterns " << (int) song.patterns.size() << ", playlist clips " << (int) song.playlist.size()
@@ -26498,8 +34206,16 @@ private:
                  << (hash.isNotEmpty() ? ", pixels " + hash : juce::String());
             if (instr.size() == ms.size())
             {
+                // LYNX_PAINTBENCH_FRAMES_OUT=1 (round 190sz): every frame's instructions too, in frame order
+                static const bool everyFrame = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_FRAMES_OUT", {}) == "1";
+                juce::String frames;
+                if (everyFrame)
+                    for (const auto v : instr)
+                        frames << " " << juce::String ((juce::int64) v);
                 std::sort (instr.begin(), instr.end());
                 text << ", instructions median " << juce::String ((juce::int64) instr[instr.size() / 2]);
+                if (everyFrame)
+                    text << ", frames" << frames;
             }
             text << "\n";
             report.replaceWithText (text);
@@ -26507,9 +34223,12 @@ private:
         auto measureAll = [&] (const juce::String& name) {
             if (! wanted (name))
                 return;
-            measure (name, 0);
-            measure (name, 1);
-            measure (name, 2);
+            // LYNX_PAINTBENCH_MODES="2" (round 190rd): only these frame kinds (0 whole, 1 cached, 2 playhead column), so a
+            // profiler run sees one kind alone
+            static const auto modes = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_MODES", "0,1,2");
+            for (int mode = 0; mode < 3; ++mode)
+                if (modes.containsChar ((juce::juce_wchar) ('0' + mode)))
+                    measure (name, mode);
             // the columns' pixels too (painted over the whole frame: culling must not change a pixel)
             ui.repaint();
             {
@@ -26523,12 +34242,38 @@ private:
                 }
             }
             text << name << ", columns over the whole frame: pixels " << pixelHash() << "\n";
+            // (round 190rd) LYNX_PAINTBENCH_PNG: that picture too, as <prefix>-<view>-columns.png
+            if (const auto png = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_PNG", {}); png.isNotEmpty())
+            {
+                const juce::File file (png + "-" + name.replaceCharacter (' ', '-') + "-columns.png");
+                file.deleteFile();
+                juce::FileOutputStream out (file);
+                juce::PNGImageFormat().writeImageToStream (image, out);
+            }
         };
+        // LYNX_KEEP_LABELS=0|1 (round 190qe): Playlist ▸ View ▸ "Keep labels on screen" for the whole run (A/B of the labels' cost)
+        if (const auto keep = juce::SystemStats::getEnvironmentVariable ("LYNX_KEEP_LABELS", {}); keep.isNotEmpty())
+        {
+            lynx::keeplabels::on = keep != "0";
+            text << "keep labels on screen " << (lynx::keeplabels::on ? "on" : "off") << " (LYNX_KEEP_LABELS)\n";
+        }
         const char* views[] { "channel rack", "piano roll", "playlist", "mixer" };
         for (int v = 0; v < 4; ++v)
         {
             ui.selectTabForSnapshot (v);
             measureAll (views[v]);
+        }
+        // LYNX_PAINTBENCH_BAR=<n> (round 190qe): the Playlist once more from bar n (the same zoom), so the clips whose start is
+        // scrolled off draw their labels at the left edge ("Keep labels on screen")
+        if (const auto fromBar = juce::SystemStats::getEnvironmentVariable ("LYNX_PAINTBENCH_BAR", {}).getIntValue(); fromBar > 0)
+        {
+            ui.selectTabForSnapshot (2);
+            auto& pl = ui.getPlaylistForSnapshot();
+            const auto before = pl.viewForSnapshot();
+            pl.setViewForSnapshot (before.pixelsPerTick * (double) offline.getSong().barTicks(), fromBar, 0);
+            pl.setScrollYForSnapshot (before.scrollY);
+            measureAll ("playlist from bar " + juce::String (fromBar));
+            pl.restoreViewForSnapshot (before);
         }
         ui.showDesktopForSnapshot (false);
         measureAll ("desktop");
@@ -26644,18 +34389,21 @@ private:
         };
         if (play != nullptr && stop != nullptr && rec != nullptr)
         {
+            // (round 190oo, CS-35: the main window's own transport states, as its timer sets them while the engine plays —
+            // the offline engine does not play, so the route drives them: Play shows BandLab's Pause, Back-to-start Stop)
+            ui.transportForSnapshot (false, false);
             write (lynx::shot::snapshot (ui, capsuleArea()), "simple-transport-idle");
             play->setState (juce::Button::buttonOver);
             write (lynx::shot::snapshot (ui, capsuleArea()), "simple-transport-hover");
             play->setState (juce::Button::buttonDown);
             write (lynx::shot::snapshot (ui, capsuleArea()), "simple-transport-pressed");
             play->setState (juce::Button::buttonNormal);
-            play->setToggleState (true, juce::dontSendNotification);
+            ui.transportForSnapshot (true, true);
             write (lynx::shot::snapshot (ui, capsuleArea()), "simple-transport-playing");
             rec->setToggleState (true, juce::dontSendNotification);
             write (lynx::shot::snapshot (ui, capsuleArea()), "simple-transport-recording");
-            play->setToggleState (false, juce::dontSendNotification);
             rec->setToggleState (false, juce::dontSendNotification);
+            ui.transportForSnapshot (false, false);
         }
         if (auto* status = ui.toolbarPartForSnapshot ("status"))
         {
@@ -29276,13 +37024,38 @@ private:
                     simple->setStatusForSnapshot (text);
                     offline.dispatchPendingMessages();
                     states << n << ": " << text << "\n";
-                    writeImage (lynx::shot::snapshot (ui, ui.getLocalBounds().withTop (juce::jmin (ui.getHeight() - 1, 70)).withHeight (juce::jmin (ui.getHeight(), 44))),
+                    // (round 190oo, CS-32: the status is the top bar's since round 190iv: its rows 0..74, not the title band)
+                    writeImage (lynx::shot::snapshot (ui, ui.getLocalBounds().withHeight (juce::jmin (ui.getHeight(), 74))),
                                 ("status-" + juce::String (n++)).toRawUTF8());
                 }
                 juce::File (prefix + "-status.txt").replaceWithText (states);
                 simple->setStatusForSnapshot (lynx::MainComponent::simpleSaveStatusText (true, true, now - 125000, now));
                 offline.dispatchPendingMessages();
                 write ("simple-status");
+            }
+            // round 190oo (design review 2): the top bar while the transport plays (CS-35: Play shows BandLab's Pause,
+            // Back-to-start becomes Stop; the offline engine does not play, so the main window's states are driven), and
+            // the LYNX extra O-4 (the project's name centred at the top, "Untitled" while it has none) at this size and at
+            // 1280 px, then off again
+            {
+                const auto topBar = [&ui] { return ui.getLocalBounds().withHeight (juce::jmin (ui.getHeight(), 80)); };
+                const auto nameWas = std::exchange (lynx::ui::simplelook::projectNameShown(), false); // (round 190qk: on by default)
+                ui.resized();
+                ui.transportForSnapshot (true, false);
+                writeImage (lynx::shot::snapshot (ui, topBar()), "topbar-playing");
+                ui.transportForSnapshot (false, false);
+                writeImage (lynx::shot::snapshot (ui, topBar()), "topbar-stopped");
+                lynx::ui::simplelook::projectNameShown() = true;
+                ui.resized();
+                writeImage (lynx::shot::snapshot (ui, topBar()), "topbar-project-name");
+                const auto wide = ui.getWidth(), tall = ui.getHeight();
+                ui.setSize (1280, tall);
+                offline.dispatchPendingMessages();
+                writeImage (lynx::shot::snapshot (ui, topBar()), "topbar-project-name-1280");
+                ui.setSize (wide, tall);
+                lynx::ui::simplelook::projectNameShown() = nameWas;
+                ui.resized();
+                offline.dispatchPendingMessages();
             }
             // slice S8: the Finish dock, empty, then with a look on the Master (Balanced, Normal, a little Tone)
             simple->showFinish();
@@ -29583,6 +37356,105 @@ private:
             juce::FileOutputStream out (file);
             juce::PNGImageFormat().writeImageToStream (lynx::shot::snapshot (*page), out);
             check ("channel window page", page->getWidth() > 0);
+        }
+        juce::File (prefix + "-checks.txt").replaceWithText (checks);
+    }
+
+    void runHelixShot190oc (const juce::String& prefix)
+    {
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+        lynx::AudioEngine offline (false);
+        juce::String checks;
+        const auto check = [&checks] (const juce::String& what, bool ok) { checks << (ok ? "ok   " : "FAIL ") << what << "\n"; };
+        const auto& bank = lynx::banks::bankOf (lynx::InstrumentKind::helix);
+        const auto load = [&] (const juce::String& name) {
+            int index = -1;
+            for (int b = 0; b < (int) bank.size(); ++b)
+                if (juce::String (bank[(std::size_t) b].name) == name)
+                    index = b;
+            check ("preset " + name, index >= 0);
+            offline.editSong ([index] (lynx::Song& s) {
+                if (s.channels.empty())
+                    s.channels.resize (1);
+                lynx::ChannelDef c;
+                c.instrument = lynx::InstrumentKind::helix;
+                c.name = "Helix";
+                c.mixerTrack = s.channels[0].mixerTrack;
+                if (auto loaded = lynx::banks::withPreset (c, std::max (index, 0)))
+                    c = *loaded;
+                s.channels[0] = c;
+            }, false);
+            offline.dispatchPendingMessages();
+        };
+        const auto locate = [] (lynx::Song& s) -> lynx::ChannelDef* { return s.channels.empty() ? nullptr : &s.channels[0]; };
+        const auto save = [&prefix, &offline] (juce::Component& c, const char* name) {
+            offline.dispatchPendingMessages();
+            const auto file = lynx::shot::file (juce::File (prefix + "-" + name + ".png"));
+            file.deleteFile();
+            juce::FileOutputStream out (file);
+            juce::PNGImageFormat().writeImageToStream (lynx::shot::snapshot (c), out);
+        };
+        const auto paintCost = [&checks] (juce::Component& c, const char* what) {
+            double best = 1.0e9;
+            for (int run = 0; run < 3; ++run)
+            {
+                juce::Image image (juce::Image::ARGB, c.getWidth(), c.getHeight(), true);
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                for (int f = 0; f < 30; ++f)
+                {
+                    juce::Graphics g (image);
+                    c.paintEntireComponent (g, false);
+                }
+                best = std::min (best, (juce::Time::getMillisecondCounterHiRes() - t0) / 30.0);
+            }
+            checks << "paint " << what << " " << juce::String (best, 3) << " ms per frame (" << c.getWidth() << " x " << c.getHeight() << ")\n";
+        };
+        // each part of a window alone (the strip, the device), its paint cost
+        const auto parts = [&checks] (juce::Component& page) {
+            for (int i = 0; i < page.getNumChildComponents(); ++i)
+            {
+                auto* child = page.getChildComponent (i);
+                juce::Image image (juce::Image::ARGB, std::max (1, child->getWidth()), std::max (1, child->getHeight()), true);
+                double best = 1.0e9;
+                for (int run = 0; run < 3; ++run)
+                {
+                    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                    for (int f = 0; f < 10; ++f)
+                    {
+                        juce::Graphics g (image);
+                        child->paintEntireComponent (g, false);
+                    }
+                    best = std::min (best, (juce::Time::getMillisecondCounterHiRes() - t0) / 10.0);
+                }
+                checks << "  part " << juce::String (best, 3) << " ms " << typeid (*child).name() << " " << child->getBounds().toString() << "\n";
+            }
+        };
+        // the channel window (Pattern layout, LYNX's look): Helix+'s strip with round 4's row
+        load ("Grain Swarm");
+        {
+            auto page = lynx::makeHelixEditor (offline, locate, 0);
+            check ("window page holds the six strip rows", page->getHeight() >= lynx::helixDeviceHeight + 16 + 446);
+            save (*page, "01-window-grain-swarm");
+            paintCost (*page, "window (Grain Swarm)");
+        }
+        load ("Spectral Ensemble");
+        {
+            auto page = lynx::makeHelixEditor (offline, locate, 0);
+            save (*page, "02-window-spectral-ensemble");
+            paintCost (*page, "window (Spectral Ensemble)");
+            parts (*page);
+        }
+        load ("Frozen Choir");
+        {
+            auto page = lynx::makeHelixEditor (offline, locate, 0);
+            save (*page, "03-window-frozen-choir");
+        }
+        load ("Triple Stack");
+        {
+            auto page = lynx::makeHelixEditor (offline, locate, 0);
+            save (*page, "04-window-triple");
+            paintCost (*page, "window (Triple Stack)");
+            parts (*page);
         }
         juce::File (prefix + "-checks.txt").replaceWithText (checks);
     }
@@ -30339,7 +38211,8 @@ private:
         check ("Mapping Browser: 2 project rows, then 3 global ones (" + juce::String ((int) shown.size()) + ")",
                shown.size() == 5 && ! shown[0].global && ! shown[1].global && shown[2].global && shown[4].global);
         {
-            const auto* ticked = find (list->rowMenu (2), everyProject);
+            const auto rowMenu = list->rowMenu (2); // (round 190rf: kept while its item is read; ASan, heap-use-after-free)
+            const auto* ticked = find (rowMenu, everyProject);
             check ("a global row's item is ticked", ticked != nullptr && ticked->isTicked);
         }
         write (*list, "b9-02-mapping-browser-global");
@@ -32482,14 +40355,15 @@ private:
         auto& roll = ui.getPianoRollForSnapshot();
         line ("piano roll rows: " + juce::String (roll.rowHeight) + " px");
         check ("FL's 18 px rows by default", roll.rowHeight == 18);
+        const auto keysBefore = lynx::PianoRollComponent::keyStyle; // (round 190oo: FL's keys are the default)
         lynx::PianoRollComponent::keyStyle = lynx::pianokeys::Style::piano;
         roll.repaint();
         saveSnapshot (ui, prefix + "-pr-pianokeys.png");
-        lynx::PianoRollComponent::keyStyle = lynx::pianokeys::Style::flat;
-        lynx::notenames::everyKey.store (true);
+        lynx::PianoRollComponent::keyStyle = keysBefore;
+        lynx::notenames::setEveryKeyNamed (true);
         roll.repaint();
         saveSnapshot (ui, prefix + "-pr-allnames.png");
-        lynx::notenames::everyKey.store (false);
+        lynx::notenames::setEveryKeyNamed (false);
         roll.repaint();
         ui.setHintForSnapshot (roll.hoverForSnapshot());
         saveSnapshot (ui, prefix + "-pr-hover.png");
@@ -34970,7 +42844,7 @@ private:
                 midiOut.generator = envelope.generator = true;
                 midiOut.channel.instrument = lynx::InstrumentKind::midiOut;
                 midiOut.channel.name = "MIDI Out";
-                lynx::midictl::writeMidiOut (midiOut.channel.pluginState, { 3, 0, 0, -1, -1 });
+                lynx::midictl::writeMidiOut (midiOut.channel.pluginState.edit(), { 3, 0, 0, -1, -1 });
                 midiOut.x = 220.0f, midiOut.y = 160.0f;
                 envelope.channel.instrument = lynx::InstrumentKind::controller;
                 envelope.channel.name = "Envelope Controller";
@@ -35556,6 +43430,78 @@ private:
         juce::File (prefix + "-report.txt").replaceWithText (report);
     }
 
+    void runJsfxShots (const juce::String& folderPath)
+    {
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
+        const juce::File folder (folderPath);
+        folder.createDirectory();
+        lynx::jsfx::installPack();
+        juce::StringArray made;
+        {
+            lynx::AudioEngine offline (false);
+            lynx::JsfxPluginFormat format;
+            auto& known = offline.getPluginHost().getKnownPlugins();
+            for (const auto& f : format.searchPathsForPlugins (juce::FileSearchPath (lynx::jsfx::packFolder().getFullPathName()), true, false))
+            {
+                juce::OwnedArray<juce::PluginDescription> found;
+                format.findAllTypesForFile (found, f);
+                for (auto* d : found)
+                    known.addType (*d);
+            }
+            // the slider panels (the plugin window's editor) of four bundled scripts
+            for (const auto* rel : { "chokehold/Clipper/soft_clipper.jsfx", "chokehold/Generator/test_signals.jsfx",
+                                     "chokehold/Instrument FX/mic_combiner.jsfx", "chokehold/MIDI/midi_chord_trigger.jsfx" })
+            {
+                const auto file = lynx::jsfx::packFolder().getChildFile (rel);
+                juce::OwnedArray<juce::PluginDescription> found;
+                format.findAllTypesForFile (found, file.getFullPathName());
+                if (found.isEmpty())
+                    continue;
+                juce::String error;
+                auto instance = format.createInstanceFromDescription (*found[0], 48000.0, 512, error);
+                if (instance == nullptr)
+                {
+                    made.add (juce::String (rel) + ": " + error);
+                    continue;
+                }
+                lynx::preparePlugin (*instance, 48000.0, 512);
+                juce::AudioBuffer<float> buffer (2, 512);
+                juce::MidiBuffer midi;
+                for (int b = 0; b < 8; ++b)
+                {
+                    buffer.clear();
+                    instance->processBlock (buffer, midi);
+                }
+                offline.dispatchPendingMessages(); // (the latency it reported)
+                std::unique_ptr<juce::AudioProcessorEditor> editor (instance->createEditor());
+                const auto name = "jsfx-panel-" + file.getFileNameWithoutExtension() + ".png";
+                saveSnapshot (*editor, folder.getChildFile (name).getFullPathName());
+                made.add (name);
+                editor = nullptr;
+            }
+            // the Browser's Plugin database with its JSFX categories open, in the default desktop
+            lynx::MainComponent ui (offline, false);
+            ui.setSize (1280, 720);
+            offline.dispatchPendingMessages();
+            ui.waitForBrowserForSnapshot();
+            ui.getBrowserForSnapshot().showJsfxForSnapshot();
+            offline.dispatchPendingMessages();
+            saveSnapshot (ui, folder.getChildFile ("jsfx-browser.png").getFullPathName());
+            saveArea (ui, ui.getBrowserForSnapshot().getBoundsInParent(), folder.getChildFile ("jsfx-browser-panel.png").getFullPathName());
+            made.add ("jsfx-browser.png");
+            // Settings › File with the JSFX folders list
+            auto settings = lynx::makeSettingsPanel (offline, lynx::SettingsPage::files);
+            if (settings->getWidth() < 200 || settings->getHeight() < 200)
+                settings->setSize (720, 640);
+            offline.dispatchPendingMessages();
+            saveSnapshot (*settings, folder.getChildFile ("jsfx-settings-files.png").getFullPathName());
+            made.add ("jsfx-settings-files.png");
+        }
+        folder.getChildFile ("jsfxshots.txt").replaceWithText (made.joinIntoString ("\n") + "\n");
+        setApplicationReturnValue (0);
+        quit();
+    }
+
     void runSnapshot (const juce::String& prefix, const juce::String& projectPath)
     {
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
@@ -35743,10 +43689,14 @@ private:
             {
                 // View › Keyboard style › Piano keys (round 190j, discussion #136), also with tall keys
                 auto& roll = ui.getPianoRollForSnapshot();
+                const auto keysBefore = lynx::PianoRollComponent::keyStyle; // (round 190oo: FL's keys are the default)
                 lynx::PianoRollComponent::keyStyle = lynx::pianokeys::Style::piano;
                 roll.repaint();
                 saveSnapshot (ui, prefix + "-pianoroll-pianokeys.png");
                 lynx::PianoRollComponent::keyStyle = lynx::pianokeys::Style::flat;
+                roll.repaint();
+                saveSnapshot (ui, prefix + "-pianoroll-flatkeys.png");
+                lynx::PianoRollComponent::keyStyle = keysBefore;
                 roll.repaint();
                 // round 190j (discussion #10): the toolbar in a narrow window: the chord stamp as an icon button, and
                 // the menu button still there
@@ -35782,6 +43732,15 @@ private:
             }
             ui.selectTabForSnapshot (2);
             saveSnapshot (ui, prefix + "-playlist.png");
+            {
+                // round 190nr: the same with the song zoomed to fit (the site's and the Store's Playlist picture: at FL's
+                // open zoom the demo song fills only the first fifth)
+                auto& pl = ui.getPlaylistForSnapshot();
+                const auto view = pl.viewForSnapshot();
+                pl.zoomAllForSnapshot();
+                saveSnapshot (ui, prefix + "-playlist-fit.png");
+                pl.restoreViewForSnapshot (view);
+            }
             if (const auto strip = ui.getToolStripAreaForSnapshot (true); ! strip.isEmpty())
                 saveArea (ui, strip, prefix + "-playlist-tools.png");
             ui.setHintForSnapshot (ui.getPlaylistForSnapshot().hoverForSnapshot());
@@ -36078,7 +44037,7 @@ private:
             saveIconSheet (prefix + "-icons-150.png", 1.5f);
             saveStateSheet (prefix + "-states190je.png", 1.0f); // round 190je: the one state rule, per button kind
             saveStateSheet (prefix + "-states190je-z3.png", 3.0f);
-            saveWindow (lynx::MainComponent::makeHelpContent(), "-help.png");
+            saveWindow (lynx::MainComponent::makeHelpContent (nullptr, [] {}), "-help.png"); // (round 190ns: with its Manage shortcuts link)
             saveWindow (lynx::ui::makeTrackIconGrid (5, {}), "-trackicons168h.png"); // round 168h: the icon picker
             saveWindow (std::make_unique<lynx::toolbar::CustomizePanel> (lynx::toolbarlayout::Layout::makeDefault()), "-customize-toolbar.png");
             // two moved controls: Tools › Last tweaked and Add › Automation for last tweaked parameter show them (REA round 143)
@@ -36089,8 +44048,8 @@ private:
                 // the windows' own menus (title bars) and the toolbar's recording menu
                 juce::StringArray names;
                 std::vector<juce::PopupMenu> menus;
-                for (auto [panel, name] : { std::pair { lynx::workspace::Panel::playlist, "Playlist" }, { lynx::workspace::Panel::channelRack, "Channel Rack" },
-                                            { lynx::workspace::Panel::pianoRoll, "Piano Roll" }, { lynx::workspace::Panel::mixer, "Mixer" },
+                for (auto [panel, name] : { std::pair { lynx::workspace::Panel::playlist, "Playlist" }, { lynx::workspace::Panel::channelRack, "Channel rack" },
+                                            { lynx::workspace::Panel::pianoRoll, "Piano roll" }, { lynx::workspace::Panel::mixer, "Mixer" },
                                             { lynx::workspace::Panel::browser, "Browser" } })
                 {
                     names.add (name);
@@ -36287,15 +44246,15 @@ private:
                     Bars()
                     {
                         constexpr int h = lynx::updater::UpdateBar::height;
-                        setSize (1100, 6 * (h + 6));
-                        for (int state = 0; state < 6; ++state) // (round 190gh: 4 going back, 5 went back)
+                        setSize (1100, 7 * (h + 6));
+                        for (int state = 0; state < 7; ++state) // (round 190gh: 4 going back, 5 went back; round 190sr: 6 AppImage updated)
                         {
                             bars[state].setBounds (0, state * (h + 6), getWidth(), h);
                             bars[state].showForSnapshot (state);
                             addAndMakeVisible (bars[state]);
                         }
                     }
-                    lynx::updater::UpdateBar bars[6];
+                    lynx::updater::UpdateBar bars[7];
                 };
                 saveWindow (std::make_unique<Bars>(), "-update-bar.png");
                 saveWindow (lynx::updater::makeReleaseNotesForSnapshot(), "-update-notes.png");
@@ -36362,6 +44321,12 @@ private:
             {
                 // round 84: New project, Clip properties, Arrangements, Plugin performance monitor, Touch keyboard
                 saveWindow (lynx::makeNewProjectPanel(), "-new-project.png");
+                {
+                    lynx::SaveProjectSetup setup; // (PR #373: the Save as window, a sample folder that exists on every system)
+                    setup.folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("LYNX Projects");
+                    setup.name = "Night Drive";
+                    saveWindow (lynx::makeSaveProjectPanel (setup), "-save-project.png");
+                }
                 const auto& clips = offline.getSong().playlist;
                 for (int i = 0; i < (int) clips.size(); ++i)
                     if (clips[(std::size_t) i].kind == lynx::ClipKind::pattern)
@@ -36490,7 +44455,7 @@ private:
                     song.modulators.push_back (r);
                 }, false);
                 auto mods = lynx::makeModulatorsPanel (offline);
-                mods->setSize (720, 360);
+                mods->setSize (900, 420); // (round 190ox: the stage 2 rows are wider)
                 saveWindow (std::move (mods), "-modulators.png");
                 offline.editSong ([] (lynx::Song& song) { song.modulators.clear(); }, false);
             }
@@ -37231,7 +45196,7 @@ private:
                 saveSnapshot (ui, prefix + "-browser-preview.png");
             }
         }
-        // round 165o: every Label / button / tick box whose text the drawing squeezes below its minimum scale or cuts
+        // round 165o: every Label / button / tick box whose text the drawing cuts (round 190ul: never squeezes, #379)
         // (an ellipsis), per language: `LYNX --lang de --snapshot shots/de` -> shots/de-textfit.txt
         juce::File (prefix + "-textfit.txt").replaceWithText (textFitLog().joinIntoString ("\n") + "\n");
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
@@ -37241,13 +45206,19 @@ private:
     // --snapshot: 8 s of a synthetic stereo beat whose parts sit in different bands (kick = low, chord = mid,
     // hats and the noise riser = high), to show the spectral waveform colours
 #include "BrowserShot190iz.inc" // round 190iz
+#include "LynxModelShot190ni.inc" // round 190ni
 #include "UndoGesture190jv.inc" // round 190jv
+#include "Q1a190rwCheck.inc" // round 190rw (0.1.32 Q1 part A)
 #include "TrimShot190jv.inc" // round 190jv
 #include "PrChordShot190kd.inc" // round 190kd
 #include "ModalShot190mc.inc" // round 190mc
+#include "KeysShot190nu.inc" // round chord2_190nu
+#include "SectionsShot190ol.inc" // round 190ol (research190oe P1 / P6)
+#include "ChordLaneShot190pf.inc" // round 190pf (research190oe P13 / P12)
 #include "PrShot190jv.inc" // round 190jv
 #include "HostPlay190ll.inc" // round 190ll (issue #199)
 #include "IssuesShot190ll.inc" // round 190ll (issues #200, #201, #203)
+#include "IssuesShot190qr.inc" // round 190qr (issues #274-#281: the FL | LYNX pictures)
 #include "SimpleGbShot190ke.inc" // round 190ke
 #include "LoopShot190kf.inc"   // round gaps190kf
 #include "QaRest190lcShot.inc"  // rollup 0.1.30 step 7 (round 190lc)
@@ -37464,7 +45435,8 @@ private:
                             }
                             else
                                 lf.drawPopupMenuItem (g, r, item.isSeparator, item.isEnabled, first && ! item.isSeparator && m == 0, item.isTicked,
-                                                      item.subMenu != nullptr, text, shortcut, item.image.get(), nullptr);
+                                                      item.subMenu != nullptr, text, shortcut, item.image.get(),
+                                                      item.colour != juce::Colour() ? &item.colour : nullptr); // (round 190tr: a coloured item)
                             first = false;
                             y += row.height;
                         }
@@ -37777,8 +45749,8 @@ private:
         return log;
     }
 
-    // drawFittedText would shrink `text` below `minScale` or cut it: fewer visible glyphs than the text has
-    static bool textIsCut (const juce::Font& font, const juce::String& text, juce::Rectangle<int> area, int maxLines, float minScale)
+    // drawFittedText would cut `text`: fewer visible glyphs than the text has (issue #379, round 190ul: never squeezed first)
+    static bool textIsCut (const juce::Font& font, const juce::String& text, juce::Rectangle<int> area, int maxLines)
     {
         if (text.trim().isEmpty() || area.getWidth() <= 4 || area.getHeight() <= 4)
             return false;
@@ -37790,7 +45762,7 @@ private:
         };
         juce::GlyphArrangement fitted, full;
         fitted.addFittedText (font, text, 0.0f, 0.0f, (float) area.getWidth(), (float) area.getHeight(), juce::Justification::centredLeft,
-                              juce::jmax (1, maxLines), minScale);
+                              juce::jmax (1, maxLines), 1.0f);
         full.addLineOfText (font, text, 0.0f, 0.0f);
         return visible (fitted) < visible (full);
     }
@@ -37808,22 +45780,21 @@ private:
                 const auto font = label->getLookAndFeel().getLabelFont (*label);
                 const auto area = label->getBorderSize().subtractedFrom (label->getLocalBounds());
                 text = label->getText();
-                cut = textIsCut (font, text, area, juce::jmax (1, (int) ((float) area.getHeight() / font.getHeight())),
-                                 label->getMinimumHorizontalScale());
+                cut = textIsCut (font, text, area, juce::jmax (1, (int) ((float) area.getHeight() / font.getHeight())));
             }
             else if (auto* toggle = dynamic_cast<juce::ToggleButton*> (&c))
             {
                 const auto tick = juce::jmin (16.0f, (float) c.getHeight() - 4.0f);
                 text = toggle->getButtonText();
                 cut = textIsCut (juce::Font (lynx::theme::font (juce::jmin ((float) lynx::theme::type::body, (float) c.getHeight() * 0.75f))), text,
-                                 c.getLocalBounds().withTrimmedLeft (juce::roundToInt (tick) + 8).withTrimmedRight (2), 2, 0.85f);
+                                 c.getLocalBounds().withTrimmedLeft (juce::roundToInt (tick) + 8).withTrimmedRight (2), 2);
             }
             else if (auto* button = dynamic_cast<juce::TextButton*> (&c);
                      button != nullptr && (int) button->getProperties().getWithDefault (lynx::theme::LookAndFeel::iconProperty, 0) == 0)
             {
                 text = button->getButtonText();
                 cut = textIsCut (button->getLookAndFeel().getTextButtonFont (*button, button->getHeight()), text,
-                                 button->getLocalBounds().reduced (juce::jmin (8, button->getWidth() / 6), 0), 2, 0.85f);
+                                 button->getLocalBounds().reduced (juce::jmin (8, button->getWidth() / 6), 0), 2);
             }
             if (cut)
             {
@@ -37889,7 +45860,8 @@ private:
             // (LYNX_TEST_MODE keeps the fixed-size window scripted checks expect, unless LYNX_TEST_MAXIMIZE=1)
             const auto firstStart = saved.isEmpty()
                                     && (! lynx::platform::testMode() || juce::SystemStats::getEnvironmentVariable ("LYNX_TEST_MAXIMIZE", {}) == "1");
-            maximiseOnReveal = firstStart || saved.startsWithIgnoreCase ("fs");
+            // (issue #433, round 190vu: a safe start shows the window as it is made, its saved place set aside)
+            maximiseOnReveal = (firstStart || saved.startsWithIgnoreCase ("fs")) && ! lynx::startupguard::active();
             if (saved.isNotEmpty())
                 restoreWindowStateFromString (saved.startsWithIgnoreCase ("fs") ? saved.substring (2).trim() : saved);
         }
@@ -38051,6 +46023,7 @@ private:
     juce::File fileToOpen;
     bool startupFileHandled = false;
     bool startWithoutPlugins = false; // --no-plugins project.lynx (round 190ap)
+    juce::String uncleanDevice; // round 190rp: "<type>: <name>" of the device the last session hung opening (uncleanDeviceOpen)
     juce::File openTimeReport; // --opentime
     int openTimeIdleSeconds = 10;
 };

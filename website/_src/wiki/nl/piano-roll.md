@@ -1,5 +1,5 @@
 ---
-source: a73763934f
+source: a069aa377c
 ---
 ![De Piano Roll](/assets/img/pianoroll.webp)
 
@@ -30,7 +30,7 @@ Elk gereedschap heeft een lettertoets. De letters werken zolang de typtoetsenbor
 | Gum | `D` | Klikken of slepen verwijdert |
 | Mute | `T` | Klikken of slepen mute of unmute noten |
 | Mes | `C` | Sleep een lijn om dwars door noten te knippen, klikken knipt op dat punt |
-| Lasso | `E` | Slepen trekt een selectiekader. `Shift` voegt toe |
+| Lasso | `E` | Slepen trekt een selectiekader. `Shift` voegt toe, of haalt weg als de eerste noot die hij raakt geselecteerd is |
 | Zoom | `Z` | Klikken zoomt in, een bereik slepen zoomt daarnaartoe, rechtsklikken zoomt uit |
 | Luisteren | `Y` | Klikken of slepen speelt de noten onder de cursor |
 
@@ -41,7 +41,8 @@ Elk gereedschap heeft een lettertoets. De letters werken zolang de typtoetsenbor
 - Rechtsklikken verwijdert een noot, met elk gereedschap.
 - Dubbelklik op een noot om zijn eigenschappen te openen.
 - `Alt`+wiel boven een noot verandert zijn velocity.
-- `Ctrl`+slepen selecteert. `Ctrl`+klik voegt een noot toe aan de selectie of haalt hem eruit.
+- `Ctrl`+slepen selecteert. `Ctrl`+klik selecteert alleen die noot, en `Ctrl+Shift`+klik voegt hem toe aan de selectie of haalt hem eruit, zoals in FL Studio 2026.
+- Met `Shift selecteert ook met het tekengereedschap, en voegt alleen toe (LYNX)` in het menu Beeld (standaard uit) trekt `Shift`+slepen met het Potlood een selectiekader en selecteert `Shift`+klik een noot.
 - Houd `Alt` ingedrukt tijdens het slepen om Snap te negeren. `Backspace` zet snap uit en aan.
 - Zijn er meerdere noten geselecteerd, dan rekt of drukt het stretch-handvat ze samen in de tijd.
 
@@ -59,7 +60,7 @@ Klik op de liniaal om de positie in te stellen. `Ctrl`+slepen, met rechts slepen
 |---|---|
 | Snap | "Hoofd" volgt de snap in de hoofdwerkbalk, of kies er een voor dit venster. |
 | Akkoord | Klikken maakt het gekozen akkoord, met de aangeklikte noot als grondtoon. `Shift+N` gaat terug naar losse noten. Dezelfde lijst is `Akkoordstempel` in het menu van de Piano Roll. |
-| Toonladder | Licht de noten van een toonladder op. Een aparte knop snapt nieuwe en verplaatste noten, en binnenkomende MIDI, naar de gekozen toonladder. Verplaatste noten gaan dan in toonladderstappen, zodat een akkoord in de toonladder blijft, en `Up` en `Down` verplaatsen één toonladderstap. |
+| Toonladder | Licht de noten van een toonladder op. Een aparte knop snapt nieuwe en verplaatste noten, en binnenkomende MIDI, naar de gekozen toonladder. Verplaatste noten gaan dan in toonladderstappen, zodat een akkoord in de toonladder blijft, en `Shift+Up` en `Shift+Down` verplaatsen één toonladderstap. |
 | Slide (`S`) | Nieuwe noten zijn slide-noten. De noot die klinkt glijdt naar ze toe (808 glide). |
 | Ghost notes (`Alt+V`) | Toont de noten van de andere kanalen achter de jouwe. |
 | Nootkleur | Nieuwe noten krijgen deze kleur. Er zijn er 16. |
@@ -82,6 +83,8 @@ Het menu `Extra` van de Piano roll opent de notentools van FL Studio als dialoge
 | Scale levels | `Alt+X` | Schaalt een nootniveau van het begin tot het einde van de selectie, met `Offset`, `Midden` (de waarde waaromheen wordt geschaald) en `Spanning` |
 | LFO | `Alt+O` | Schrijft een LFO-vorm in een nootniveau. Klik met rechts op een schuifregelaar `Periode` voor een lijst van 1 stap tot 512 stappen |
 
+![De Chopper van de pianorol: een hakpatroon, Time mul en de waarden die hij de nieuwe noten geeft](/assets/img/wiki/chopper.webp)
+
 ## MIDI-tools en scripts
 
 `Extra › MIDI-tools...` in het menu van de Piano Roll opent een paneel met Arpeggiate, Chop, Connect, Ornament, Quantize, Recombine, Span, Strum, Time Warp en Velocity Shaper.
@@ -97,10 +100,11 @@ De kolom `Scripts` van het menu `Extra` toont de Piano Roll-scripts: die van LYN
 | Kopiëren, knippen, plakken | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Kopieert, knipt of plakt noten |
 | Dupliceren | `Ctrl+B` | Dupliceert de selectie |
 | Verwijderen | `Del` | Verwijdert de selectie |
-| Transponeren | `Up` / `Down` | Verplaatst de selectie een halve toon |
+| Transponeren | `Shift+Up` / `Shift+Down` | Verplaatst de selectie een halve toon |
 | Octaaf transponeren | `Ctrl+Up` / `Ctrl+Down` | Verplaatst de selectie een octaaf |
-| Nudgen | `Left` / `Right` | Verplaatst de selectie een rasterstap |
-| Snel kwantiseren | `Ctrl+Q` | Kwantiseert begin en lengte |
+| Nudgen | `Shift+Left` / `Shift+Right` | Verplaatst de selectie een rasterstap |
+| Scrollen | `Up` / `Down` / `Left` / `Right` | Scrolt de weergave. Met de LYNX-extra `Pijltjestoetsen verplaatsen de selectie zonder Shift (LYNX)`, en in de Clip-launch- en Simple-indeling, verplaatsen ze de selectie |
+| Snel kwantiseren | `Ctrl+Q` (`⌥⌘Q` op macOS) | Kwantiseert begin en lengte |
 | Begin kwantiseren | `Shift+Q` | Kwantiseert alleen het begin |
 | Chop | `Ctrl+U` | Hakt de noten op het raster |
 | Glue | `Ctrl+G` | Voegt aansluitende noten samen |

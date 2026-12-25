@@ -1,5 +1,5 @@
 ---
-source: 7db9a73959
+source: df14a107f8
 ---
 Il y a deux façons de travailler à plusieurs sur un projet, et les deux sont sous `Fichier › Session en ligne`. Un paquet est un fichier que vous envoyez à un ami, qui vous renvoie une partie. Il ne demande ni réseau, ni compte, ni serveur. Une session en direct relie tout le monde par internet via le relais LYNX SHARE, et chaque modification parvient à tous. Jusqu'à 4 personnes participent à un projet, vous compris.
 
@@ -65,11 +65,11 @@ Le menu `Fichier › Session en ligne` contient ces commandes tant qu'une sessio
 | `Suivre le transport de l'hôte` | Pour les invités : la lecture, l'arrêt et la position suivent l'hôte |
 | `Personnes et autorisations...` | Pour l'hôte : ce que chaque personne peut modifier, et ce que chacune garde à la fin |
 | `Partager des plugins avec les personnes invitées...` | Pour l'hôte : lesquels de vos plugins les invités peuvent utiliser. L'élément de menu indique combien sont partagés |
-| `Afficher le code d'invitation...` | Pour l'hôte : affiche de nouveau le code, avec un bouton `Copie` |
+| `Afficher le code d'invitation...` | Pour l'hôte : affiche de nouveau le code, avec un bouton `Copier` |
 | `Mettre fin à la session en direct` | Pour l'hôte. Tout le monde part, et le code cesse de fonctionner |
 | `Quitter la session en direct` | Pour un invité. Votre partie du projet reste chez vous |
 
-Dans `Personnes et autorisations...`, chaque personne reçoit l'un de quatre rôles : `Ses propres canaux, patterns, inserts et lignes`, `Ses propres parties + tempo et réglages du projet`, `Tout` ou `Écoute seule (aucune modification)`. Retirer une autorisation ne supprime jamais rien.
+Dans `Personnes et autorisations...`, chaque personne reçoit l'un de quatre rôles : `Ses propres canaux, patterns, inserts et lignes`, `Ses propres parties + tempo et réglages du projet`, `Tout` ou `Écoute seule (aucune modification)`. Retirer une autorisation ne supprime jamais rien. Le cinquième choix, `Retirer de la session`, sort la personne de la session. Par défaut, la session reçoit alors un nouveau code d'invitation pour les nouvelles arrivées, et ceux qui y sont encore continuent ; `Garder le même code` garde l'ancien.
 
 ## Les plugins que les autres n'ont pas
 
@@ -108,7 +108,8 @@ Une session en direct ne se connecte que pendant que vous y êtes. Tout passe pa
 ## Bon à savoir
 
 - `Seulement sa propre partie` est une courtoisie entre musiciens, pas une protection contre la copie. Le paquet est un zip normal.
-- Les deux côtés devraient utiliser la même version de LYNX SHARE. Le résumé du paquet avertit quand elles diffèrent.
+- Tous les participants d'une session devraient utiliser LYNX SHARE 0.1.33. Un invité en 0.1.32 peut rejoindre et modifier, mais il joue avec ses effets actifs une piste de mixage dont les effets sont désactivés, et il n'affiche ni les pistes épinglées ni les notes de pistes et de pistes de mixage ; le côté en 0.1.33 affiche un avis invitant à mettre à jour. Dans une session hébergée en 0.1.32, l'interrupteur d'effets, les pistes épinglées et les notes d'un invité en 0.1.33 ne sont pas conservés. Un invité en 0.1.31.x garde en plus son propre tempo et ses propres réglages de projet, et l'hôte en est informé. Le résumé du paquet avertit quand les versions diffèrent.
+- Pas encore partagés dans une session en direct : les VCA, le volume principal, les modulateurs, la grille de clips, les grooves, les instantanés de mixage et l'aspect du Master. Une modification de l'un d'eux reste sur votre ordinateur, et un message le dit la première fois.
 - Un invité dont la connexion tombe se reconnecte tout seul et garde ses modifications.
 - Si LYNX SHARE se ferme chez l'hôte pendant une session, le démarrage suivant propose de la reprendre, et les invités se reconnectent tout seuls.
 - Si LYNX SHARE se ferme chez un invité pendant une session, le démarrage suivant demande s'il faut y retourner. `Y revenir` vous ramène en tant que la même personne, avec votre partie et tout ce que vous aviez modifié. Cela fonctionne pendant 12 heures.

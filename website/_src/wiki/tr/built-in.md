@@ -1,5 +1,5 @@
 ---
-source: 7ca5e689db
+source: 37d38b692d
 ---
 ![Hızlı ekleme paleti: solda enstrümanlar, sağda efektler; her biri dahili veya dahili FL motoru olarak etiketli](/assets/img/wiki/quickadd.webp)
 
@@ -56,14 +56,14 @@ Her motorun orijinaline ne kadar yakın olduğu, Exact'ten Placeholder'a kadar m
 
 ## FL Studio kurulumunuza ihtiyaç duyan motorlar
 
-LYNX SHARE hiçbir Image-Line kodu, sesi veya wave verisi içermez. Bazı motorlar, orijinal plugin'e ait wave'lere, sample'lara, impulse'lara veya tablolara ihtiyaç duyar ve çalışırken bunları kendi FL Studio kurulumunuzdan okur.
+LYNX SHARE hiçbir Image-Line kodu, sesi veya wave verisi içermez. Bazı motorlar, orijinal plugin'e ait wave'lere, sample'lara, impulse'lara veya tablolara ihtiyaç duyar ve çalışırken bunları kendi FL Studio kurulumunuzdan okur. FL Studio olmadan LYNX SHARE'in kendi veri setlerini çalarlar; böylece her bilgisayarda çalışırlar ama tam olarak orijinal gibi ses vermezler. FL Keys o zaman kendi "Rhodes", "Grand Piano" ve "Roto Organ" seslerini çalar; "mda Piano" sesi için FL Studio gerekir.
 
 | Tür | Motorlar |
 |---|---|
 | Enstrümanlar | FL Keys, DirectWave, BassDrum, Toxic Biohazard, FL Slayer, MiniSynth, Kepler, Transistor Bass, Sawer, Autogun, Fruity DrumSynth Live, BooBass, Harmor, Harmless, GMS, Morphine |
 | Efektler | Hardcore, Maximus, Soundgoodizer, Fruity Convolver, Distructor, Vocodex |
 
-Dosyalar bulunamazsa, böyle bir motoru eklemek, bir FL Studio kurulumunun veri dosyalarının bulunamadığını veya okunamadığını belirten bir iletiyle başarısız olabilir.
+Kanal penceresinin menüsü, `FL Studio verilerini kullan` ve `LYNX SHARE'in kendi verilerini kullan` ile bir kanalı ikisi arasında değiştirir. FL Studio'nun fabrika preset'leri, Harmless ve Harmor'un rack kompresör türleri ve Soundgoodizer'ın A'dan D'ye preset'leri kurulum gerektirir.
 
 ## Üçüncü taraf plugin'lerin yerini tutanlar
 
@@ -81,7 +81,7 @@ Anahtar, `Seçenekler › Genel ayarlar...` altındaki `Eksik plugin'lerin yerin
 - Eksik enstrümanların yerine henüz bir şey konmaz. Eksik bir enstrüman plugin'i, kanal adına göre seçilen dahili bir synth olur.
 - Orijinal plugin'in parametrelerinin otomasyonu korunur ama yerini tutan efekti yönetmez.
 - FLEX paketleri şifrelidir ve asla açılmaz. Bir FLEX kanalı, preset adına göre seçilen bir synth patch'i alır.
-- Bir insert'in 10 efekt yuvası vardır.
+- Bir insert'in en fazla 25 efekt yuvası vardır (on tanesi görünür, liste kayar).
 
 ## İlgili sayfalar
 

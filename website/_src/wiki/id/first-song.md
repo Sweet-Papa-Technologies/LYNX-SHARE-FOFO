@@ -1,18 +1,18 @@
 ---
-source: de4ead4a7a
+source: 727036bba8
 ---
 Halaman ini menelusuri seluruh jalurnya sekali jalan: pattern drum, melodi, aransemen, mix, dan file hasil ekspor. Setiap bagian menaut ke halaman yang membahas jendelanya secara lengkap. Jika di titik mana pun kamu tidak mendengar apa-apa, lihat [Pengaturan audio](/wiki/audio-setup/).
 
 ## Membuat pattern drum
 
-1. Pilih `File › Baru dari template › Kosong`. Proyek dimulai dengan lima channel, Kick, Clap, Hat, Snare, dan Synth, tanpa step.
+1. Pilih `File › Baru`, biarkan `Bawaan` terpilih di jendela `Proyek baru`, lalu klik `Buat`. Proyek dimulai dengan lima channel, Kick, Clap, Hat, Snare, dan Synth, tanpa step. (`File › Baru dari template › Kosong` justru proyek kosong milik FL Studio: satu channel Sampler dan tidak ada yang lain.)
 2. Tekan `F6` jika [Channel Rack](/wiki/channel-rack/) belum tampil.
 3. Klik beberapa step di baris Kick. Menyeret menggambar beberapa sekaligus, dan klik kanan menghapus.
 4. Tekan `Space`. Transport dalam mode Pattern, jadi pattern diputar dalam loop. Tekan `Space` lagi untuk berhenti.
 5. Beri baris Clap, Hat, dan Snare step masing-masing.
 6. Tekan `F2` untuk memberi nama dan warna pada pattern.
 
-Untuk menambah suara yang belum ada, klik kotak `+ tambah channel` di bawah baris terakhir dan pilih instrumen dari menu. Untuk memakai sample milikmu sendiri, buka [Browser](/wiki/browser/) dengan `Alt+F8`, klik file audio untuk mendengarnya, lalu klik dua kali untuk menambahkannya sebagai channel baru.
+Untuk menambah suara yang belum ada, klik kotak `+ tambah channel` di bawah baris terakhir dan pilih instrumen dari menu. Untuk memakai sample milikmu sendiri, buka [Browser](/wiki/browser/) dengan `Alt+F8`, klik file audio untuk mendengarnya, lalu seret ke Channel Rack untuk menambahkannya sebagai channel baru.
 
 ## Menulis melodi
 
@@ -34,17 +34,17 @@ Untuk menambah suara yang belum ada, klik kotak `+ tambah channel` di bawah bari
 
 ## Mix dan menambahkan efek
 
-1. Tekan `F9` untuk menampilkan [Mixer](/wiki/mixer/). Lima channel awal sudah dimainkan lewat insert 1 sampai 5, dan channel yang ditambahkan dari menu `+ tambah channel` mengambil insert kosong. Angka di kotak rute channel di Channel Rack menunjukkan insert yang mana.
+1. Tekan `F9` untuk menampilkan [Mixer](/wiki/mixer/). Track Mixer juga disebut insert. Lima channel awal sudah dimainkan lewat insert 1 sampai 5 (track Playlist hanya berisi klip, jadi track Playlist 1 bukan insert 1), dan channel yang ditambahkan dari menu `+ tambah channel` diputar ke Master (kotak rutenya bertuliskan `---`), seperti di FL Studio. Angka di kotak rute channel di Channel Rack menunjukkan insert yang mana.
 2. Untuk memindahkan channel ke insert kosong miliknya sendiri, pilih channel di Channel Rack dan tekan `Ctrl+L`. Setiap insert memakai nama dan warna channel.
 3. Seret fader insert untuk mengatur levelnya.
-4. Klik sebuah insert untuk memilihnya. Panel efek di sebelah kanan menampilkan kesepuluh slotnya.
+4. Klik sebuah insert untuk memilihnya. Panel efek di sebelah kanan menampilkan slot efeknya (sepuluh baris, daftarnya bisa digulir).
 5. Klik slot kosong dan pilih efek. Klik nama slot untuk menampilkan atau menyembunyikan jendela efek. Lampu slot mem-bypass efek.
 
 ## Mengekspor song
 
 ![Jendela ekspor: rentang dan tail di kiri, format, bit depth, dan sample rate di kanan, opsi mix di bawah](/assets/img/wiki/export.webp)
 
-1. Tekan `Ctrl+S` dan simpan proyek lebih dulu.
+1. Tekan `Ctrl+S` dan simpan proyek lebih dulu. Penyimpanan pertama proyek baru membuka jendela Save as, seperti di FL Studio: nama, lokasi, `Buat folder proyek baru`, dan `Salin sampel yang dipakai ke folder proyek`. `Lewati` membuka dialog file sebagai gantinya.
 2. Pilih `File › Ekspor › File Wave...`. Untuk format lain, menu yang sama punya `File MP3...`, `File OGG...`, dan `File FLAC...`.
 3. Atur `Rentang` ke `Song (Playlist)`. Pilihan lainnya adalah `Pattern saat ini` dan `Pilihan Playlist`.
 4. Biarkan opsi lainnya apa adanya.
@@ -60,7 +60,7 @@ Untuk menambah suara yang belum ada, klik kotak `+ tambah channel` di bawah bari
 | Playlist | `F5` | Menampilkan atau menyembunyikan Playlist |
 | Mode Pattern atau Song | `L` | Mengganti apa yang diputar oleh `Space` |
 | Mixer | `F9` | Menampilkan atau menyembunyikan Mixer |
-| Kirim ke insert kosong | `Ctrl+L` | Memberi channel terpilih insert Mixer miliknya sendiri |
+| Rutekan ke trek mixer kosong | `Ctrl+L` | Memberi channel terpilih insert Mixer miliknya sendiri |
 | Simpan | `Ctrl+S` | Menyimpan proyek sebagai `.lynx` |
 | Ekspor | `Ctrl+R` | Membuka jendela ekspor dengan format yang terakhir dipakai |
 

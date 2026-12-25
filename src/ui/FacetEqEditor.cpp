@@ -1,5 +1,7 @@
 #include "core/PluginLayout.h"
+#include "ui/FlMods.h" // (issue #393: FL's Ctrl role, ⌘ on a Mac, as the texts say)
 #include "ui/SlotWatch.h"
+#include "ui/WindowPlaces.h"
 #include "ui/FacetEqEditor.h"
 #include "core/MixerOps.h"
 #include "core/ShownEffectSlot.h"
@@ -13,6 +15,7 @@
 #include "core/FacetEq.h"
 #include "core/RackRenderer.h"
 #include "engine/Text.h"
+#include "ui/DemoMode.h"
 #include "ui/I18n.h"
 #include "ui/PluginHeader.h"
 #include "ui/PluginSkin.h"
@@ -81,6 +84,7 @@ void drawPowerGlyph (juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c
 
 class FacetEqEditor final : public juce::Component,
                             public ui::HintSource,
+                            public ::lynx::demo::CellSource,
                             private juce::ChangeListener,
                             private juce::Timer
 {
@@ -102,6 +106,7 @@ public:
                 if (shape (fx->params[(std::size_t) param (b, 0)]) != Shape::off) { selected = b; break; }
         engine.addChangeListener (this);
         setWantsKeyboardFocus (true);
+        setComponentID ("facetEq"); // (round 190pl: --demo finds it, and its cells, by this ID)
         setSize (960, 560);
         if (demo)
         {
@@ -216,6 +221,25 @@ public:
         const auto key = (std::size_t) (track * maxEffectSlots + slot) * ProcessTimes::meterOutputs + (std::size_t) b;
         if (times == nullptr || key >= times->effectMeters.size()) return 0.0;
         return (double) times->effectMeters[key].load (std::memory_order_relaxed) * 60.0;
+    }
+
+    // round 190pl (--demo, docs/DEMO_MODE.md): row 0 = band `column`'s node (a band that is on); row 1 = the listen switch's
+    // segment `column` (0 the EQ, 1 the source: this track without it, 2 the target, 3 the Compare menu); row 2 = the chosen
+    // band's shape menu; rows 76-124 = the
+    // graph's point at `column` Hz and row - 100 dB (a double click there adds a band; a node dragged there moves the band)
+    juce::Rectangle<int> demoCellBounds (int row, int column) const override
+    {
+        if (row == 0)
+            return bandOn (column) ? juce::Rectangle<float> (16.0f, 16.0f).withCentre (nodePosition (column)).toNearestInt() : juce::Rectangle<int>();
+        if (row == 1)
+            return column >= 0 && column <= 3 ? listenSegment (column).toNearestInt() : juce::Rectangle<int>();
+        if (row == 2) // the chosen band's panel: its shape menu (Bell, Low cut...)
+            for (const auto& c : controls())
+                if (c.type == Ctl::shapeMenu)
+                    return c.r.toNearestInt();
+        if (row >= 76 && row <= 124 && column >= (int) minHz && column <= (int) maxHz)
+            return juce::Rectangle<float> (4.0f, 4.0f).withCentre ({ xForHz ((double) column), yForDb ((double) (row - 100)) }).toNearestInt();
+        return {};
     }
 
     juce::Point<float> nodePosition (int b) const
@@ -770,6 +794,13 @@ public:
             bar.click (part, *this);
             return;
         }
+        // issue #317: the header's power LED turns the effect off / on, as the Mixer slot's LED
+        if (! e.mods.isPopupMenu() && pluginheader::ledHitArea (pluginheader::headerSlots (headerArea())).contains (p))
+        {
+            if (stored() != nullptr)
+                pluginheader::clickLed (engine, track, slot, e.mods);
+            return;
+        }
         bar.beginGesture();
         // round 126: the editor's style; round 190in (FW-9): also from the header's ▸ slot, as in every native editor
         const auto menuSlot = pluginheader::headerSlots (headerArea()).menu;
@@ -962,7 +993,7 @@ public:
         auto b = nodeAt (e.position);
         if (b < 0) b = selected;
         if (! bandOn (b) || wheel.deltaY == 0.0f) return;
-        const auto step = (e.mods.isCtrlDown() ? 0.04 : 0.15) * (wheel.deltaY > 0 ? 1.0 : -1.0);
+        const auto step = (flmods::ctrl (e.mods) ? 0.04 : 0.15) * (wheel.deltaY > 0 ? 1.0 : -1.0);
         const auto q0 = q (param01 (param (b, 3)));
         set ({ { param (b, 3), qValue (juce::jlimit (0.025, 40.0, q0 * std::exp (step * 2.0))) } });
         ui::flashValueTip (*this, juce::Rectangle<int> (16, 16).withCentre (nodePosition (b).toInt()), "Q " + valueText (param (b, 3)));
@@ -1018,6 +1049,8 @@ public:
         const auto p = position.toFloat();
         if (const auto part = bar.partAt (p); part != pluginheader::Part::none)
             return { bar.hintFor (part), bar.presetLabel(), false, true };
+        if (pluginheader::ledHitArea (pluginheader::headerSlots (headerArea())).contains (p)) // (issue #317)
+            return { pluginheader::ledHint(), {}, false, false };
         std::vector<Control> all;
         if (const auto* c = controlAt (p, all))
         {
@@ -1166,7 +1199,7 @@ public:
                 skin::button (g, c.r, on, hover, tint);
                 g.setColour (on ? colour::textPrimary : usable ? colour::textSecondary : colour::textDisabled);
                 g.setFont (font (type::small, on));
-                g.drawFittedText (tr (listenLabel (l)), c.r.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+                g.drawFittedText (tr (listenLabel (l)), c.r.toNearestInt(), juce::Justification::centred, 1, 1.0f);
             }
             else if (c.type == Ctl::compareMenu)
             {
@@ -1244,7 +1277,7 @@ public:
             g.setColour (colour::textDisabled);
             g.setFont (font (type::caption));
             g.drawFittedText (tr ("{0} smp", { juce::String (lat) }), juce::Rectangle<float> (588.0f, bar.getY(), bar.getRight() - 376.0f - 588.0f, bar.getHeight()).toNearestInt(),
-                              juce::Justification::centred, 1, 0.7f);
+                              juce::Justification::centred, 1, 1.0f);
         }
     }
 
@@ -2024,6 +2057,7 @@ void open (AudioEngine& engine, int track, int slot)
     const auto title = juce::String ("Facet EQ - ") + (name.isNotEmpty() ? name : tr ("Insert {0}", { juce::String (track) })) + " ("
                        + tr ("slot {0}", { juce::String (slot + 1) }) + ")";
     open[key] = std::make_unique<FacetEqWindow> (engine, track, slot, title);
+    windowplaces::tag (*open[key], windowplaces::slotKey (track, slot)); // (round 190oa, DF-130: its place kept with the project)
 }
 
 void closeAll()

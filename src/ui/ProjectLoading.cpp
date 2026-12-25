@@ -1,12 +1,15 @@
 #include "ui/ProjectLoading.h"
+#include "engine/SafeWrite.h"
 
 #include <atomic>
 #include <thread>
 
 #include "core/FlPluginDb.h"
 #include "core/LoadTrace.h"
+#include "core/PlaylistOps.h"
 #include "flp/Flp.h"
 #include "core/AlsImport.h"
+#include "core/LmmsImport.h"
 #include "core/DawProject.h"
 #include "engine/ProjectFile.h"
 #include "ui/I18n.h"
@@ -141,10 +144,13 @@ private:
                 try
                 {
                     const auto* bytes = static_cast<const std::uint8_t*> (data.getData());
-                    if (file.hasFileExtension ("flm;songtmpl;blx"))
+                    if (file.hasFileExtension ("flm;songtmpl;blx;mod;xm;s3m;it"))
                     {
-                        // an FL Studio Mobile project (round 182c), a BandLab project (round 190jr): no third-party plugins
+                        // an FL Studio Mobile project (round 182c), a BandLab project (round 190jr), a tracker module
+                        // (round 190nw): no third-party plugins
                     }
+                    else if (file.hasFileExtension ("mmp;mmpz")) // an LMMS project (round 190tx): its VeSTige / VST effects
+                        uses = lmmsForeignPlugins (std::vector<std::uint8_t> (bytes, bytes + data.getSize()));
                     else if (file.hasFileExtension ("als")) // a Live set (round 175a)
                         uses = alsForeignPlugins (std::vector<std::uint8_t> (bytes, bytes + data.getSize()));
                     else if (file.hasFileExtension ("dawproject")) // a DAWproject (round 190jf, B22)
@@ -229,6 +235,8 @@ private:
                 juce::String error;
                 if (auto song = ProjectFile::load (file, error, &savedBy, &layout))
                 {
+                    // issue #235 (round 190ns): with "Link Playlist tracks to mixer tracks" on, a linked track and insert show one colour
+                    (void) autolink::matchLinkedColours (*song);
                     preparedSong.song = std::move (*song);
                     nativeOk = true;
                 }
@@ -504,6 +512,6 @@ void writeLoadLog()
         text << ", of them mapped " << use.stretchedMapped << " (" << mb (use.stretchedMappedBytes) << " MB, locked "
              << mb (SampleLibrary::lockedStretchedBytes()) << " MB)";
     text << ")\n\n";
-    log.replaceWithText (text);
+    safewrite::replaceWithText (log, text);
 }
 } // namespace lynx

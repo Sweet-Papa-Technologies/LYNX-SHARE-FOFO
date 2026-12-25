@@ -5,6 +5,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include "core/ModifierMap.h"
+
 // Interface languages. English is the source language: every user-visible string is written in
 // English in the code and wrapped in tr(); the other languages are JUCE LocalisedStrings tables
 // embedded in the executable (resources/i18n/*.txt -> ui/i18n/<id>.h + ui/I18nData.h, see tools/make_i18n.py).
@@ -24,6 +26,11 @@ juce::String tr (const juce::String& english);
 // Same, then replaces {0}, {1}... with `args` (the translation may reorder them).
 juce::String tr (const char* englishUtf8, std::initializer_list<juce::String> args);
 
+// Issue #393 (round 190uv): tr() for a text naming keys of key-map actions: {0}, {1}... filled with `keyTexts` (the actions'
+// keys as the platform writes them: ui/KeyText.h, ui::keytext::action). A key that is empty (the action has none on this
+// platform, or the user unbound it) leaves its placeholder out with the brackets around it ("Search ({0})" -> "Search").
+juce::String trKeys (const char* englishUtf8, std::initializer_list<juce::String> keyTexts);
+
 // A short word that needs its own translation in one place: the key is "@context: text"
 // (e.g. trc ("@plugin status: OK")); without a translation the text after ": " is shown.
 juce::String trc (const char* contextAndEnglishUtf8);
@@ -42,8 +49,17 @@ juce::String current();                       // id of the language in use
 juce::String saved();                         // id stored in the settings (default "en")
 void save (const juce::String& id);           // applied at the next start
 void initialise (const juce::StringArray& commandLine); // --lang <id> overrides the saved setting
+// Round 190ss: the texts of `id` in use from now on, in memory only (what initialise ends with; tests switch with it)
+void apply (const juce::String& id);
+// Round 190ss: the English key of a text shown in the current language ("Datei" -> "File"); the text itself when it is
+// not a translation (English, a name, a text with its values filled in)
+juce::String english (const juce::String& shown);
+// Issue #393 (round 190uv): the platform whose key names tr() writes (core/KeyText.h; modmap::hostOs() unless a check
+// formats texts for another one). Message thread.
+void setKeyTextOs (modmap::Os os);
 
-// The embedded table for a language id (empty for English).
+// The embedded table for a language id (empty for English; English shows a few keys through its display table,
+// resources/i18n/en/display.txt -> ui/I18nEnglish.h, applied by initialise()).
 juce::String tableText (const juce::String& id);
 bool hasTable (const juce::String& id);
 

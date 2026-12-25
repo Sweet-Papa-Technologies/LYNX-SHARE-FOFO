@@ -1,4 +1,5 @@
 #include "ui/SamplerImportUi.h"
+#include "engine/SafeWrite.h"
 
 #include "core/NativeEngines.h"
 #include "core/SamplerImport.h"
@@ -49,7 +50,7 @@ msimport::Access diskAccess (const juce::File& source)
             juce::String::createStringFromData (wav.data(), (int) std::min<std::size_t> (wav.size(), 65536)) + juce::String ((juce::int64) wav.size()),
             0x7FFFFFFF));
         const auto file = folder.getChildFile (juce::File::createLegalFileName (juce::String::fromUTF8 (name.c_str())).substring (0, 80) + "-" + hash + ".wav");
-        if (! file.existsAsFile() && ! file.replaceWithData (wav.data(), wav.size()))
+        if (! file.existsAsFile() && ! safewrite::replaceWithData (file, wav.data(), wav.size()))
             return {};
         return file.getFullPathName().toStdString();
     };
@@ -73,7 +74,7 @@ msimport::Access diskAccess (const juce::File& source)
     return a;
 }
 
-void showReport (const juce::File& file, const msimport::Report& r, bool ok)
+void showReportBox (const juce::File& file, const msimport::Report& r, bool ok)
 {
     if (ok && r.skipped.empty() && r.missingSamples == 0)
         return;
@@ -129,7 +130,7 @@ void importInstrument (AudioEngine& engine, const juce::File& file, int instrume
         juce::MessageManager::callAsync ([&engine, file, report, def = std::move (def), channel]() mutable {
             if (def)
                 place (engine, std::move (*def), channel);
-            showReport (file, report, def.has_value());
+            showReportBox (file, report, def.has_value());
         });
     });
 }
@@ -138,6 +139,18 @@ void importInstrument (AudioEngine& engine, const juce::File& file, int instrume
 bool isSamplerInstrumentFile (const juce::File& file)
 {
     return msimport::handles (file.getFileExtension().trimCharactersAtStart (".").toStdString());
+}
+
+bool opensAsDirectWaveProgram (const juce::File& file)
+{
+    return msimport::opensAsProgram (file.getFileExtension().trimCharactersAtStart (".").toStdString());
+}
+
+msimport::Access samplerImportAccess (const juce::File& source) { return diskAccess (source); }
+
+void showSamplerImportReport (const juce::File& file, const msimport::Report& report, bool imported)
+{
+    showReportBox (file, report, imported);
 }
 
 void openSamplerInstrumentFile (AudioEngine& engine, const juce::File& file, int channel)

@@ -1,4 +1,7 @@
 #include "ui/FlExtraEditors.h"
+#include "ui/FlMods.h" // (issue #393: FL's Ctrl role, ⌘ on a Mac, as the texts say)
+#include "engine/SafeWrite.h"
+#include "ui/WindowPlaces.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1084,7 +1087,7 @@ public:
         // FL: 0.0025 · Sensitivity of a turn per pixel (vertical: up = forwards; on the waveform: horizontal) [DECOMP 0x732770]
         const auto onWave = waveArea.contains (dragFrom.toInt());
         const auto pixels = onWave ? e.position.x - dragFrom.x : dragFrom.y - e.position.y;
-        const auto slow = e.mods.isCtrlDown() ? 0.25f : 1.0f;
+        const auto slow = flmods::ctrl (e.mods) ? 0.25f : 1.0f;
         auto pos = dragStartPos + pixels * 0.0025f * s->params[scratcher::sensitivity] * slow;
         auto turns = dragTurns;
         // whole turns go to Rotations (0…18), as FL's hidden wheel counts them
@@ -1367,7 +1370,10 @@ void open (AudioEngine& engine, int track, int slot)
     const auto name = track == 0 ? tr ("Master") : juce::String::fromUTF8 (mixer[(std::size_t) track].name.c_str());
     const auto title = juce::String (effectInfo (kind).name) + " - " + (name.isNotEmpty() ? name : tr ("Insert {0}", { juce::String (track) })) + " ("
                        + tr ("slot {0}", { juce::String (slot + 1) }) + ")";
-    openWindow (slotTarget (engine, track, slot), kind, title, "mixer-" + juce::String (track) + "-" + juce::String (slot) + "-" + juce::String ((int) kind));
+    const auto windowKey = "mixer-" + juce::String (track) + "-" + juce::String (slot) + "-" + juce::String ((int) kind);
+    openWindow (slotTarget (engine, track, slot), kind, title, windowKey);
+    if (auto it = extraWindows().find (windowKey); it != extraWindows().end()) // (round 190oa, DF-130: its place kept with the project)
+        windowplaces::tag (*it->second, windowplaces::slotKey (track, slot));
 }
 
 void openNode (const VisualTarget& target, const juce::String& title, const juce::String& key)
@@ -1441,7 +1447,7 @@ bool runFlExtraShots (AudioEngine& engine, const juce::File& folder)
         if (! page.existsAsFile())
         {
             page = folder.getChildFile ("sample-page.html");
-            page.replaceWithText ("<html><head><title>Notes</title></head><body><h1>Session notes</h1><p>Lead vocal: <b>take 3</b>, "
+            safewrite::replaceWithText (page, "<html><head><title>Notes</title></head><body><h1>Session notes</h1><p>Lead vocal: <b>take 3</b>, "
                                   "comp the chorus from <i>take 5</i>.</p><ul><li>Kick: tighten the low end</li><li>Bass: sidechain to the "
                                   "kick</li></ul><hr><p>Reference: <a href=\"https://example.com\">example.com</a></p></body></html>");
         }
@@ -1579,7 +1585,7 @@ bool runFlExtraShots (AudioEngine& engine, const juce::File& folder)
             save (editor, "scratcher-dropped");
         }
     }
-    folder.getChildFile ("report.txt").replaceWithText (report);
+    safewrite::replaceWithText (folder.getChildFile ("report.txt"), report);
     return ok;
 }
 } // namespace lynx

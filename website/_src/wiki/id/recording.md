@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![Jendela Rekaman menanyakan apa yang direkam: audio, not dan otomasi, semuanya, atau audio ke editor audio](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ Tombol rekam di transport, atau tombol `R`, menyalakan perekaman. Pada pertama k
 1. Buka `Opsi › Pengaturan audio...` dan pilih perangkat input.
 2. Buka [Mixer](/wiki/mixer/) (`F9`) dan pilih insert kosong.
 3. Klik kotak input di atas slot efek insert dan pilih sebuah input. Pasangan stereo muncul lebih dulu, channel tunggal ditandai `(mono)`.
-4. Klik tombol siaga rekam di sebelah kotak input.
+4. Klik tombol siaga rekam di sebelah kotak input, atau titik di baris ikon di bawah strip insert.
 5. Tekan `R` dan pilih `Audio, ke Playlist sebagai clip audio`.
 6. Tekan play kalau pemutaran tidak mulai sendiri, lalu tampillah.
 7. Tekan stop. Take-nya menjadi clip audio di Playlist.
 
 `Shift+R` melakukan langkah 4 sampai 6 dengan satu tombol: menyiagakan insert terpilih, merekam hanya audio, dan memulai pemutaran. Tekan lagi untuk berhenti.
+
+Insert yang disiagakan tidak memerlukan input. Tanpa input, ia merekam audio yang di-routing ke dalamnya (sample, instrumen, insert lain) pada posisi yang dipilih di menu kotak input, `Setelah EQ` secara bawaan, jadi kamu bisa mem-bounce sebuah insert ke clip sambil mendengarkan. Dengan input juga, take-nya berisi input dan audio yang di-routing sekaligus, seperti di FL Studio.
 
 Saat kamu memilih input untuk insert yang merekam lebih dari input itu (channel lain yang mengirim ke sana juga direkam), LYNX SHARE bertanya, seperti FL Studio, apakah akan beralih ke `Hanya input eksternal`. Jawab `Ya` untuk merekam input itu saja pada insert tersebut.
 
@@ -37,7 +39,7 @@ Saat kamu memilih input untuk insert yang merekam lebih dari input itu (channel 
 | `Semuanya` | Not, otomasi, dan audio dari insert yang disiagakan |
 | `Audio, ke editor audio` | Merekam input ke editor audio baru selagi lagu diputar |
 
-Centang `Jangan tanya lagi` untuk mempertahankan pilihanmu. Setelah itu, klik kanan tombol rekam untuk filter rekaman: `Otomasi`, `Not`, `Audio`, `Clip`, dan `Tanyakan apa yang direkam saat rekaman dimulai` untuk memunculkan jendela itu lagi.
+Centang `Jangan tanya lagi` untuk mempertahankan pilihanmu. Setelah itu, klik kanan tombol rekam untuk filter rekaman: `Otomasi`, `Not`, `Audio`, `Klip`, dan `Tanyakan apa yang direkam saat rekaman dimulai` untuk memunculkan jendela itu lagi.
 
 ## Kotak input sebuah insert
 
@@ -81,7 +83,7 @@ Opsinya ada di `Opsi › Rekaman` dan di menu klik kanan tombol rekam.
 
 `Latensi rendah saat merekam` ada di menu klik kanan tombol rekam dan di menu insert Mixer di bawah `Perekaman ke disk`. Secara bawaan mati. Selama insert yang punya input sedang di-arm, atau monitoring-nya `Aktif`, efek yang menambah latensi di jalurnya menuju Master dilewati. Ini hanya mengubah apa yang kamu dengar: insert tetap memakai semua efeknya saat take diambil setelah efek-efek itu, misalnya dengan `Setelah efek`. Efeknya kembali saat insert di-disarm.
 
-`Kompensasi latensi` ada di menu `Perekaman ke disk` yang sama dan menyala secara bawaan, seperti di FL Studio. Ia menggeser tiap take mundur sebesar round trip perangkat audio, nilai `Penyesuaian halus (sample)` pada pengaturan audio, dan kompensasi delay plugin. Matikan untuk mempertahankan take di tempat ia direkam.
+`Selaraskan rekaman dengan latensi audio` (FL Studio: Latency compensation) ada di menu `Perekaman ke disk` yang sama dan menyala secara bawaan, seperti di FL Studio. Ia menggeser tiap take mundur sebesar round trip perangkat audio, nilai `Penyesuaian halus (sample)` pada pengaturan audio, dan kompensasi delay plugin. Matikan untuk mempertahankan take di tempat ia direkam.
 
 `Alat › Batalkan perekaman` membuang apa yang ditulis putaran rekaman saat ini (not, otomasi, dan take audionya) dan mematikan perekaman. Pemutaran terus berjalan dan insert yang di-arm tetap di-arm.
 

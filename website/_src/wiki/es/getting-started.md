@@ -1,15 +1,15 @@
 ---
-source: 0101adbb66
+source: 845f812ba3
 ---
-LYNX SHARE es una DAW gratuita y de código abierto para Windows, macOS y Linux con tres flujos de trabajo en un solo programa. El predeterminado es el flujo de FL Studio: programas patrones en el Channel Rack y el Piano Roll, los arreglas en la Playlist y los mezclas en el Mixer. El flujo por lanzamiento de clips lanza clips y escenas desde una cuadrícula, al estilo de Ableton Live, y el flujo simple mezcla el estilo accesible de una sola ventana de BandLab con la forma de trabajar de FL Studio Mobile. `Ver › Estilo de diseño` cambia entre ellos en cualquier momento. Abre proyectos de FL Studio (`.flp`), sets de Ableton Live (`.als`) y proyectos de FL Studio Mobile (`.flm`), y guarda su propio formato `.lynx`.
+LYNX SHARE es una DAW gratuita y de código abierto para Windows, macOS y Linux con tres diseños en un solo programa. El predeterminado es el diseño Patrón: programas patrones en el Channel Rack y el Piano Roll, los arreglas en la Playlist y los mezclas en el Mixer. El diseño de lanzamiento de clips lanza clips y escenas desde una cuadrícula, al estilo de Ableton Live, y el diseño simple mezcla el estilo accesible de una sola ventana de BandLab con la forma de trabajar de FL Studio Mobile. `Ver › Estilo de diseño` cambia entre ellos en cualquier momento. Abre proyectos de FL Studio (`.flp`), sets de Ableton Live (`.als`), proyectos de FL Studio Mobile (`.flm`), archivos DAWproject, proyectos de GarageBand y BandLab y módulos de tracker, exporta `.flp`, `.als`, `.dawproject` y `.flm`, y guarda su propio formato `.lynx`.
 
-Es una alfa. Espera errores y guarda a menudo.
+Es una beta. Espera errores y guarda a menudo.
 
 ## Ponerlo en marcha
 
 1. Mira la tabla de abajo para comprobar que tu sistema es compatible.
 2. Descárgalo e instálalo. [Instalar](/wiki/install/) tiene los pasos para cada sistema.
-3. Ábrelo. Un breve asistente de configuración elige el idioma, prueba la salida de audio, te deja elegir uno de los tres flujos de trabajo y lista las carpetas de plugins, que luego se escanean en segundo plano. Puedes omitirlo y volver a abrirlo después con `Opciones › Asistente de configuración (idioma, audio, carpetas de plugins)...`.
+3. Ábrelo. Una tarjeta de bienvenida pregunta de dónde vienes y abre el diseño que corresponde con un clic. También elige el idioma, prueba el sonido y pregunta si quieres buscar actualizaciones, mientras las carpetas de plugins se escanean en segundo plano. `Más ajustes (controlador de audio, carpetas de plugins)...` abre el asistente de configuración completo, que también está en `Opciones › Asistente de configuración (idioma, audio, carpetas de plugins)...`.
 4. Si no oyes nada, ve a [Configuración de audio](/wiki/audio-setup/).
 5. Lee [Recorrido por la ventana](/wiki/tour/) y haz [Tu primera canción](/wiki/first-song/).
 
@@ -19,7 +19,7 @@ Es una alfa. Espera errores y guarda a menudo.
 |---|---|
 | Windows | Windows 10 u 11, de 64 bits |
 | macOS | macOS 11 Big Sur o más reciente, Intel o Apple silicon |
-| Linux | x86_64 con glibc 2.35 o más reciente (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch o Manjaro actuales), X11 o XWayland |
+| Linux | x86_64 o arm64 con glibc 2.35 o más reciente (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch o Manjaro actuales; arm64 también en una Raspberry Pi 4 o 5 con un sistema de 64 bits), X11 o XWayland |
 
 No necesitas una interfaz de audio. LYNX SHARE suena por el dispositivo de sonido que ya usa tu sistema. Tampoco necesitas FL Studio. Si está instalado en el mismo ordenador, LYNX SHARE encuentra sus samples y usa los mismos archivos de plugins para los proyectos `.flp`.
 
@@ -27,7 +27,7 @@ Los plugins de terceros son opcionales. LYNX SHARE tiene sus propios instrumento
 
 ## Guarda tu trabajo
 
-`Ctrl+S` guarda, `Ctrl+Shift+S` guarda con un nombre nuevo y `Ctrl+Alt+S` guarda una versión nueva (Song_2, Song_3 y así sucesivamente). Hay un autoguardado, accesible desde `Archivo › Abrir carpeta de autoguardado` y `Archivo › Revertir a la última copia de seguridad...`.
+`Ctrl+S` guarda, `Ctrl+Shift+S` guarda con un nombre nuevo y `Ctrl+Alt+S` guarda una versión nueva (Song_2, Song_3 y así sucesivamente); en el Diseño Pattern también lo hace `Ctrl+N`, como en FL Studio. Hay un autoguardado, accesible desde `Archivo › Abrir carpeta de autoguardado` y `Archivo › Revertir a la última copia de seguridad...`.
 
 `Archivo › Nuevo desde plantilla` tiene cuatro puntos de partida: Empty, Basic beat, Trap with 808 y House.
 
@@ -45,7 +45,7 @@ LYNX.exe --showcase out.lynx
 
 | Quieres | Lee |
 |---|---|
-| Elegir un flujo de trabajo | [Disposiciones](/wiki/layouts/), [Diseño sencillo](/wiki/simple-layout/) |
+| Elegir un diseño | [Disposiciones](/wiki/layouts/), [Diseño sencillo](/wiki/simple-layout/) |
 | Aprender cada ventana | [Channel Rack](/wiki/channel-rack/), [Piano Roll](/wiki/piano-roll/), [Playlist](/wiki/playlist/), [Mixer](/wiki/mixer/), [Browser](/wiki/browser/) |
 | Abrir un proyecto de otro programa | [Si vienes de FL Studio](/wiki/coming-from-fl-studio/), [Si vienes de Ableton Live](/wiki/coming-from-ableton/) |
 | Usar tus plugins VST, CLAP, LV2 o AU | [Plugins](/wiki/plugins/) |

@@ -267,6 +267,15 @@ public:
         return v == FollowView::channelRack ? followRack : v == FollowView::audioEditor ? followAudioEditor : isFollowing (v == FollowView::pianoRoll);
     }
     void setFollowingView (FollowView v, bool on, bool save = true);
+    // Playlist only: the view scrolls smoothly, the playhead fixed near the left edge — instead of jumping a page
+    // once the playhead reaches the view's edge. FL's Follow right-click menu, "Continuous scrolling".
+    bool isContinuousScroll() const noexcept { return continuousScrollPlaylist; }
+    void setContinuousScroll (bool on, bool save = true) // save: call onOptionsChanged (not while the settings are read)
+    {
+        continuousScrollPlaylist = on;
+        if (save && onOptionsChanged)
+            onOptionsChanged();
+    }
     // Round 190im (R15, owner decision L3; Live's manual 6.2 / 8.7: "Follow will pause if you make an edit or scroll the
     // view horizontally", it goes on with the next play / stop or a Follow click): a view's Follow pauses after a scroll
     // or an edit by hand. −1 = as the layout: on in the Clip-launch workflow, off in the others until FL's behaviour is
@@ -302,6 +311,7 @@ private:
     int gridOption = grid::screenOption, lastGridOption = grid::screenOption;
     std::int64_t defaultNoteLength = 0;
     bool followPlaylist = true, followPianoRoll = true, followRack = true, followAudioEditor = true;
+    bool continuousScrollPlaylist = false;
     followpause::State followState; // round 190im: the pauses [FollowView] (round 190kp: core/FollowPause.h)
 };
 
@@ -324,7 +334,8 @@ private:
 // --- overview strip ------------------------------------------------------------------------
 // The strip above the Piano Roll's and the Playlist's ruler: the whole content in miniature (drawn by
 // `paintContent`) with the visible window outlined. Drag the window to scroll, drag one of its edges to
-// zoom, click elsewhere to jump there (and keep dragging), double-click to show everything.
+// zoom, drag from elsewhere to jump there (and keep dragging), double-click to show everything. A plain click
+// outside the window moves nothing (round 190uo, issue #383: FL 2026's strip does not jump on a click either).
 // Units are the editor's (ticks); the editor calls setRange whenever its view changes.
 class OverviewBar final : public juce::Component
 {
@@ -351,6 +362,7 @@ public:
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
+    juce::Rectangle<float> windowAreaForSnapshot() const { return windowArea(); } // (round 190qe: --uiperf's UX-A10 drag)
 
 private:
     juce::Rectangle<float> windowArea() const;
@@ -364,6 +376,7 @@ private:
     gesture::OverviewGrab grab = gesture::OverviewGrab::none, hoverGrab = gesture::OverviewGrab::none;
     gesture::OverviewWindow grabFrom;
     bool dragging = false;
+    bool jumpPending = false; // (round 190uo: a press outside the window, not yet a drag)
 };
 
 // --- Note inspector ------------------------------------------------------------------------

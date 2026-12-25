@@ -832,6 +832,11 @@ VoicePitchShifter::~VoicePitchShifter() = default;
 
 void VoicePitchShifter::allocate (double sampleRate, StretchMethod method)
 {
+    // round 190rb (crash report 36351db8, 0.1.29: integer division by zero in Signalsmith's configure, from
+    // ShifterStock::topUp while the rack was built): a rate of 0 (no device open yet, a device that reports none) gave
+    // 0-sample blocks. A shifter made at an unusable rate works at 44.1 kHz; the rack is built again at the real rate.
+    if (! std::isfinite (sampleRate) || sampleRate < 8000.0)
+        sampleRate = 44100.0;
     impl = std::make_unique<Impl>();
     // real time (measured round 162): 100 ms blocks, overlap 4 — pitch exact to 0.05 cent down to 55 Hz, about 2 % of a
     // core per voice and ~1 ms to prime a note (60 ms blocks missed low notes by 40 cents); drums: 80 ms
@@ -1156,6 +1161,8 @@ bool stretchBakesPitch (StretchMethod method, const WarpModeSettings& modes) noe
 std::shared_ptr<SampleData> timeStretch (const SampleData& in, double ratio, StretchMethod method, double semitones,
                                          const StretchOptions& options)
 {
+    if (stretchdetail::cancelled()) // (round 190un: a newer render was asked for)
+        return nullptr;
     const auto frames = (long) in.frames();
     if (! stretchBakesPitch (method, options.modes))
         semitones = 0.0;
@@ -1306,6 +1313,8 @@ Planar spectralStretchMapped (const Planar& in, const StretchMap& map, double sa
     constexpr long chunk = 256;
     for (long o = 0; o < outFrames; o += chunk)
     {
+        if ((o & (chunk * 64 - 1)) == 0 && stretchdetail::cancelled()) // (round 190un: a newer render was asked for)
+            break;
         const auto length = std::min (chunk, outFrames - o);
         const auto inEnd = std::clamp (inputFor ((double) (o + length) + outLatency), inPos, need);
         for (int c = 0; c < channels; ++c)
@@ -1317,9 +1326,22 @@ Planar spectralStretchMapped (const Planar& in, const StretchMap& map, double sa
 }
 } // namespace
 
+namespace stretchdetail
+{
+namespace
+{
+thread_local const std::atomic<bool>* cancelFlag = nullptr;
+}
+CancelScope::CancelScope (const std::atomic<bool>* flag) noexcept : previous (cancelFlag) { cancelFlag = flag; }
+CancelScope::~CancelScope() { cancelFlag = previous; }
+bool cancelled() noexcept { return cancelFlag != nullptr && cancelFlag->load (std::memory_order_relaxed); }
+} // namespace stretchdetail
+
 std::shared_ptr<SampleData> timeStretchMapped (const SampleData& in, const StretchMap& map, StretchMethod method, double semitones,
                                                const StretchOptions& options)
 {
+    if (stretchdetail::cancelled())
+        return nullptr;
     const auto frames = (long) in.frames();
     const auto plain = [&] {
         const auto ratio = frames > 0 && ! map.empty() ? map.back().second / (double) frames : 1.0;

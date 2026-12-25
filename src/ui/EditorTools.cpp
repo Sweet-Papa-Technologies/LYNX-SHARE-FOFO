@@ -1,3 +1,4 @@
+#include "core/LayoutStyle.h"
 #include "ui/Motion.h"
 #include "ui/FlMods.h"
 #include "ui/EditorTools.h"
@@ -7,6 +8,8 @@
 #include "core/NoteEdit.h"
 #include "core/NoteTools.h"
 #include "core/NoteRepeat.h"
+#include "core/NoteConditions.h"
+#include "ui/PianoRollComponent.h"
 #include "ui/HintBar.h"
 #include "ui/I18n.h"
 #include "ui/Theme.h"
@@ -376,7 +379,9 @@ juce::String actionHint (gesture::Action action, bool playlist)
             return (playlist ? tr ("[LMB] drag paints clips end to end") : tr ("[LMB] drag paints a run of notes  [Shift] one at a time"))
                    + "  " + common;
         case A::move:
-            return (playlist ? tr ("Clip: [LMB] drag moves  [Shift][LMB] copies  [2xLMB] opens  [RMB] deletes")
+            // (round 190rw: in the Clip-launch and Simple layouts a right-click on a clip opens its menu, as Live and BandLab)
+            return (playlist ? (layoutstyle::current() == layoutstyle::Style::pattern ? tr ("Clip: [LMB] drag moves  [Shift][LMB] copies  [2xLMB] opens  [RMB] deletes")
+                                                                                      : tr ("Clip: [LMB] drag moves  [Shift][LMB] copies  [2xLMB] opens  [RMB] menu"))
                              : tr ("Note: [LMB] drag moves  [Shift][LMB] copies  [2xLMB] properties  [RMB] deletes  [Alt][Wheel] velocity"));
         case A::copyMove: return playlist ? tr ("[Shift][LMB] drags a copy of the clip (selection)") : tr ("[Shift][LMB] drags a copy of the note (selection)");
         case A::resizeRight:
@@ -386,7 +391,8 @@ juce::String actionHint (gesture::Action action, bool playlist)
                    + "  " + tr ("[Alt] no snap");
         case A::slipContent: return tr ("[LMB] drag slides the clip's content inside it (the clip stays)");
         case A::toggleSelect: return tr ("[Ctrl][LMB] adds to / removes from the selection");
-        case A::boxSelect: return tr ("[LMB] drag draws a selection box  [Shift] adds");
+        // (round 190ut: FL's Playlist Shift box adds clips or takes them out, as the Piano roll's, round 190up)
+        case A::boxSelect: return playlist ? tr ("[LMB] drag draws a selection box  [Shift] adds or takes out") : tr ("[LMB] drag draws a selection box  [Shift] adds");
         case A::erase: return tr ("[LMB] click or drag deletes");
         case A::toggleMute: return tr ("[LMB] click or drag mutes / unmutes");
         case A::slice: return tr ("[LMB] drag a line to cut across, a click cuts here") + "  " + tr ("[Alt] no snap");
@@ -721,7 +727,7 @@ void GlobalGridBox::changeListenerCallback (juce::ChangeBroadcaster*)
 OverviewBar::OverviewBar()
 {
     setOpaque (true);
-    ui::setHint (*this, tr ("Overview: [LMB] drag the window to scroll, drag its edges to zoom, click elsewhere to jump there  "
+    ui::setHint (*this, tr ("Overview: [LMB] drag the window to scroll, drag its edges to zoom, drag elsewhere to jump there  "
                             "[2xLMB] show everything"));
 }
 
@@ -856,13 +862,9 @@ void OverviewBar::mouseDown (const juce::MouseEvent& e)
     grab = grabAt (e.x);
     grabFrom = { start, length };
     dragging = true;
-
-    if (grab == gesture::OverviewGrab::none) // jump: centre the window on the click, then drag it
-    {
-        grabFrom = gesture::overviewCentredOn (e.x / juce::jmax (1.0, (double) getWidth()) * total, grabFrom, total);
-        if (onChange)
-            onChange (grabFrom.start, grabFrom.length);
-    }
+    // round 190uo (issue #383): outside the window the press waits to become a drag (a click meant for the ruler just
+    // under the strip moved the whole view); FL 2026 does not jump on a click either
+    jumpPending = grab == gesture::OverviewGrab::none;
 
     repaint();
 }
@@ -871,6 +873,14 @@ void OverviewBar::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging)
         return;
+
+    if (jumpPending) // jump: once a drag, centre the window on the press, then drag it
+    {
+        if (! gesture::overviewPressBecomesDrag (e.getDistanceFromDragStartX(), e.getDistanceFromDragStartY()))
+            return;
+        jumpPending = false;
+        grabFrom = gesture::overviewCentredOn (e.getMouseDownX() / juce::jmax (1.0, (double) getWidth()) * total, grabFrom, total);
+    }
 
     const auto w = gesture::overviewDrag (grab, grabFrom, e.getDistanceFromDragStartX(), getWidth(), total, minLength);
 
@@ -881,6 +891,7 @@ void OverviewBar::mouseDrag (const juce::MouseEvent& e)
 void OverviewBar::mouseUp (const juce::MouseEvent& e)
 {
     dragging = false;
+    jumpPending = false;
     grab = gesture::OverviewGrab::none;
     updateCursor (grabAt (e.x));
     repaint();
@@ -940,6 +951,44 @@ public:
         // Live 12's note Chance and Velocity Range (round 187c, LYNX additions)
         addRow (chance, TR_NOOP ("Chance"), 0.0, 100.0, "%");
         addRow (velocityRange, TR_NOOP ("Vel. range"), -100.0, 100.0, "%");
+        // round 190pm (research190oe P19): ratchets, their velocity bend and the Condition (LYNX additions)
+        addRow (ratchets, TR_NOOP ("Ratchets"), 1.0, (double) noterepeat::maxRatchets, "");
+        ratchets.slider.textFromValueFunction = [] (double v) {
+            const auto n = juce::roundToInt (v);
+            return n <= 1 ? tr ("None") : tr ("{0} strikes", { juce::String (n) });
+        };
+        ratchets.slider.setTextBoxStyle (juce::Slider::TextBoxRight, true, 110, 20);
+        ratchets.slider.setTooltip (tr ("Strikes the note this many times in even parts of its length (LYNX; FL's Repeat wins when set)"));
+        addRow (ratchetVelocity, TR_NOOP ("Ratchet vel."), -100.0, 100.0, "%");
+        ratchetVelocity.slider.setTooltip (tr ("The last strike's velocity change, the strikes between in a line (LYNX)"));
+        addRow (condition, TR_NOOP ("Condition"), 0.0, (double) (noteconditions::presetCount - 1), "");
+        condition.slider.textFromValueFunction = [this] (double v) {
+            if (juce::roundToInt (v) == 0 && cycle.editor.getText().isNotEmpty()) // (a cycle of its own, e.g. 2+4:4)
+                return cycle.editor.getText();
+            Note n;
+            noteconditions::apply (n, noteconditions::preset (juce::roundToInt (v)));
+            return PianoRollComponent::conditionText (n);
+        };
+        condition.slider.setTextBoxStyle (juce::Slider::TextBoxRight, true, 110, 20);
+        condition.slider.setTooltip (tr ("The loop passes the note plays on: first pass, not first, with Fill, or pass A of every B (LYNX)"));
+        cycle.label.setText (tr ("Cycle passes"), juce::dontSendNotification);
+        cycle.label.setColour (juce::Label::textColourId, theme::colour::textSecondary);
+        cycle.label.setFont (theme::font (theme::type::small));
+        cycle.editor.setFont (theme::monoFont (theme::type::body));
+        cycle.editor.setTooltip (tr ("The passes of a cycle the note plays on, e.g. 2:4 or 2+4:4 (empty: every pass)"));
+        cycle.editor.onTextChange = [this] {
+            cycle.touched = true;
+            condition.slider.updateText();
+        };
+        condition.slider.onValueChange = [this] {
+            condition.touched = true;
+            Note n;
+            noteconditions::apply (n, noteconditions::preset (juce::roundToInt (condition.slider.getValue())));
+            cycle.editor.setText (juce::String (noteconditions::cycleText (n.cycle, n.cycleMask)), juce::dontSendNotification);
+            cycle.touched = false;
+        };
+        addAndMakeVisible (cycle.label);
+        addAndMakeVisible (cycle.editor);
         chance.slider.setTooltip (tr ("How likely the note is to play each time it comes round (LYNX; Live's note Chance)"));
         velocityRange.slider.setTooltip (tr ("Each time it plays, the velocity is drawn between the note's velocity and velocity + this range (LYNX)"));
         release.slider.setTooltip (tr ("Release velocity: sent with the note's end to the instruments that use it (plugins, Patcher)"));
@@ -985,7 +1034,9 @@ public:
         addAndMakeVisible (resetButton);
 
         load();
-        setSize (320, 34 + 10 * rowHeight + rowHeight + (single ? 2 * rowHeight : 0) + 44);
+        for (auto* row : { &repeat, &ratchets, &condition }) // (round 190pm: their words, also for a value load() didn't change)
+            row->slider.updateText();
+        setSize (320, 34 + 14 * rowHeight + rowHeight + (single ? 2 * rowHeight : 0) + 44);
     }
 
     void paint (juce::Graphics& g) override
@@ -998,11 +1049,16 @@ public:
         auto area = getLocalBounds().reduced (12, 8);
         title.setBounds (area.removeFromTop (26));
 
-        for (auto* row : { &velocity, &pan, &release, &finePitch, &modX, &modY, &repeat, &colour, &chance, &velocityRange })
+        for (auto* row : { &velocity, &pan, &release, &finePitch, &modX, &modY, &repeat, &colour, &chance, &velocityRange, &ratchets, &ratchetVelocity, &condition })
         {
             auto r = area.removeFromTop (rowHeight);
             row->label.setBounds (r.removeFromLeft (80));
             row->slider.setBounds (r);
+        }
+        {
+            auto r = area.removeFromTop (rowHeight);
+            cycle.label.setBounds (r.removeFromLeft (110));
+            cycle.editor.setBounds (r.reduced (0, 2));
         }
 
         auto toggles = area.removeFromTop (rowHeight);
@@ -1040,6 +1096,11 @@ public:
         set (chance, 100.0);
         set (velocityRange, 0.0);
         set (repeat, 0.0);
+        set (ratchets, 1.0);
+        set (ratchetVelocity, 0.0);
+        set (condition, 0.0);
+        cycle.editor.setText ({}, juce::dontSendNotification);
+        cycle.touched = true;
     }
 
 private:
@@ -1089,6 +1150,12 @@ private:
         set (colour, (double) (shown.colour + 1));
         set (chance, std::round (shown.chance * 100.0f));
         set (velocityRange, std::round (shown.velocityRange * 100.0f));
+        set (ratchets, (double) juce::jlimit (1, noterepeat::maxRatchets, shown.ratchets));
+        set (ratchetVelocity, std::round (shown.ratchetVelocity * 100.0f));
+        set (condition, (double) juce::jmax (0, noteconditions::presetOf (shown)));
+        cycle.editor.setText (juce::String (noteconditions::cycleText (shown.cycle, shown.cycleMask)), juce::dontSendNotification);
+        cycle.touched = false;
+        cycle.editor.setColour (juce::TextEditor::outlineColourId, theme::colour::borderStrong);
         slide.setToggleState (shown.slide, juce::dontSendNotification);
         porta.setToggleState (shown.porta, juce::dontSendNotification);
         slideTouched = portaTouched = false;
@@ -1118,14 +1185,23 @@ private:
             ok = false;
         }
 
+        std::uint8_t cycleLength = 0;
+        std::uint16_t cycleMask = 0;
+        if (cycle.touched && ! noteconditions::parseCycle (cycle.editor.getText().toStdString(), cycleLength, cycleMask))
+        {
+            cycle.editor.setColour (juce::TextEditor::outlineColourId, theme::colour::warning);
+            ok = false;
+        }
+
         if (! ok)
         {
             repaint();
             return;
         }
 
-        // only what was changed is written, so notes with different values keep theirs
-        engine.editSong ([&] (Song& s) {
+        // only what was changed is written, so notes with different values keep theirs; FL: "piano roll note
+        // properties edit" (round 190td, capture B5)
+        engine.editSong (undonames::Action::noteProperties, [&] (Song& s) {
             if (patternIndex >= (int) s.patterns.size())
                 return;
 
@@ -1149,6 +1225,14 @@ private:
                 if (colour.touched) n.colour = juce::jlimit (0, noteColourCount - 1, (int) colour.slider.getValue() - 1);
                 if (chance.touched) n.chance = (float) chance.slider.getValue() / 100.0f;
                 if (velocityRange.touched) n.velocityRange = (float) velocityRange.slider.getValue() / 100.0f;
+                if (ratchets.touched) n.ratchets = juce::roundToInt (ratchets.slider.getValue()) > 1 ? juce::roundToInt (ratchets.slider.getValue()) : 0;
+                if (ratchetVelocity.touched) n.ratchetVelocity = (float) ratchetVelocity.slider.getValue() / 100.0f;
+                if (condition.touched) noteconditions::apply (n, noteconditions::preset (juce::roundToInt (condition.slider.getValue())));
+                if (cycle.touched)
+                {
+                    n.cycle = cycleLength;
+                    n.cycleMask = cycleLength > 1 ? cycleMask : 0;
+                }
                 if (slideTouched) n.slide = slide.getToggleState();
                 if (portaTouched) n.porta = porta.getToggleState();
                 if (single)
@@ -1175,9 +1259,9 @@ private:
     Note shown;
     bool single = false, slideTouched = false, portaTouched = false;
     juce::Label title;
-    SliderRow velocity, pan, release, finePitch, modX, modY, repeat, colour, chance, velocityRange;
+    SliderRow velocity, pan, release, finePitch, modX, modY, repeat, colour, chance, velocityRange, ratchets, ratchetVelocity, condition;
     juce::ToggleButton slide, porta;
-    TextRow time, length;
+    TextRow time, length, cycle;
     juce::TextButton applyButton, revertButton, resetButton;
 };
 } // namespace

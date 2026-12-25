@@ -97,34 +97,34 @@ LYNX SHARE ships **native** plugins inspired by the third-party plugins producer
 | Kilohearts kHs Haas | **Stereo Shaper** | native LYNX SHARE engine · auto-opens | Stereo matrix: how much of each input side reaches left and right, the delay and phase between the channels, width from mono to wide. |
 | Kilohearts kHs Filter | **Facet EQ** | native LYNX SHARE engine · auto-opens | Precision 8-band EQ: bells, shelves, notches and cuts up to 96 dB/oct that keep their analog shape up to Nyquist, zero latency. |
 | Kilohearts kHs 3-Band EQ | **Facet EQ** | native LYNX SHARE engine · auto-opens | Precision 8-band EQ: bells, shelves, notches and cuts up to 96 dB/oct that keep their analog shape up to Nyquist, zero latency. |
-| Kilohearts kHs Formant Filter | **Facet EQ** | native LYNX SHARE engine · auto-opens | Precision 8-band EQ: bells, shelves, notches and cuts up to 96 dB/oct that keep their analog shape up to Nyquist, zero latency. |
 | Kilohearts kHs Gate | **Sentry Gate** | native LYNX SHARE engine · auto-opens | Gate and expander with Classic, Clean, Vocal, Guitar and Upward styles, hold, knee, look-ahead and side-chain filters. |
 | Kilohearts kHs Transient Shaper | **Strike Shaper** | native LYNX SHARE engine · auto-opens | Level-independent transient designer: Attack ±15 dB and Sustain ±24 dB from two envelopes, no threshold, plus output, parallel mix, soft-clip guard and a detector high-pass. |
-| Kilohearts kHs Delay | **Echoform** | native LYNX SHARE engine · auto-opens | Multi-mode echo: tape, bucket brigade, analog, digital, shifter, pitch and reverse characters, tempo sync, wow / flutter, feedback past 100 %. |
-| Kilohearts kHs Dual Delay | **Echoform** | native LYNX SHARE engine · auto-opens | Multi-mode echo: tape, bucket brigade, analog, digital, shifter, pitch and reverse characters, tempo sync, wow / flutter, feedback past 100 %. |
 | Kilohearts kHs Gain | **Utility** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Channel Mixer | **Utility** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Stereo | **Utility** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Formant Filter | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Ladder Filter | **Filter** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Nonlinear Filter | **Filter** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Nonlinear Filter | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Compressor | **Compressor** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Compactor | **Compressor** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Dynamics | **Compressor** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Limiter | **Limiter** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Clipper | **Fruity Soft Clipper** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Distortion | **Distortion** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Clipper | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Distortion | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts Faturator | **Distortion** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Bitcrush | **Lo-fi** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Frequency Shifter | **Frequency shifter** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Bitcrush | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Frequency Shifter | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Pitch Shifter | **Pitch shift** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Chorus | **Chorus** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Ensemble | **Chorus** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Phaser | **Fruity Phaser** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Flanger | **Fruity Flanger** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Chorus | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Ensemble | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Phaser | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Flanger | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Reverb | **Reeverb 2** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Delay | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Dual Delay | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Tape Stop | **Pocket Tape Stop** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Comb Filter | **Pocket Comb Filter** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
-| Kilohearts kHs Trance Gate | **Volume gate** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Comb Filter | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
+| Kilohearts kHs Trance Gate | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Ring Mod | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Reverser | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
 | Kilohearts kHs Resonator | **Effector** | stand-in · auto-opens | an existing LYNX SHARE effect plays its role until a dedicated engine exists |
@@ -150,6 +150,9 @@ unmodified in a test harness). How each one was decoded is documented round by r
 FL Studio's plugin names are used below only to say which plugin each LYNX SHARE engine is compatible with or inspired
 by. No Image-Line code, audio or wave data is part of LYNX SHARE: where an engine needs a plugin's built-in waves,
 samples, impulses or tables, LYNX SHARE reads them at run time from **your own** FL Studio installation (marked †).
+Engines marked ‡ also work **without FL Studio** (Linux, macOS, Windows without FL): where FL's data is missing they play a
+data set LYNX SHARE generates itself, which only sounds similar where the notes say so; a project remembers which set it was
+made with.
 
 ## Featured
 
@@ -218,33 +221,33 @@ instruments (built-in synth, sampler, drums) or any VST3/CLAP plugin.
 | LYNX SHARE engine | Compatible with / inspired by (FL Studio) | Status | Notes, what is missing |
 |---|---|---|---|
 | 3x Osc engine | 3x Osc | Exact | 239/239 non-HQ states bit-identical at 44.1/48/96 kHz; HQ oscillators within −137 dB; random start phases are per instrument (FL: per session) |
-| FL Keys engine † | FL Keys | Exact | all demo states and 150-note stress runs bit-identical |
+| FL Keys engine †‡ | FL Keys | Exact | all demo states and 150-note stress runs bit-identical; without FL: "Rhodes" plays the mda ePiano's samples by Paul Kellett (MIT, the same data as FL's), "Grand Piano" an **upright** piano sample set (VCSL / VSCO 2 CE, CC0: not FL's grand), "Roto Organ" LYNX SHARE's own additive organ (similar, not the same); "mda Piano" needs FL; 14 LYNX presets |
 | DirectWave engine † | DirectWave | Exact | all 57 demo programs bit-identical with their own samples |
 | DX10 engine | Fruity DX10 | Exact | 64/64 installation states and 12/12 project channels |
 | SimSynth engine | SimSynth | Exact | all 76 installation states; automation not wired |
 | Fruit Kick engine | Fruit Kick | Exact | release fades and all 8 filter types included |
-| BassDrum engine † | BassDrum | Exact | 228/228 cases at 44.1 and 48 kHz |
-| Toxic engine † | Toxic Biohazard | Exact | 3 demo channels, voice and effects; the step sequencer and the MIDI page run too (round 169h) |
+| BassDrum engine †‡ | BassDrum | Exact | 228/228 cases at 44.1 and 48 kHz |
+| Toxic engine †‡ | Toxic Biohazard | Exact | 3 demo channels, voice and effects; the step sequencer and the MIDI page run too (round 169h) |
 | Plucked! engine | Plucked! | Exact | for the same random seed (FL seeds from the clock) |
 | BeepMap engine | BeepMap | Exact | 9 preset/render-test states; only uncompressed 24/32-bit BMPs |
 | Drumaxx engine | Drumaxx | Exact | all 133 states on random notes; its pattern sequencer and separate outputs are not played |
-| Slayer engine † | FL Slayer | Exact | 64 presets and 340 random parameter sets; the engine's 5 ms control-grid phase depends on FL's history |
-| MiniSynth engine † | MiniSynth | Near-exact | 11/12 project states and 47/91 presets bit-identical, the rest −107…−147 dB |
-| Kepler engine † | Kepler | Near-exact | default patch bit-exact, demo channels −124 dB; self-oscillating presets drift in phase; Kepler Exo's "Kepler-2" states run on the same port |
+| Slayer engine †‡ | FL Slayer | Exact | 64 presets and 340 random parameter sets; the engine's 5 ms control-grid phase depends on FL's history |
+| MiniSynth engine †‡ | MiniSynth | Near-exact | 11/12 project states and 47/91 presets bit-identical, the rest −107…−147 dB; without FL its oscillator is LYNX SHARE's own (similar: a textbook saw, brighter than FL's); 24 LYNX presets |
+| Kepler engine †‡ | Kepler | Near-exact | default patch bit-exact, demo channels −124 dB; self-oscillating presets drift in phase; Kepler Exo's "Kepler-2" states run on the same port |
 | PoiZone engine | PoiZone | Near-exact | 384/385 presets bit-identical with the delay off; delay filters median −79 dB |
-| Transistor Bass engine † | Transistor Bass | Near-exact | 55/128 programs bit-exact, worst −108.6 dB; CC/pitch-bend not modelled; needs the oscillator cycles of FL's `engine_x64.dll` (FL 2025 and 2026 builds; before 0.1.24 only FL 2026's) |
-| Sawer engine † | Sawer | Near-exact | 423 presets bit-identical with effects off; reverb −137 dB; modulation by aftertouch/bend not fed |
+| Transistor Bass engine †‡ | Transistor Bass | Near-exact | 55/128 programs bit-exact, worst −108.6 dB; CC/pitch-bend not modelled; the "303 Pulse" cycles come from FL's `engine_x64.dll` (FL 2025 and 2026 builds); without FL the same sound except "303 Pulse", which uses LYNX SHARE's own cycles (similar); 24 LYNX presets |
+| Sawer engine †‡ | Sawer | Near-exact | 423 presets bit-identical with effects off; reverb −137 dB; modulation by aftertouch/bend not fed |
 | Granulizer engine | Fruity Granulizer | Near-exact | within −128 dB on 100 random states; slice modes and tempo sync not played |
 | Wave Traveller engine | Wave Traveller | Exact | bit-identical with the DLL: the render test, demo states, every curve segment type, mutes, the 19 presets, live and render (sinc) modes, 44.1 / 48 kHz; samples not at 16-bit / 44.1 kHz use LYNX's conversion (REA_rodada167f-wavetraveller) |
-| Autogun engine † | Autogun | Near-exact | within −127 dB on the template states (Ogun engine + Soundgoodizer stage) |
-| DrumSynth engine † | Fruity DrumSynth Live | Near-exact | all 120 patches; recorded waves need the exact engine DLL build; sends and Mod X/Y not modelled |
-| BooBass engine † | BooBass | Near-exact | needs the exact engine DLL build (otherwise a saw approximation) |
+| Autogun engine †‡ | Autogun | Near-exact | within −127 dB on the template states (Ogun engine + Soundgoodizer stage) |
+| DrumSynth engine †‡ | Fruity DrumSynth Live | Near-exact | all 120 patches; FL's recorded waves are read from its engine DLL; sends and Mod X/Y not modelled |
+| BooBass engine †‡ | BooBass | Near-exact | FL's multisample is read from its engine DLL; without FL a multisample LYNX SHARE computes plays |
 | Sytrus engine | Sytrus | Close | plays imported projects and presets; a new instance starts from FL's Default preset (FL installed); median −117 dB on 268 demo channels, 265 within −60 dB; chaotic FM patches can't be sample-exact; states older than v17 use the synth conversion |
 | Harmor engine † | Harmor | Close | 97/99 demo channels within −60 dB (median −80 dB) incl. image synthesis and the effects rack; resynthesis (a sample in the IMG section) since round natives190kj: 18 of the 24 factory resynthesis presets null below −50 dB against FL's DLL, LYNX-made test samples −78…−80 dB; every filter / resonance shape of the factory presets is modelled |
 | Harmless engine † | Harmless | Close | 135/139 demo channels within −60 dB with the effects rack |
 | Ogun engine | Ogun | Close | 20/20 demo channels within −60 dB; Random spectra are deterministic |
-| GMS engine † | GMS | Close | model within −60 dB on 9/9 demo channels; FL's shared random generator makes noise/phases differ by design |
-| Morphine engine † | Morphine | Close | model within −60 dB on 7/7 demo channels; release loops and unison not modelled |
+| GMS engine †‡ | GMS | Close | model within −60 dB on 9/9 demo channels; FL's shared random generator makes noise/phases differ by design |
+| Morphine engine †‡ | Morphine | Close | model within −60 dB on 7/7 demo channels; release loops and unison not modelled |
 | Sakura / Drumpad models | Sakura, Drumpad | Close | physical models rebuilt from the engines; Sakura's resonators within −72 dB; no CC sources |
 | Sampler (FL voice) | Channel sampler, Fruity Slicer | Near-exact | FL's interpolators and sampler voice (within one 16-bit code of FL's renders); per-plugin extras partly; WAV loop points not read |
 | Slicex engine | Slicex | Near-exact | FL's state read and written byte for byte; regions on keys, layering, articulators, group filter and declick, compared with FL's renders of plain and edited states; editor in FL's layout (Snap and View menus not there yet) |
@@ -289,7 +292,7 @@ instruments (built-in synth, sampler, drums) or any VST3/CLAP plugin.
 | Fruity Free Filter | Fruity Free Filter | Insert | Exact | |
 | Fruity Filter | Fruity Filter | Insert | Exact | |
 | Frequency Splitter | Frequency Splitter | Insert | Exact | IIR mode; FFT mode within −113 dB |
-| Hardcore † | Hardcore | Insert | Exact | cabinet impulses from the installation |
+| Hardcore †‡ | Hardcore | Insert | Exact | cabinet impulses from the installation; without them LYNX SHARE's own 20 cabinet impulses (similar level and tone) |
 | Vocoder | Fruity Vocoder | Insert | Exact | every state, 500 random runs |
 | Love Philter | Fruity Love Philter | Import | Exact | all 86 states, live and export; FL's editor (unit page, articulator envelopes, LFOs and maps), edits written back in FL's state (round 173d3) |
 | Pitch Shifter | Pitch Shifter | Import | Exact | all 15 states and 70 random ones |
@@ -310,7 +313,7 @@ instruments (built-in synth, sampler, drums) or any VST3/CLAP plugin.
 | Maximus † | Maximus | Import | Near-exact | 96/100 demo states within −139 dB; v15 linear-phase split and Master Mid keep an approximation |
 | Soundgoodizer † | Soundgoodizer | Import | Near-exact | within −126 dB on every preset/amount |
 | Convolver † | Fruity Convolver | Import | Near-exact | −127…−152 dB; shaped EQ curves −124…−133 dB (FL's linear-phase FIR from the curve, round 173d3); the equalizer page draws and edits the curve |
-| Distructor † | Distructor | Import | Near-exact | bit-identical except the Harmor shapes and the cabinet |
+| Distructor †‡ | Distructor | Import | Near-exact | bit-identical except the Harmor shapes and the cabinet; without FL the amp / cabinet module plays LYNX SHARE's own impulses |
 | Vocodex † | Vocodex | Import | Near-exact | −136…−145 dB (internal Sytrus carrier −112 dB); all 13 maps read, edited and played (≤ −141 dB, round 173d3) |
 | Vintage Phaser | Vintage Phaser | Import | Near-exact | within −121 dB |
 | Pitch correction | Pitcher | Insert | Close | bit-exact with the reference model; MIDI mode / Harmonize take the notes of the MIDI Out channels on its MIDI port, as in FL (round 190ee) |

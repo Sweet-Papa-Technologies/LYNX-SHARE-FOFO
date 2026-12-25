@@ -162,6 +162,10 @@ public:
     virtual void process (float* left, float* right, int n, const EffectParams& params, double bpm) noexcept = 0;
     // Automated plugin parameter (built-in effects receive their parameters in process()). 0..1.
     virtual void setParameter (int /*index*/, float /*value*/) noexcept {}
+    // Round 190ok (owner decision D3): the slot's engine revision (EffectSlot::engineRev), given once by makeEffect (slot)
+    // right after the effect is made. From revision 2 LYNX's own devices run their per-sample maths (tanh, exp, log, pow,
+    // sin) through core/FastMath.h; below it (a project saved before) they call the C library as they did, bit for bit.
+    virtual void setEngineRev (int /*rev*/) noexcept {}
     // Round 190jg: a change inside the next process() call (see Instrument::setParameterAt); hosted CLAP / VST3 only.
     virtual bool takesTimedParameters() const noexcept { return false; }
     virtual void setParameterAt (int /*index*/, float /*value*/, int /*offset*/) noexcept {}
@@ -169,6 +173,9 @@ public:
     virtual float parameterValue (int /*index*/) const noexcept { return -1.0f; }
     // Control output ("controller" effects such as the Peak Controller), 0..1. Read every block.
     virtual float controlOutput (int /*output*/) const noexcept { return 0.0f; }
+    // Round 190qz: whether that output has sent a value yet (Instrument::controlSent: a Peak Controller that has not
+    // processed a block — its slot bypassed from the start — sends nothing, so the target keeps its own value)
+    virtual bool controlSent (int /*output*/) const noexcept { return true; }
     // Whether an editor shows this slot's live meters now (round 190gp; the renderer tells a slot with live meters before
     // each block, ProcessTimes::metersWanted). A meter that costs CPU and is only shown (Apex Limiter's loudness and
     // true-peak meter) may stop while none does. Never called: shown.
@@ -228,6 +235,9 @@ public:
     // (1 s for built-ins), never later. −1 = not declared: the fixed hold. Audio thread; cheap (worked out when the
     // settings change).
     virtual int tailSamples() const noexcept { return -1; }
+    // Round 190ts: the live engine's renderer, before each block: the transport is stopped and silent units may sleep
+    // (a Patcher's graph, patcher::Graph::setStoppedSleep). Never on for playing, exports or any offline render.
+    virtual void setStoppedSleep (bool /*on*/) noexcept {}
     // The hardware insert (round 164d): the device's input of the current callback piece and the device-output buses,
     // with where the next process() starts within that piece. `out` is null when no device plays live (an export).
     virtual void setHardwareIo (const LiveInput* /*in*/, HardwareOutput* /*out*/, int /*offset*/) noexcept {}

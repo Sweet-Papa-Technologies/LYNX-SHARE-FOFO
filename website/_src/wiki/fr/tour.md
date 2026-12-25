@@ -1,5 +1,5 @@
 ---
-source: edf15b371e
+source: eb586aed65
 ---
 ![La fenêtre principale avec le projet de démonstration : barre d'outils en haut, Browser à gauche, Playlist derrière et Channel Rack flottant par-dessus](/assets/img/wiki/desktop.webp)
 
@@ -74,12 +74,26 @@ Chaque fenêtre a une bande de titre. À sa gauche se trouve un bouton de menu a
 
 Le Browser est l'arrière-plan du bureau : il reste ancré sur le côté et les autres fenêtres restent toujours au-dessus de lui.
 
+## Le Guide des outils et la visite
+
+![Le guide des outils : chaque fenêtre, outil, instrument et effet de la disposition, avec ce qu'il est et quand l'utiliser](/assets/img/wiki/tools-guide.webp)
+
+`Aide › Guide des outils...` liste chaque fenêtre, bouton de la barre d'outils, outil d'édition, instrument intégré et effet de la disposition dans laquelle vous êtes. Chaque ligne dit ce qu'est l'outil, quand l'utiliser et sa touche dans votre keymap. Tapez dans le champ de recherche (il trouve aussi des mots des descriptions, donc « reverb » liste les réverbs) ou choisissez un groupe en haut.
+
+- `Montrer` (ou `Enter`, ou un double-clic) affiche la fenêtre et entoure le contrôle dedans, avec une courte carte à côté. Un clic ailleurs ferme la carte.
+- `Comment utiliser...` ouvre la carte d'aide de la fenêtre, et `Page du wiki` ouvre la page d'un plugin intégré.
+- `Faire la visite` lance la visite des fenêtres principales.
+
+`Aide › Visite des fenêtres principales` s'arrête à six endroits de la disposition, l'un après l'autre : dans la disposition Pattern, le Browser, le Channel Rack, le Piano roll, la Playlist, le Mixer et la barre d'aide. `Retour`, `Suiv.` et `Passer le tour` permettent de s'y déplacer. Après la carte de bienvenue du premier lancement, LYNX SHARE propose la visite une fois.
+
+Le Guide des outils est aussi dans la palette de commandes (`?`). Il n'a pas de touche, donc les touches de FL Studio restent comme elles sont ; vous pouvez lui en donner une dans l'éditeur de raccourcis.
+
 ## À savoir
 
 - Tant que vous ne déplacez, ne redimensionnez ni ne détachez rien, les fenêtres reprennent leurs places par défaut chaque fois que la fenêtre principale change de taille. Ensuite, votre disposition est mémorisé et suit la taille de la fenêtre.
 - `F12` ferme les fenêtres de plugins, de réglages de canal et d'outils. Il ne ferme pas les cinq fenêtres principales.
 - Tant que le piano du clavier de saisie est activé (`Ctrl+T`), les touches de lettres jouent des notes et la plupart des raccourcis à une lettre sont suspendus.
-- `Vue › Style de disposition` passe du flux par patterns (par défaut) au flux par lancement de clips, qui ajoute une grille de clips à côté de la Playlist.
+- `Vue › Style de disposition` passe de la disposition Pattern (par défaut) à la disposition par lancement de clips, qui ajoute une grille de clips à côté de la Playlist.
 
 ## Voir aussi
 

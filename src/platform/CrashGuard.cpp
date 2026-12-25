@@ -1,4 +1,5 @@
 #include "platform/CrashGuard.h"
+#include "core/Utf8Path.h"
 #include "platform/CvWait.h"
 #include "core/CrashReport.h"
 
@@ -7,10 +8,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <csignal>
 #include <cstdlib>
 #include <cerrno>
 #include <cstring>
 #include <ctime>
+#include <cwctype>
 #include <deque>
 #include <exception>
 #include <map>
@@ -32,6 +35,8 @@
  #include <windows.h>
  #include <dbghelp.h>
  #include <mmsystem.h>
+ #include <tlhelp32.h>
+ #include <intrin.h>
 #else
  #include <signal.h>
  #include <fcntl.h>
@@ -119,6 +124,21 @@ void setCurrentFrame (GuardFrame* f) noexcept { tlsFrame = f; }
 std::atomic<int> guardState { 0 }; // 0 = not installed, 1 = being installed, 2 = installed
 struct sigaction previousAction[guardedCount];
 const void* ownImage = nullptr; // where LYNX's executable (LYNX's and JUCE's code) is loaded
+// Issue #359 (round 190th): the process that installed the handlers. A plugin's child process that does not exec (JUCE's
+// web view run in the forked copy) keeps LYNX's handlers: there a fault must not reach LYNX's crash handler (or jump back
+// into the guarded call: two LYNXes) and SIGTERM must not go into LYNX's own end-signal pipe (which the parent reads:
+// LYNX took the child's SIGTERM as its own and ended, and the child lived on, its parent waiting for it).
+pid_t ownerPid = 0;
+bool inForkedCopy() noexcept { return ownerPid != 0 && ::getpid() != ownerPid; } // (async-signal-safe)
+void defaultActionInChild (int sig, const siginfo_t* info) noexcept
+{
+    struct sigaction fallback {};
+    fallback.sa_handler = SIG_DFL;
+    sigemptyset (&fallback.sa_mask);
+    sigaction (sig, &fallback, nullptr);
+    if (info == nullptr || info->si_code <= 0)
+        raise (sig); // (sent, not a fault of an instruction: a fault happens again on return)
+}
 
 // A fault the kernel raised for an instruction of this thread (not a signal sent by kill / raise / sigqueue)
 bool synchronousFault (const siginfo_t* info) noexcept
@@ -416,6 +436,11 @@ void passOn (int sig, siginfo_t* info, void* context) noexcept
 
 void onFault (int sig, siginfo_t* info, void* context)
 {
+    if (inForkedCopy())
+    {
+        defaultActionInChild (sig, info);
+        return;
+    }
     const auto savedErrno = errno;
     if (auto* frame = currentFrame(); frame != nullptr && frame->handling == 0 && synchronousFault (info))
     {
@@ -447,6 +472,7 @@ void installFaultGuard() noexcept
             sched_yield();
         return;
     }
+    ownerPid = ::getpid();
     Dl_info self {};
     if (dladdr (reinterpret_cast<const void*> (&installFaultGuard), &self) != 0)
         ownImage = self.dli_fbase;
@@ -540,22 +566,22 @@ std::vector<std::pair<std::string, std::string>> sessionInfo; // "info.<key>=val
 std::vector<std::string> sessionPlugins;                       // "plugin=" lines: third-party plugins loaded
 constexpr std::size_t maxSteps = 60; // (round 159: the crash report sends the last 60; was 10)
 
-std::FILE* openUtf8 (const std::string& path, const char* mode)
+// Round 190rf (ThreadSanitizer): std::localtime's result is one buffer for the process; the hang watch's thread and the
+// message thread both stamp lines (Windows' is per thread)
+const std::tm* localTime (std::time_t now, std::tm& parts) noexcept
 {
 #if defined(_WIN32)
-    const auto n = MultiByteToWideChar (CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
-    if (n <= 0)
+    if (const auto* t = std::localtime (&now))
+        parts = *t;
+    else
         return nullptr;
-    std::wstring wide ((std::size_t) n, L'\0');
-    MultiByteToWideChar (CP_UTF8, 0, path.c_str(), -1, wide.data(), n);
-    std::wstring wmode;
-    for (const char* m = mode; *m != 0; ++m)
-        wmode += (wchar_t) *m;
-    return _wfopen (wide.c_str(), wmode.c_str());
+    return &parts;
 #else
-    return std::fopen (path.c_str(), mode);
+    return localtime_r (&now, &parts);
 #endif
 }
+
+std::FILE* openUtf8 (const std::string& path, const char* mode) { return upath::openFile (path, mode); }
 
 void writeSession() // sessionLock held
 {
@@ -600,7 +626,7 @@ void note (const std::string& step) noexcept
             return;
         char stamp[32] = {};
         const auto now = std::time (nullptr);
-        if (const auto* t = std::localtime (&now))
+        if (std::tm parts {}; const auto* t = localTime (now, parts))
             std::strftime (stamp, sizeof (stamp), "%H:%M:%S ", t);
         std::string line = stamp + step;
         for (auto& c : line)
@@ -1075,6 +1101,149 @@ std::vector<std::uintptr_t> sampleThread (HANDLE) { return {}; }
 
 } // namespace
 
+#if defined(LYNX_UNWIND) && ! defined(LYNX_EXPORT_VERSION)
+ #define LYNX_WIN_THREAD_GUARD 1
+// Round 190oh (plugin host review): round 190gg's guard for faults on a hosted plugin's OWN threads, on Windows. A thread
+// the plugin started (its renderer, a disk streamer, a licence check) runs no LYNX call, so call() cannot catch its
+// fault and it reached the crash handler: LYNX ended. Windows calls the top-level filter (JUCE's, then onCrash) only
+// for a fault nobody handled — after the plugin's own handlers (copy protections that fault on purpose and handle it
+// are never touched here). parkWindowsPluginThread, the first thing onCrash does, then parks the thread for good when
+// ALL of: the fault is one that may be caught at all (crashreport::editorFaultCatchable: not a heap corruption, a stack
+// overflow or a fail-fast); the thread's frames walk to its first frame in ntdll; no frame is LYNX's executable; and the
+// first frame outside Windows' own modules is in a module given to watchPluginModule (the plugin's file, or a file in
+// its bundle folder). The app then switches every instance of that plugin off (engine/PluginHost.h,
+// switchOffPluginsOfThreadFaults), as on Linux / macOS. Anything else goes on to the crash file as before.
+namespace
+{
+constexpr int winWatchedCapacity = 128;
+struct WinWatched
+{
+    wchar_t path[1024] {};
+    char utf8[1024] {};
+    std::atomic<int> ready { 0 };
+};
+WinWatched winWatched[winWatchedCapacity];
+std::atomic<int> winWatchedCount { 0 };
+
+struct WinThreadFault
+{
+    std::atomic<int> module { -1 };
+    std::atomic<std::uint32_t> code { 0 };
+    std::atomic<std::uintptr_t> offset { 0 };
+};
+constexpr int winThreadFaultCapacity = 16;
+WinThreadFault winThreadFaults[winThreadFaultCapacity];
+std::atomic<int> winThreadFaultTotal { 0 };
+std::atomic<int> winThreadFaultChecking { 0 };
+
+// the watched module `path` is (its file, or a file in its bundle folder; case and slash kind ignored), -1 = none
+int winWatchedModuleOf (const wchar_t* path) noexcept
+{
+    const auto same = [] (wchar_t a, wchar_t b) {
+        if (a == L'/')
+            a = L'\\';
+        if (b == L'/')
+            b = L'\\';
+        return std::towupper ((std::wint_t) a) == std::towupper ((std::wint_t) b);
+    };
+    const auto count = std::min (winWatchedCount.load (std::memory_order_acquire), winWatchedCapacity);
+    for (int i = 0; i < count; ++i)
+    {
+        if (winWatched[i].ready.load (std::memory_order_acquire) != 1)
+            continue;
+        const wchar_t* w = winWatched[i].path;
+        std::size_t k = 0;
+        while (w[k] != 0 && path[k] != 0 && same (w[k], path[k]))
+            ++k;
+        if (w[k] == 0 && (path[k] == 0 || path[k] == L'\\' || path[k] == L'/'))
+            return i;
+    }
+    return -1;
+}
+
+// a module of Windows itself (System32, SysWOW64, WinSxS...), as the editor guard's systemModule
+bool winSystemModule (const wchar_t* path) noexcept
+{
+    wchar_t windows[MAX_PATH] = {};
+    const auto n = GetWindowsDirectoryW (windows, MAX_PATH);
+    return n > 0 && n < MAX_PATH && CompareStringOrdinal (path, (int) n, windows, (int) n, TRUE) == CSTR_EQUAL;
+}
+
+// the frames of `context` (SEH frame: a broken stack ends the walk, no C++ objects here)
+int unwindGuarded (const CONTEXT& context, std::uintptr_t* frames, int capacity) noexcept
+{
+    __try
+    {
+        return unwind (context, frames, capacity);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        return 0;
+    }
+}
+
+bool parkWindowsPluginThread (EXCEPTION_POINTERS* ep) noexcept
+{
+    if (ep == nullptr || ep->ExceptionRecord == nullptr || ep->ContextRecord == nullptr
+        || winWatchedCount.load (std::memory_order_acquire) == 0)
+        return false;
+    const auto code = (std::uint32_t) ep->ExceptionRecord->ExceptionCode;
+    if (! crashreport::editorFaultCatchable (code) || ! walksToThreadStart (*ep->ContextRecord))
+        return false;
+    auto idle = 0;
+    if (! winThreadFaultChecking.compare_exchange_strong (idle, 1))
+        return false; // (another fault is being looked at: the crash handler)
+    static std::uintptr_t frames[256]; // (one checker at a time: the flag above)
+    const auto count = unwindGuarded (*ep->ContextRecord, frames, 256);
+    const auto self = GetModuleHandleW (nullptr);
+    int watchedIndex = -1, blamed = -1;
+    std::uintptr_t blamedBase = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        HMODULE module = nullptr;
+        if (! GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                  reinterpret_cast<LPCWSTR> (frames[i]), &module) || module == nullptr)
+        {
+            if (blamed < 0)
+                break; // generated code before any module: nobody to blame
+            continue;
+        }
+        if (module == self)
+        {
+            watchedIndex = -1; // a LYNX frame anywhere on the thread: LYNX's own thread (or a LYNX call): a crash
+            blamed = count;
+            break;
+        }
+        static wchar_t path[1024];
+        if (GetModuleFileNameW (module, path, 1024) == 0)
+            continue;
+        if (blamed < 0 && ! winSystemModule (path))
+        {
+            blamed = i;
+            blamedBase = (std::uintptr_t) module;
+            watchedIndex = winWatchedModuleOf (path);
+            if (watchedIndex < 0)
+                break; // a module nobody watches: the crash handler
+        }
+    }
+    if (watchedIndex < 0 || blamed < 0 || blamed >= count)
+    {
+        winThreadFaultChecking.store (0);
+        return false;
+    }
+    const auto n = winThreadFaultTotal.load (std::memory_order_relaxed);
+    auto& slot = winThreadFaults[n % winThreadFaultCapacity];
+    slot.module.store (watchedIndex, std::memory_order_relaxed);
+    slot.code.store (code, std::memory_order_relaxed);
+    slot.offset.store (frames[blamed] - blamedBase, std::memory_order_relaxed);
+    winThreadFaultTotal.store (n + 1, std::memory_order_release);
+    winThreadFaultChecking.store (0);
+    for (;;) // parked for good: the thread is the plugin's; whatever it held stays held
+        Sleep (INFINITE);
+}
+} // namespace
+#endif
+
 std::string describeAddress (const void* address)
 {
 #if defined(_WIN32)
@@ -1305,14 +1474,46 @@ void watchPluginModule (const std::string& fileUtf8) noexcept
     watchedCount.store (count + 1, std::memory_order_release);
     if (guardState.load (std::memory_order_acquire) != 2)
         installFaultGuard(); // (the handler that parks the thread; hardenSignals installs it in the app anyway)
+#elif defined(LYNX_WIN_THREAD_GUARD)
+    // round 190oh: Windows (an absolute path: a drive letter or a UNC path; the slashes kept as given)
+    if (fileUtf8.size() < 3 || fileUtf8.size() >= sizeof (WinWatched::utf8) || ! (fileUtf8[1] == ':' || (fileUtf8[0] == '\\' && fileUtf8[1] == '\\')))
+        return;
+    auto path = fileUtf8;
+    while (path.size() > 3 && (path.back() == '/' || path.back() == '\\'))
+        path.pop_back();
+    wchar_t wide[1024] = {};
+    if (MultiByteToWideChar (CP_UTF8, 0, path.c_str(), -1, wide, 1024) == 0)
+        return;
+    static std::mutex writers;
+    const std::lock_guard<std::mutex> lock (writers);
+    const auto count = winWatchedCount.load (std::memory_order_relaxed);
+    for (int i = 0; i < count; ++i)
+        if (path == winWatched[i].utf8)
+            return;
+    if (count >= winWatchedCapacity)
+        return;
+    std::memcpy (winWatched[count].utf8, path.c_str(), path.size() + 1);
+    std::memcpy (winWatched[count].path, wide, sizeof (wide));
+    winWatched[count].ready.store (1, std::memory_order_release);
+    winWatchedCount.store (count + 1, std::memory_order_release);
 #else
     (void) fileUtf8;
 #endif
 }
 
+bool parkFaultingPluginThread (void* exceptionPointers) noexcept
+{
+#if defined(LYNX_WIN_THREAD_GUARD)
+    return parkWindowsPluginThread (static_cast<EXCEPTION_POINTERS*> (exceptionPointers)); // (returns only when it did not park)
+#else
+    (void) exceptionPointers;
+    return false;
+#endif
+}
+
 bool pluginThreadFaultsCaught() noexcept
 {
-#if defined(LYNX_PLUGIN_THREAD_GUARD) && (defined(__x86_64__) || defined(__aarch64__))
+#if (defined(LYNX_PLUGIN_THREAD_GUARD) && (defined(__x86_64__) || defined(__aarch64__))) || defined(LYNX_WIN_THREAD_GUARD)
     return true;
 #else
     return false;
@@ -1323,6 +1524,8 @@ int pluginThreadFaultCount() noexcept
 {
 #if defined(LYNX_PLUGIN_THREAD_GUARD)
     return threadFaultTotal.load (std::memory_order_acquire);
+#elif defined(LYNX_WIN_THREAD_GUARD)
+    return winThreadFaultTotal.load (std::memory_order_acquire);
 #else
     return 0;
 #endif
@@ -1346,6 +1549,25 @@ std::vector<PluginThreadFault> pluginThreadFaults()
         std::snprintf (offset, sizeof (offset), "+0x%llx", (unsigned long long) slot.offset.load (std::memory_order_relaxed));
         auto name = f.module;
         if (const auto slash = name.find_last_of ('/'); slash != std::string::npos)
+            name = name.substr (slash + 1);
+        f.where = name + offset;
+        list.push_back (std::move (f));
+    }
+#elif defined(LYNX_WIN_THREAD_GUARD)
+    const auto total = winThreadFaultTotal.load (std::memory_order_acquire);
+    for (int i = std::max (0, total - winThreadFaultCapacity); i < total; ++i)
+    {
+        const auto& slot = winThreadFaults[i % winThreadFaultCapacity];
+        const auto module = slot.module.load (std::memory_order_relaxed);
+        if (module < 0 || module >= winWatchedCapacity)
+            continue;
+        PluginThreadFault f;
+        f.module = winWatched[module].utf8;
+        f.code = slot.code.load (std::memory_order_relaxed);
+        char offset[40];
+        std::snprintf (offset, sizeof (offset), "+0x%llx", (unsigned long long) slot.offset.load (std::memory_order_relaxed));
+        auto name = f.module;
+        if (const auto slash = name.find_last_of ("/\\"); slash != std::string::npos)
             name = name.substr (slash + 1);
         f.where = name + offset;
         list.push_back (std::move (f));
@@ -1644,7 +1866,11 @@ struct HangWatch
 };
 HangWatch& hangWatch()
 {
-    static HangWatch w;
+    // round 190rf (crash reports 0.1.29 / 0.1.30 / 0.1.31, Linux: abort at exit): kept for the process' life, never
+    // destroyed. A process that ends through exit() without LYNX's own shutdown (Xlib's after the X server went away,
+    // any exit() call) ran the static's destructor while its thread still ran: ~std::thread of a joinable thread is
+    // std::terminate. Only stopHangWatch() ends the thread.
+    static HangWatch& w = *new HangWatch;
     return w;
 }
 
@@ -1658,12 +1884,56 @@ std::int64_t nowMs()
 // allocates nothing here); the watcher waits for them
 std::atomic<int> sampledCount { -1 };
 void* sampledFrames[64];
+#if defined(__linux__) && defined(__aarch64__)
+// Round 190oy (Linux arm64): on GitHub's arm64 runner (a VM) a thread spinning on the clock was sampled inside the vDSO
+// every time, and backtrace() stopped there (the hang file held the one frame "linux-vdso.so.1+0x584"). A sample that
+// short is completed from the interrupted registers instead: the PC, the link register (the vDSO function is a leaf),
+// then the chain of AArch64 frame records (x29 -> {caller's x29, return address}; GCC keeps them in non-leaf functions
+// by default). Each record must lie above the last one (the first at or above the interrupted stack pointer) and inside
+// the thread's stack, so the walk reads nothing but that stack.
+std::uintptr_t sampledStackTop = 0; // the sampled (UI) thread's stack end, from startHangWatch (0: unknown)
+void onSampleSignal (int, siginfo_t*, void* context)
+{
+    const auto kept = errno; // (round 190rf: as below)
+    auto n = backtrace (sampledFrames, 64);
+    if (n < 5 && context != nullptr) // (fewer than 3 frames beyond the handler and the trampoline)
+    {
+        const auto& mc = static_cast<const ucontext_t*> (context)->uc_mcontext;
+        // return addresses can carry a pointer-authentication code in their top bits (CPUs with PAC; seen on the arm
+        // runner): user addresses on Linux arm64 have 48 bits
+        const auto strip = [] (std::uint64_t a) { return reinterpret_cast<void*> (a & ((std::uint64_t (1) << 48) - 1)); };
+        n = 2; // (sampleThread drops the first two: the handler and the trampoline)
+        sampledFrames[n++] = reinterpret_cast<void*> (mc.pc);
+        if (mc.regs[30] != 0)
+            sampledFrames[n++] = strip (mc.regs[30]);
+        const auto sp = (std::uintptr_t) mc.sp;
+        auto fp = (std::uintptr_t) mc.regs[29], last = sp - 1; // (the interrupted function's own record can be at sp)
+        const auto top = sampledStackTop != 0 ? sampledStackTop : sp + (1u << 20);
+        while (n < 64 && fp > last && fp + 16 <= top && (fp & 15u) == 0)
+        {
+            const auto* record = reinterpret_cast<const std::uintptr_t*> (fp);
+            const auto ret = record[1];
+            if (ret == 0)
+                break;
+            if (n == 3 || strip (ret) != sampledFrames[n - 1]) // (the link register already gave the first caller)
+                sampledFrames[n++] = strip (ret);
+            last = fp;
+            fp = record[0];
+        }
+    }
+    sampledCount.store (n, std::memory_order_release);
+    errno = kept;
+}
+#else
 void onSampleSignal (int)
 {
+    const auto kept = errno; // (round 190rf, ThreadSanitizer: the interrupted code may be about to read its own errno)
     sampledCount.store (backtrace (sampledFrames, 64), std::memory_order_release);
+    errno = kept;
 }
+#endif
 
-std::vector<std::uintptr_t> sampleThread (pthread_t thread)
+std::vector<std::uintptr_t> sampleOnce (pthread_t thread)
 {
     sampledCount.store (-1);
     if (pthread_kill (thread, SIGPROF) != 0)
@@ -1676,13 +1946,30 @@ std::vector<std::uintptr_t> sampleThread (pthread_t thread)
         frames.push_back ((std::uintptr_t) sampledFrames[i]);
     return frames;
 }
+
+std::vector<std::uintptr_t> sampleThread (pthread_t thread)
+{
+    // Round 190oy (Linux arm64): GitHub's arm64 runner sampled only 2 frames of a thread spinning on the clock (most
+    // likely the signal landed in the vDSO's clock_gettime, which the unwinder can't leave there). A stack shorter than
+    // 3 frames is sampled again, up to 5 times 10 ms apart, and the longest one is kept; a full first sample (x86) is
+    // kept as it is
+    auto frames = sampleOnce (thread);
+    for (int retry = 0; retry < 5 && frames.size() < 3; ++retry)
+    {
+        std::this_thread::sleep_for (std::chrono::milliseconds (10));
+        auto again = sampleOnce (thread);
+        if (again.size() > frames.size())
+            frames = std::move (again);
+    }
+    return frames;
+}
 #endif
 
 std::string timeStamp (const char* format)
 {
     char stamp[40] = {};
     const auto now = std::time (nullptr);
-    if (const auto* t = std::localtime (&now))
+    if (std::tm parts {}; const auto* t = localTime (now, parts))
         std::strftime (stamp, sizeof (stamp), format, t);
     return stamp;
 }
@@ -1754,11 +2041,46 @@ int endSignalPipe[2] = { -1, -1 };
 
 void onEndSignal (int sig)
 {
+    if (inForkedCopy())
+    {
+        defaultActionInChild (sig, nullptr); // (a plugin's forked copy ends as it would have without LYNX)
+        return;
+    }
     // async-signal-safe: only write(); the thread below notes it (the note takes a lock and allocates)
     const auto byte = (unsigned char) sig;
     if (endSignalPipe[1] >= 0)
         (void) ::write (endSignalPipe[1], &byte, 1);
 }
+
+// pthread_atfork's child handler (issue #359, round 190th): a plugin's child process that does not exec at once (JUCE's
+// web view in the forked copy, a helper thread of a library) has LYNX's crash handler, LYNX's plugin-call guard and
+// LYNX's SIGTERM / SIGHUP / SIGPIPE handlers: back to the default action there, as in a process LYNX did not start.
+// (exec resets them anyway; async-signal-safe: sigaction only)
+sigset_t startMask; // the message thread's signal mask as LYNX started (hardenSignals); empty unless LYNX's parent set one
+bool startMaskKept = false;
+
+void resetHandlersInForkedChild()
+{
+    // and the signal mask LYNX started with: a library may have blocked signals on the forking thread for good (libjack's
+    // jack_client_open blocks SIGPIPE; DeviceGuard puts the message thread's back, this covers every other thread)
+    if (startMaskKept)
+        sigprocmask (SIG_SETMASK, &startMask, nullptr);
+    for (const auto sig : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTERM, SIGHUP, SIGPIPE })
+    {
+        struct sigaction current {};
+        // (rollup 0.1.33 step 30) SIGPIPE also when it is ignored: a library may set SIG_IGN after LYNX's start (CI's step
+        // "Plugin child processes" found SIGPIPE ignored in the test plugin's child, while the self-test's probe children,
+        // started earlier by the same build, had it caught), and an ignored signal stays ignored through the child's exec
+        if (sigaction (sig, nullptr, &current) != 0 || current.sa_handler == SIG_DFL || (current.sa_handler == SIG_IGN && sig != SIGPIPE))
+            continue;
+        struct sigaction fallback {};
+        fallback.sa_handler = SIG_DFL;
+        sigemptyset (&fallback.sa_mask);
+        sigaction (sig, &fallback, nullptr);
+    }
+}
+
+void brokenPipe (int) {} // (quietBrokenPipes)
 
 std::string endSignalStep (int sig)
 {
@@ -1771,6 +2093,12 @@ std::string endSignalStep (int sig)
 
 void hardenSignals() noexcept
 {
+#if defined(_WIN32)
+    // round 190rp: abort() ended the process with exit code 3 and nothing written; now it raises an exception the crash
+    // handler (the top-level filter) gets, with this thread's stack
+    ::signal (SIGABRT, [] (int) { RaiseException (abortExceptionCode, EXCEPTION_NONCONTINUABLE, 0, nullptr); });
+    _set_abort_behavior (0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#endif
 #if ! defined(_WIN32)
     try
     {
@@ -1793,7 +2121,23 @@ void hardenSignals() noexcept
         // round 190dt: the plugin-call guard (call()), on top of the crash handler it passes LYNX's own faults to
         installFaultGuard();
 
-        if (endSignalPipe[0] < 0 && ::pipe (endSignalPipe) == 0)
+        // issue #359: the forked copies of plugins (and LYNX's own) start without LYNX's crash and end-signal handlers
+        static std::once_flag atFork;
+        std::call_once (atFork, [] {
+            startMaskKept = pthread_sigmask (SIG_SETMASK, nullptr, &startMask) == 0;
+            pthread_atfork (nullptr, nullptr, resetHandlersInForkedChild);
+        });
+        // SIGPIPE caught (not ignored) in every mode, before anything blocks or unblocks it: a write to a reader that went
+        // away fails with EPIPE instead of ending LYNX
+        quietBrokenPipes();
+
+        // (close-on-exec: a plugin's helper program must not hold LYNX's end-signal pipe, round 190th)
+ #if defined(__APPLE__)
+        if (endSignalPipe[0] < 0 && ::pipe (endSignalPipe) == 0 && ::fcntl (endSignalPipe[0], F_SETFD, FD_CLOEXEC) == 0
+            && ::fcntl (endSignalPipe[1], F_SETFD, FD_CLOEXEC) == 0)
+ #else
+        if (endSignalPipe[0] < 0 && ::pipe2 (endSignalPipe, O_CLOEXEC) == 0)
+ #endif
         {
             std::thread ([] {
                 unsigned char byte = 0;
@@ -1822,6 +2166,23 @@ void hardenSignals() noexcept
 #endif
 }
 
+void quietBrokenPipes() noexcept
+{
+#if ! defined(_WIN32)
+    struct sigaction current {};
+    // (rollup 0.1.33 step 30) an inherited SIG_IGN is replaced too: LYNX itself behaves the same (EPIPE either way), and every
+    // program LYNX or a plugin starts, by fork, vfork or posix_spawn, gets SIGPIPE's default action through exec
+    if (::sigaction (SIGPIPE, nullptr, &current) == 0 && (current.sa_handler == SIG_DFL || current.sa_handler == SIG_IGN))
+    {
+        struct sigaction action {};
+        action.sa_handler = brokenPipe;
+        sigemptyset (&action.sa_mask);
+        action.sa_flags = SA_RESTART;
+        ::sigaction (SIGPIPE, &action, nullptr);
+    }
+#endif
+}
+
 void startHangWatch (const std::string& folderUtf8, int stallMs) noexcept
 {
     try
@@ -1843,9 +2204,26 @@ void startHangWatch (const std::string& folderUtf8, int stallMs) noexcept
             void* warm[4];
             backtrace (warm, 4); // (loads the unwinder now, not inside the signal handler)
             struct sigaction action {};
+  #if defined(__linux__) && defined(__aarch64__)
+            {
+                pthread_attr_t attr;
+                if (pthread_getattr_np (pthread_self(), &attr) == 0)
+                {
+                    void* base = nullptr;
+                    std::size_t size = 0;
+                    if (pthread_attr_getstack (&attr, &base, &size) == 0)
+                        sampledStackTop = (std::uintptr_t) base + size;
+                    pthread_attr_destroy (&attr);
+                }
+            }
+            action.sa_sigaction = onSampleSignal;
+            sigemptyset (&action.sa_mask);
+            action.sa_flags = SA_RESTART | SA_SIGINFO;
+  #else
             action.sa_handler = onSampleSignal;
             sigemptyset (&action.sa_mask);
             action.sa_flags = SA_RESTART;
+  #endif
             sigaction (SIGPROF, &action, nullptr);
         }
  #endif
@@ -1859,6 +2237,38 @@ void heartbeat() noexcept
 {
     hangWatch().lastBeat.store (nowMs());
 }
+
+#if defined(__linux__) || defined(__FreeBSD__)
+namespace
+{
+void (*displayLostHook)() = nullptr;
+
+int onDisplayIoError (void*)
+{
+    static std::atomic<bool> once { false };
+    if (! once.exchange (true))
+    {
+        note ("the display connection was lost (the X server went away): LYNX ends");
+        if (displayLostHook != nullptr)
+            displayLostHook();
+    }
+    exitNow (1);
+}
+} // namespace
+
+void watchDisplayConnection (void (*lost)()) noexcept
+{
+    using Handler = int (*) (void*);
+    using SetHandler = Handler (*) (Handler);
+    displayLostHook = lost;
+    // (libX11 as JUCE loaded it: nothing happens in a process that never opened a display)
+    if (auto* xlib = dlopen ("libX11.so.6", RTLD_LAZY | RTLD_LOCAL | RTLD_NOLOAD))
+        if (auto set = (SetHandler) dlsym (xlib, "XSetIOErrorHandler"))
+            set (onDisplayIoError);
+}
+#else
+void watchDisplayConnection (void (*)()) noexcept {}
+#endif
 
 void stopHangWatch() noexcept
 {
@@ -1998,7 +2408,7 @@ void writeProfileWindow (const std::string& file, double fromS, double toS, long
             v.resize (count);
         return v;
     };
-    auto* out = std::fopen (file.c_str(), "ab");
+    auto* out = openUtf8 (file, "ab"); // (round 190vi: UTF-8 path, _wfopen on Windows)
     if (out == nullptr)
         return;
     std::fprintf (out, "=== window %.1f-%.1f s: %ld ticks, message thread CPU %.1f %% (shares below: by CPU cycles)\n", fromS, toS, ticks, cpuPercent);
@@ -2184,7 +2594,7 @@ void startMainProfiler (const std::string& fileUtf8, int intervalUs, int windowS
         DuplicateHandle (GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &p.uiThread,
                          THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
         p.stackBase = (std::uintptr_t) reinterpret_cast<NT_TIB*> (NtCurrentTeb())->StackBase;
-        if (auto* out = std::fopen (p.file.c_str(), "wb"))
+        if (auto* out = openUtf8 (p.file, "wb"))
         {
             std::fprintf (out, "LYNX message-thread profile: a sample every %d us while the thread runs, windows of %d s\n", p.intervalUs, p.windowS);
             std::fclose (out);
@@ -2217,6 +2627,283 @@ void stopMainProfiler() noexcept
         p.uiThread = nullptr;
     }
     catch (...) {}
+#endif
+}
+
+// --- wall-clock stall sampler (round 190os) ------------------------------------------------------------------------
+
+namespace
+{
+struct StallSampler
+{
+    std::mutex lock;
+    std::condition_variable wake;
+    std::thread thread;
+    bool quit = false;
+    int intervalUs = 2000;
+    const std::atomic<int>* tag = nullptr;
+#if defined(LYNX_UNWIND)
+    struct Watched
+    {
+        HANDLE handle = nullptr;
+        unsigned id = 0;
+        std::string name;
+        std::uintptr_t stackBase = 0, start = 0; // its stack's top (TEB) and start address (a driver's thread: its module)
+        bool stacks = false;                     // sampled with its stack (else its cycles only, and its stack while busy)
+        bool audio = false;                      // an audio thread (never suspended)
+        int priority = 0;
+        ULONG64 lastCycles = 0, lastCycles0 = 0;
+    };
+    std::vector<Watched> threads;
+    struct Sample
+    {
+        double ms = 0.0;
+        int tag = 0;
+        std::uint64_t processCycles = 0;
+        std::vector<std::pair<int, std::uint64_t>> cycles;                 // (thread index, cycles since the last sample)
+        std::vector<std::pair<int, std::vector<std::uintptr_t>>> stacks; // (thread index, frames)
+    };
+    std::vector<Sample> samples;
+    double qpcToMs = 0.0;
+    std::uint64_t busyCycles = 0;
+    std::uint64_t tsc0 = 0, tsc1 = 0;
+    double ms0 = 0.0, ms1 = 0.0;
+#endif
+};
+StallSampler& stallSampler()
+{
+    static StallSampler s;
+    return s;
+}
+
+#if defined(LYNX_UNWIND)
+double stallNowMs (const StallSampler& s)
+{
+    LARGE_INTEGER c {};
+    QueryPerformanceCounter (&c);
+    return (double) c.QuadPart * s.qpcToMs; // (the clock of juce::Time::getMillisecondCounterHiRes on Windows)
+}
+
+void stallLoop()
+{
+    auto& s = stallSampler();
+    SetThreadPriority (GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    timeBeginPeriod (1);
+    std::vector<std::uint8_t> stackCopy;
+    ULONG64 lastProcess = 0;
+    QueryProcessCycleTime (GetCurrentProcess(), &lastProcess);
+    for (;;)
+    {
+        {
+            std::unique_lock<std::mutex> l (s.lock);
+            if (s.wake.wait_for (l, std::chrono::microseconds (s.intervalUs), [&s] { return s.quit; }))
+                break;
+        }
+        if (s.samples.size() >= 200000)
+            continue;
+        StallSampler::Sample sample;
+        sample.ms = stallNowMs (s);
+        sample.tag = s.tag != nullptr ? s.tag->load (std::memory_order_relaxed) : 0;
+        ULONG64 process = 0;
+        QueryProcessCycleTime (GetCurrentProcess(), &process);
+        sample.processCycles = process - lastProcess;
+        lastProcess = process;
+        for (int i = 0; i < (int) s.threads.size(); ++i)
+        {
+            auto& t = s.threads[(std::size_t) i];
+            ULONG64 cycles = 0;
+            if (! QueryThreadCycleTime (t.handle, &cycles))
+                continue;
+            if (cycles != t.lastCycles)
+                sample.cycles.emplace_back (i, cycles - t.lastCycles);
+            t.lastCycles = cycles;
+            // (the threads asked for always; any other thread that ran at least ~0.2 ms since the last sample, except the
+            // audio threads, which are never suspended here)
+            const auto busy = cycles - t.lastCycles0 > s.busyCycles && ! t.audio;
+            t.lastCycles0 = cycles;
+            if ((t.stacks || busy) && t.stackBase != 0)
+                if (auto frames = sampleByCopy (t.handle, t.stackBase, stackCopy); ! frames.empty())
+                {
+                    if (frames.size() > 28)
+                        frames.resize (28);
+                    sample.stacks.emplace_back (i, std::move (frames));
+                }
+        }
+        s.samples.push_back (std::move (sample));
+    }
+    timeEndPeriod (1);
+}
+
+// a thread's stack top (from its TEB) and start address, through ntdll's NtQueryInformationThread
+void threadFacts (HANDLE thread, std::uintptr_t& stackBase, std::uintptr_t& start)
+{
+    using Query = LONG (WINAPI*) (HANDLE, int, void*, ULONG, ULONG*);
+    static const auto query = reinterpret_cast<Query> (reinterpret_cast<void*> (GetProcAddress (GetModuleHandleW (L"ntdll.dll"), "NtQueryInformationThread")));
+    stackBase = start = 0;
+    if (query == nullptr)
+        return;
+    struct BasicInformation
+    {
+        LONG exitStatus;
+        void* tebBaseAddress;
+        void* uniqueProcess;
+        void* uniqueThread;
+        ULONG_PTR affinityMask;
+        LONG priority, basePriority;
+    } basic {};
+    if (query (thread, 0 /* ThreadBasicInformation */, &basic, sizeof (basic), nullptr) >= 0 && basic.tebBaseAddress != nullptr)
+        stackBase = (std::uintptr_t) reinterpret_cast<const NT_TIB*> (basic.tebBaseAddress)->StackBase;
+    void* address = nullptr;
+    if (query (thread, 9 /* ThreadQuerySetWin32StartAddress */, &address, sizeof (address), nullptr) >= 0)
+        start = (std::uintptr_t) address;
+}
+#endif
+} // namespace
+
+void startStallSampler (const std::vector<std::string>& stackNames, int intervalUs, const std::atomic<int>* tag) noexcept
+{
+#if defined(LYNX_UNWIND)
+    try
+    {
+        auto& s = stallSampler();
+        if (s.thread.joinable())
+            return;
+        LARGE_INTEGER f {};
+        QueryPerformanceFrequency (&f);
+        s.qpcToMs = 1000.0 / (double) f.QuadPart;
+        s.intervalUs = std::max (500, intervalUs);
+        s.tag = tag;
+        s.quit = false;
+        s.samples.clear();
+        s.samples.reserve (16384);
+        for (auto& t : s.threads)
+            CloseHandle (t.handle);
+        s.threads.clear();
+        using GetDescription = HRESULT (WINAPI*) (HANDLE, PWSTR*);
+        static const auto getDescription = (GetDescription) (void*) GetProcAddress (GetModuleHandleW (L"kernel32.dll"), "GetThreadDescription");
+        const auto self = GetCurrentThreadId();
+        const auto snapshot = CreateToolhelp32Snapshot (TH32CS_SNAPTHREAD, 0);
+        if (snapshot == INVALID_HANDLE_VALUE)
+            return;
+        THREADENTRY32 entry {};
+        entry.dwSize = sizeof (entry);
+        for (auto ok = Thread32First (snapshot, &entry); ok; ok = Thread32Next (snapshot, &entry))
+        {
+            if (entry.th32OwnerProcessID != GetCurrentProcessId())
+                continue;
+            StallSampler::Watched t;
+            t.id = entry.th32ThreadID;
+            t.handle = OpenThread (THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, t.id);
+            if (t.handle == nullptr)
+                continue;
+            if (getDescription != nullptr)
+            {
+                PWSTR text = nullptr;
+                if (SUCCEEDED (getDescription (t.handle, &text)) && text != nullptr)
+                {
+                    t.name = narrow (text);
+                    LocalFree (text);
+                }
+            }
+            threadFacts (t.handle, t.stackBase, t.start);
+            t.priority = GetThreadPriority (t.handle);
+            t.audio = t.name.find ("LYNX worker") != std::string::npos || t.name.find ("LYNX audio") != std::string::npos
+                      || t.name.find ("render-ahead") != std::string::npos || t.priority >= THREAD_PRIORITY_TIME_CRITICAL;
+            t.stacks = t.id == self;
+            for (const auto& n : stackNames)
+                t.stacks = t.stacks || (! n.empty() && t.name.find (n) != std::string::npos);
+            QueryThreadCycleTime (t.handle, &t.lastCycles);
+            t.lastCycles0 = t.lastCycles;
+            if (t.id == self)
+                t.name = "(message thread) " + t.name;
+            s.threads.push_back (std::move (t));
+        }
+        CloseHandle (snapshot);
+        s.tsc0 = __rdtsc();
+        s.ms0 = stallNowMs (s);
+        {
+            // ~0.2 ms of a core in cycles (the time-stamp counter's rate, measured over 20 ms)
+            const auto t0 = __rdtsc();
+            const auto m0 = stallNowMs (s);
+            Sleep (20);
+            s.busyCycles = (std::uint64_t) ((double) (__rdtsc() - t0) / std::max (1.0, stallNowMs (s) - m0) * 0.2);
+        }
+        s.thread = std::thread (stallLoop);
+    }
+    catch (...) {}
+#else
+    (void) stackNames;
+    (void) intervalUs;
+    (void) tag;
+#endif
+}
+
+void stopStallSampler (const std::string& fileUtf8) noexcept
+{
+#if defined(LYNX_UNWIND)
+    try
+    {
+        auto& s = stallSampler();
+        if (! s.thread.joinable())
+            return;
+        {
+            const std::lock_guard<std::mutex> l (s.lock);
+            s.quit = true;
+        }
+        s.wake.notify_all();
+        s.thread.join();
+        s.tsc1 = __rdtsc();
+        s.ms1 = stallNowMs (s);
+        auto* out = openUtf8 (fileUtf8, "wb");
+        if (out != nullptr)
+        {
+            // the format (perf190os/s/stalls.py reads it): R <cycles per ms>; H <index> <id> <stacks 0|1> <start> <name>;
+            // S <ms> <tag> <process cycles> then the threads that ran "<index>:<cycles>"; K <index> <frames…> (hex);
+            // A <address> <LYNX.exe+0x… or module!export>
+            std::fprintf (out, "R %.3f\n", s.ms1 > s.ms0 ? (double) (s.tsc1 - s.tsc0) / (s.ms1 - s.ms0) : 0.0);
+            for (std::size_t i = 0; i < s.threads.size(); ++i)
+            {
+                const auto& t = s.threads[i];
+                std::fprintf (out, "H %zu %u %d %s p%d %s\n", i, t.id, t.stacks ? 1 : 0,
+                              t.start != 0 ? describeAddress (reinterpret_cast<const void*> (t.start)).c_str() : "?", t.priority, t.name.c_str());
+            }
+            std::map<std::uintptr_t, int> addresses;
+            for (const auto& sample : s.samples)
+            {
+                std::fprintf (out, "S %.3f %d %llu", sample.ms, sample.tag, (unsigned long long) sample.processCycles);
+                for (const auto& [i, c] : sample.cycles)
+                    std::fprintf (out, " %d:%llu", i, (unsigned long long) c);
+                std::fprintf (out, "\n");
+                for (const auto& [i, frames] : sample.stacks)
+                {
+                    std::fprintf (out, "K %d", i);
+                    for (const auto f : frames)
+                    {
+                        std::fprintf (out, " %llx", (unsigned long long) f);
+                        addresses[f] = 0;
+                    }
+                    std::fprintf (out, "\n");
+                }
+            }
+            const auto base = (std::uintptr_t) GetModuleHandleW (nullptr);
+            for (const auto& [a, unused] : addresses)
+            {
+                if (inOwnModule (a))
+                    std::fprintf (out, "A %llx LYNX.exe+0x%llx\n", (unsigned long long) a, (unsigned long long) (a - base));
+                else
+                    std::fprintf (out, "A %llx %s\n", (unsigned long long) a, functionOf (a).c_str());
+            }
+            std::fclose (out);
+        }
+        for (auto& t : s.threads)
+            CloseHandle (t.handle);
+        s.threads.clear();
+        s.samples.clear();
+        s.samples.shrink_to_fit();
+    }
+    catch (...) {}
+#else
+    (void) fileUtf8;
 #endif
 }
 
@@ -2550,6 +3237,40 @@ void armCrashWatchdog (void* exceptionPointers) noexcept
 #endif
 }
 
+const char* abortMessage() noexcept
+{
+#if defined(__GLIBC__)
+    // glibc keeps the text of its fatal message for core files (struct abort_msg_s { unsigned int size; char msg[]; })
+    struct AbortMessage
+    {
+        unsigned int size;
+        char msg[1];
+    };
+    static void* const symbol = dlsym (RTLD_DEFAULT, "__abort_msg");
+    if (symbol == nullptr)
+        return "";
+    const auto* m = *static_cast<AbortMessage* const*> (symbol);
+    return m != nullptr ? m->msg : "";
+#else
+    return "";
+#endif
+}
+
+namespace
+{
+// the allocator's own words in glibc's abort message (malloc.c's malloc_printerr texts)
+bool allocatorMessage (const char* m) noexcept
+{
+    if (m == nullptr || m[0] == 0)
+        return false;
+    for (const char* word : { "malloc", "free(", "free ", "realloc", "memalign", "corrupted", "chunk", "tcache", "unsorted", "top size", "invalid pointer",
+                              "invalid size", "double free", "arena" })
+        if (std::strstr (m, word) != nullptr)
+            return true;
+    return false;
+}
+} // namespace
+
 bool heapCorruptionCrash (void* exceptionPointers) noexcept
 {
 #if defined(_WIN32)
@@ -2558,9 +3279,15 @@ bool heapCorruptionCrash (void* exceptionPointers) noexcept
 #elif defined(LYNX_EXECINFO)
     if ((int) reinterpret_cast<std::intptr_t> (exceptionPointers) != SIGABRT)
         return false;
+   #if defined(__APPLE__)
     void* frames[64];
     const auto n = backtrace (frames, 64);
     return libraryAbort (frames, n);
+   #else
+    // round 190rp: only the allocator's own abort; glibc's other fatal aborts ("exception not rethrown" after a thread was
+    // killed) and every abort without a message get the emergency save (until then they all skipped it)
+    return allocatorMessage (abortMessage());
+   #endif
 #else
     (void) exceptionPointers;
     return false;
@@ -2610,7 +3337,15 @@ void writeHeapCrashFile (void* exceptionPointers) noexcept
     h = putNumber (h, (unsigned long long) reinterpret_cast<std::uintptr_t> (exceptionPointers));
     *h = 0;
     writeAll (fd, head);
-    writeAll (fd, ", abort). The emergency save was skipped: the heap is broken.\n--- frames\n");
+    writeAll (fd, ", abort). The emergency save was skipped: the heap is broken.\n");
+    if (const char* m = abortMessage(); m != nullptr && m[0] != 0)
+    {
+        writeAll (fd, "C library: ");
+        writeAll (fd, m);
+        if (m[std::strlen (m) - 1] != '\n')
+            writeAll (fd, "\n");
+    }
+    writeAll (fd, "--- frames\n");
  #if defined(LYNX_EXECINFO)
     void* frames[64];
     const auto n = backtrace (frames, 64);
@@ -2647,6 +3382,39 @@ void heapCorruptionForTest() noexcept
     RaiseException (0xC0000374u, EXCEPTION_NONCONTINUABLE, 0, nullptr); // (Windows: the code its heap raises)
 #endif
     std::abort(); // (not reached when the C library noticed)
+}
+
+void abortForTest (int kind) noexcept
+{
+#if defined(__GLIBC__)
+    if (kind == 2)
+    {
+        // a thread blocked in a cancellation point, cancelled; its catch-all swallows the forced unwind: glibc aborts
+        pthread_t t {};
+        pthread_create (&t, nullptr, [] (void*) -> void* {
+            try
+            {
+                for (;;)
+                    ::pause();
+            }
+            catch (...) // NOLINT (on purpose: what JUCE's threadEntryPoint does)
+            {
+            }
+            return nullptr;
+        }, nullptr);
+        ::usleep (100000);
+        pthread_cancel (t);
+        pthread_join (t, nullptr);
+    }
+#endif
+    if (kind == 1)
+    {
+        struct Unhandled
+        {
+        };
+        [] () noexcept (false) { throw Unhandled {}; }(); // (the process has no handler for it: std::terminate)
+    }
+    std::abort();
 }
 
 void setHangInCrashHandlerForTest() noexcept { hangForTest = true; }

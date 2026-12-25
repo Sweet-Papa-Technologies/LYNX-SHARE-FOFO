@@ -1,5 +1,5 @@
 ---
-source: 7db9a73959
+source: df14a107f8
 ---
 Er zijn twee manieren om met anderen aan een project te werken, en beide staan onder `Bestand › Online sessie`. Een pakket is een bestand dat je naar een vriend stuurt, die een deel terugstuurt. Het heeft geen netwerk, account of server nodig. Een livesessie verbindt iedereen via internet door het LYNX SHARE-relay, en elke wijziging bereikt iedereen. Aan één project doen maximaal 4 mensen mee, jou meegerekend.
 
@@ -69,7 +69,7 @@ Het menu `Bestand › Online sessie` heeft deze opdrachten zolang een sessie loo
 | `Livesessie beëindigen` | Voor de host. Iedereen vertrekt en de code werkt niet meer |
 | `Livesessie verlaten` | Voor een gast. Jouw deel van het project blijft bij jou |
 
-In `Mensen en rechten...` krijgt elke persoon een van vier rollen: `De eigen kanalen, patterns, inserts en rijen`, `De eigen delen + tempo en projectinstellingen`, `Alles` of `Alleen luisteren (geen bewerkingen)`. Een toestemming uitzetten verwijdert nooit iets.
+In `Mensen en rechten...` krijgt elke persoon een van vier rollen: `De eigen kanalen, patterns, inserts en rijen`, `De eigen delen + tempo en projectinstellingen`, `Alles` of `Alleen luisteren (geen bewerkingen)`. Een toestemming uitzetten verwijdert nooit iets. De vijfde keuze, `Uit de sessie verwijderen`, haalt de persoon uit de sessie. Standaard krijgt de sessie dan een nieuwe uitnodigingscode voor nieuwe deelnemers, en wie nog in de sessie zit gaat door; `Dezelfde code houden` houdt de oude code.
 
 ## Plugins die de anderen niet hebben
 
@@ -108,7 +108,8 @@ Een livesessie maakt alleen verbinding zolang je in een sessie zit. Alles gaat v
 ## Goed om te weten
 
 - `Alleen het eigen deel` is een beleefdheid tussen muzikanten, geen kopieerbeveiliging. Het pakket is een gewone zip.
-- Beide kanten moeten dezelfde versie van LYNX SHARE gebruiken. De samenvatting van het pakket waarschuwt als ze verschillen.
+- Iedereen in een sessie zou LYNX SHARE 0.1.33 moeten gebruiken. Een gast met 0.1.32 kan meedoen en bewerken, maar speelt een insert waarvan de effecten uit staan met de effecten aan, en toont geen vastgezette tracks en geen notities bij tracks en inserts; de kant met 0.1.33 toont een melding om bij te werken. In een sessie met een host op 0.1.32 blijven de effectschakelaar, vastgezette tracks en notities van een gast met 0.1.33 niet bewaard. Een gast met 0.1.31.x houdt bovendien zijn eigen tempo en projectinstellingen, en de host wordt hiervan op de hoogte gesteld. De samenvatting van het pakket waarschuwt als de versies verschillen.
+- Nog niet gedeeld in een live sessie: VCA's, het hoofdvolume, modulators, het clipraster, grooves, mixsnapshots en het uiterlijk van de Master. Een wijziging in een van deze blijft op je computer, en een hint zegt dat de eerste keer.
 - Een gast wiens verbinding wegvalt, maakt zelf opnieuw verbinding en houdt zijn bewerkingen.
 - Sluit LYNX SHARE van de host tijdens een sessie, dan biedt de volgende start aan om hem te hervatten, en de gasten verbinden zelf opnieuw.
 - Als LYNX SHARE van een gast tijdens een sessie sluit, vraagt de volgende start of je weer naar binnen wilt. Met `Weer meedoen` kom je terug als dezelfde persoon, met je deel en alles wat je had veranderd. Dit werkt 12 uur lang.

@@ -1,4 +1,6 @@
 #include "core/ThreeOsc.h"
+#include "core/Utf8Path.h"
+#include "core/FlVoiceSettings.h"
 #include "core/HostSlide.h"
 
 #include <algorithm>
@@ -6,6 +8,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -753,11 +756,11 @@ public:
 
 std::vector<std::uint8_t> readFileBytes (std::string path)
 {
-    std::ifstream in (path, std::ios::binary);
+    std::ifstream in (upath::fromUtf8 (path), std::ios::binary);
     if (! in)
     {
         std::replace (path.begin(), path.end(), '\\', '/');
-        in.open (path, std::ios::binary);
+        in.open (upath::fromUtf8 (path), std::ios::binary);
     }
     if (! in)
         return {};
@@ -874,6 +877,57 @@ int threeOscParamCount() noexcept { return paramCount + extraCount; }
 
 std::pair<int, int> threeOscParamRange (int index) noexcept { return rangeOf (index); }
 
+namespace threeosc
+{
+// round 190py: FL's ProcessParam ranges of a desktop 3x Osc (the DLL: REC_FromMIDI at 0 and 2^30, read back)
+std::pair<int, int> flRange (int k) noexcept
+{
+    if (k >= 0 && k <= 20)
+    {
+        const int i = k % 7; // per oscillator: pan, shape, coarse, fine, stereo phase, stereo detune, mix (2 / 3); 20 = phase randomness
+        if (k == 20)
+            return { 0, 64 };
+        static const std::pair<int, int> osc[7] { { -64, 64 }, { 0, 6 }, { -24, 24 }, { -100, 100 }, { -64, 64 }, { -50, 50 }, { 0, 128 } };
+        return osc[(std::size_t) i];
+    }
+    if (k >= 24 && k <= 107)
+    {
+        const int e = (k - 23) / 17, i = (k - 23) % 17; // e: the pan, volume, cutoff, resonance, pitch blocks
+        const std::pair<int, int> amount = e == 0 ? std::pair { -64, 64 } : e == 4 ? std::pair { -2400, 2400 } : std::pair { -128, 128 };
+        switch (i)
+        {
+            case 0: return { 0, 0 }; // (unscaled in FL)
+            case 1: return { 0, 1 };
+            case 6: return { 0, 128 };
+            case 8: case 11: return amount;
+            case 12: return { 200, 65536 };
+            case 13: return { 0, 2 };
+            case 14: case 15: case 16: return { -128, 128 };
+            default: return { 100, 65536 }; // 2…5, 7, 9, 10: times
+        }
+    }
+    if (k == 110 || k == 111)
+        return { 0, 256 };
+    if (k == 113)
+        return { 0, 7 };
+    return { 0, 0 };
+}
+bool isFlTarget (int k) noexcept
+{
+    const auto [lo, hi] = flRange (k);
+    return hi > lo;
+}
+bool writeFlParam (std::uint8_t* state, int k, int raw) noexcept
+{
+    if (! isFlTarget (k))
+        return false;
+    const auto [lo, hi] = flRange (k);
+    const auto v = (std::int32_t) std::clamp (raw, lo, hi);
+    std::memcpy (state + (k <= 20 ? 4 + 4 * (std::size_t) k : 0x60 + 4 * (std::size_t) (k - 23)), &v, 4);
+    return true;
+}
+} // namespace threeosc
+
 std::optional<int> threeOscParam (const std::vector<std::uint8_t>& state, int index)
 {
     Params p;
@@ -975,13 +1029,18 @@ public:
     {
         delete retired.exchange (nullptr);
         pitchCents.store (channel.sampler.pitch * 100.0f);
+        // round 190qz (ChannelDef::engineRev 6 on): a note's own Mod X / Y reach the voice as FL's Final.FCut / FRes
+        noteModulation.store (channel.engineRev >= 6);
         maxPoly.store (channel.maxPolyphony == 1 ? 1 : 0 /* FL tells the generator its Max polyphony, not the Mono box (round 168l) */);
         const auto ppq = channel.modelParams.empty() ? 96 : std::clamp ((int) channel.modelParams[0], 1, 1 << 16);
         // a channel from a .flm (core/ThreeOsc.h): the note's velocity is the voice's level as it is, times a gain
         flmLevel.store (threeOscIsFlm (channel) ? (channel.modelParams.size() > 2 ? std::clamp (channel.modelParams[2], 0.0f, 4.0f) : 1.0f) : -1.0f);
         const auto tempo = bpm > 0.0 ? bpm : 140.0;
         const auto mobile = threeOscIsFlm (channel);
-        if (channel.pluginState == state && ppq == lastPpq && tempo == lastTempo && channel.samplePath == wavePath && mobile == lastMobile)
+        // round 190rt (issue #311): the Misc tab's Levels adjustment Mod X / Y offsets add to the block's Mod X / Y (FL render)
+        const auto levelX = mobile ? 0.0f : channel.misc.levels.modX, levelY = mobile ? 0.0f : channel.misc.levels.modY;
+        if (channel.pluginState == state && ppq == lastPpq && tempo == lastTempo && channel.samplePath == wavePath && mobile == lastMobile
+            && levelX == lastLevelX && levelY == lastLevelY)
             return;
         Params p;
         if (! parseNormalised (channel.pluginState, p))
@@ -991,6 +1050,8 @@ public:
         std::memcpy (s->snap.data(), channel.pluginState.data() + 0x60, snapshotSize);
         s->ppq = ppq, s->tempo = tempo, s->mobile = mobile;
         std::memcpy (s->raw.data(), channel.pluginState.data(), (std::size_t) stateSize); // (parseNormalised: ≥ stateSize)
+        flvoice::addLevelOffsets (s->snap.data(), levelX, levelY);
+        flvoice::addLevelOffsets (s->raw.data() + 0x60, levelX, levelY);
         if (channel.samplePath == wavePath)
             s->custom = uiCustom;
         else if (auto w = channel.samplePath.empty() ? std::vector<float> {} : threeOscCustomWave (channel.samplePath); ! w.empty())
@@ -1001,6 +1062,7 @@ public:
         if (p.hq && s->custom != nullptr)
             s->hq = hqCustom (*s->custom); // (the custom wave's band-limited tables: only for HQ states)
         state = channel.pluginState, lastPpq = ppq, lastTempo = tempo, wavePath = channel.samplePath, lastMobile = mobile;
+        lastLevelX = levelX, lastLevelY = levelY;
         delete incoming.exchange (s.release());
     }
 
@@ -1030,13 +1092,47 @@ public:
             engine.voices[(std::size_t) engine.order[(std::size_t) i]].slide.follow (live.now());
     }
 
+    // the voice's InitLevels.Vol for a velocity (FL's host law; an FLM channel: the velocity times its gain)
+    float initVolume (double vel) const noexcept
+    {
+        const auto mobile = flmLevel.load();
+        const auto gain = std::isfinite (autoGain) ? autoGain : mobile; // (round 190fe: a lane on Volume / its envelope amount)
+        return mobile >= 0.0f ? (float) (vel * (double) gain) : (float) ((std::pow (11.0, 1.28 * vel) - 1.0) / 10.0);
+    }
+
+    // FL's slide notes move a sounding note's velocity (its level) and pan (issue #236, round 190od): the host's
+    // FinalLevels, which 3x Osc reads at every render
+    void voiceProperty (int key, int prop, float value) noexcept override
+    {
+        if (! std::isfinite (value) || (prop != 0 /* vfx::Prop::velocity */ && prop != 2 /* vfx::Prop::pan */))
+            return;
+        take();
+        for (int i = 0; i < engine.count; ++i)
+        {
+            const auto slot = (std::size_t) engine.order[(std::size_t) i];
+            auto& v = engine.voices[slot];
+            if (v.key != key || v.proc.released)
+                continue;
+            if (prop == 0)
+            {
+                const auto vel = std::clamp ((double) value, 0.0, 1.0);
+                slotVel[slot] = (float) vel;
+                volFactor[slot] = initVolume (vel);
+                v.fvol = (float) (channelVol * (double) volFactor[slot]);
+            }
+            else
+            {
+                notePan[slot] = std::clamp (value, -1.0f, 1.0f);
+                v.fpan = (float) std::clamp ((double) notePan[slot] + channelPan, -1.0, 1.0);
+            }
+        }
+    }
+
     void noteOn (int key, float velocity) noexcept override
     {
         take();
         const auto vel = std::clamp ((double) velocity, 0.0, 1.0);
-        const auto mobile = flmLevel.load();
-        const auto gain = std::isfinite (autoGain) ? autoGain : mobile; // (round 190fe: a lane on Volume / its envelope amount)
-        const auto initVol = mobile >= 0.0f ? (float) (vel * (double) gain) : (float) ((std::pow (11.0, 1.28 * vel) - 1.0) / 10.0);
+        const auto initVol = initVolume (vel);
         const auto k = std::clamp (key, 0, 127);
         const auto knob = pitchCents.load();
         const auto finalPitch = (float) (100.0 * (k - 60) + (double) knob + (double) nextCents);
@@ -1047,8 +1143,25 @@ public:
         slotVel[(std::size_t) slot] = (float) vel;
         slotNote[(std::size_t) slot] = startingNoteId(); // (round 190ej: the note whose end releases it)
         notePan[(std::size_t) slot] = nextPan;
+        // round 190qz: the note's Mod X / Y (0…1, 0.5 = centre) as the voice's Final.FCut / FRes, (b − 128) / 128 of FL's
+        // byte (REA_rodada76 §1), added to the channel's filter X / Y in the voice processor (flvp::filter) — what FL's 3x
+        // Osc does with every generator's voice (RawFL's "3xOsc #5": 16 notes at Mod X 40, its top oscillator 16 dB down
+        // in FL's render with no effect on). Desktop channels at engine revision 6 on; before (and FLM's), centre.
+        if (noteModulation.load (std::memory_order_relaxed) && ! current.mobile)
+        {
+            auto& pr = engine.voices[(std::size_t) slot].proc;
+            pr.noteCut = std::clamp (nextModX, 0.0f, 1.0f) * 2.0f - 1.0f;
+            pr.noteRes = std::clamp (nextModY, 0.0f, 1.0f) * 2.0f - 1.0f;
+        }
         nextPan = 0.0f;
         nextCents = 0.0f;
+        nextModX = nextModY = 0.5f;
+    }
+
+    void setNextNoteModulation (float modX, float modY) noexcept override
+    {
+        nextModX = modX;
+        nextModY = modY;
     }
 
     void noteOff (int key) noexcept override
@@ -1077,6 +1190,24 @@ public:
     // round 190fe: a lane of an imported .flm on FLM's parameter k (threeosc::flmParamBase + k, FLM's own value)
     void setParameter (int index, float value) noexcept override
     {
+        // round 190py: FL's own automation of a desktop 3x Osc (the rack binds it from engine revision 4)
+        if (index >= 0 && index < threeosc::flmParamBase)
+        {
+            if (! threeosc::isFlTarget (index) || ! std::isfinite (value))
+                return;
+            take();
+            if (current.mobile)
+                return;
+            const auto [lo, hi] = threeosc::flRange (index);
+            const auto raw = lo + (int) std::lround ((double) std::clamp (value, 0.0f, 1.0f) * (double) (hi - lo));
+            if (deskAuto[(std::size_t) index] == raw)
+                return;
+            deskAuto[(std::size_t) index] = raw;
+            anyDeskAuto = true;
+            threeosc::writeFlParam (work.data(), index, raw);
+            loadWork();
+            return;
+        }
         const auto k = index - threeosc::flmParamBase;
         if (k < 1 || k >= threeosc::flmParamCount || ! threeosc::isFlmTarget (k) || ! std::isfinite (value))
             return;
@@ -1137,6 +1268,15 @@ public:
             {
                 tickPhase = std::round (tickPhase);
                 engine.newTick();
+                firedTick = tickPhase;
+            }
+            else if (done == 0 && tickPhase - std::floor (tickPhase) < perSample && std::floor (tickPhase) != firedTick)
+            {
+                // (round 190tk) a call whose first sample is the one right after a tick it never reached (the rack cuts
+                // its calls on FL's ticks, or the call before ended on the sample before the tick): that tick's NewTick,
+                // which the call skipped
+                engine.newTick();
+                firedTick = std::floor (tickPhase);
             }
             const auto next = std::floor (tickPhase) + 1.0;
             const auto toNext = std::max (1, (int) std::ceil ((next - tickPhase) / perSample - 1e-9));
@@ -1214,6 +1354,14 @@ private:
     {
         work = current.raw;
         autoGain = NAN;
+        if (anyDeskAuto && ! current.mobile) // (round 190py: FL's automated values on top of a new state)
+        {
+            for (int k = 0; k < (int) deskAuto.size(); ++k)
+                if (deskAuto[(std::size_t) k] != noDeskAuto)
+                    threeosc::writeFlParam (work.data(), k, deskAuto[(std::size_t) k]);
+            loadWork();
+            return;
+        }
         if (! anyFlmAuto || ! current.mobile)
             return;
         bool gain = false, state = false;
@@ -1236,6 +1384,10 @@ private:
     float autoGain = NAN;
     bool anyFlmAuto = false;
     // --- end of round 190fe
+    // round 190py: the raw values FL's automation last gave a desktop 3x Osc (noDeskAuto = none)
+    static constexpr int noDeskAuto = std::numeric_limits<int>::min();
+    std::array<int, 114> deskAuto = [] { std::array<int, 114> a; a.fill (noDeskAuto); return a; }();
+    bool anyDeskAuto = false;
 
     static constexpr int blockSize = 512;
     Engine engine;
@@ -1251,11 +1403,15 @@ private:
     int lastPpq = -1;
     double lastTempo = -1.0;
     bool lastMobile = false;
+    float lastLevelX = 0.0f, lastLevelY = 0.0f; // (round 190rt)
     std::array<float, blockSize> bufL {}, bufR {};
     std::array<float, maxVoices> volFactor {}, notePan {};
     std::array<std::uint32_t, maxVoices> slotNote {}; // each voice slot's note id (round 190ej)
     double rate = 44100.0, channelVol = 1.0, channelPan = 0.0, tickPhase = 0.0, lastTicks = -1.0;
+    double firedTick = -1.0e300; // (round 190tk) the last tick whose NewTick ran
     float nextPan = 0.0f, nextCents = 0.0f;
+    float nextModX = 0.5f, nextModY = 0.5f;
+    std::atomic<bool> noteModulation { false };
 };
 } // namespace
 

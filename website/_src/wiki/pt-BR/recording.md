@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![A janela Gravação pergunta o que gravar: áudio, notas e automação, tudo, ou áudio no editor de áudio](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ O botão de gravar no transporte, ou a tecla `R`, liga a gravação. Na primeira
 1. Abra `Opções › Configurações de áudio...` e escolha um dispositivo de entrada.
 2. Abra o [Mixer](/wiki/mixer/) (`F9`) e selecione um insert vazio.
 3. Clique na caixa de entrada acima dos slots de efeito do insert e escolha uma entrada. Os pares estéreo vêm primeiro; os canais únicos são marcados com `(mono)`.
-4. Clique no botão de armar gravação ao lado da caixa de entrada.
+4. Clique no botão de armar gravação ao lado da caixa de entrada, ou no ponto da fileira de ícones sob a faixa do insert.
 5. Aperte `R` e escolha `Áudio, na Playlist como clipe de áudio`.
 6. Aperte play se a reprodução não começou sozinha e toque.
 7. Aperte stop. O take é um clipe de áudio na Playlist.
 
 `Shift+R` faz os passos 4 a 6 com uma só tecla: arma o insert selecionado, grava só áudio e inicia a reprodução. Aperte de novo para parar.
+
+Um insert armado não precisa de entrada. Sem ela, ele grava o áudio roteado para ele (samples, instrumentos, outros inserts) na posição escolhida no menu da caixa de entrada, `Pós-EQ` por padrão, então você pode fazer o bounce de um insert para um clipe enquanto ouve. Com uma entrada também, o take guarda a entrada e o áudio roteado juntos, como no FL Studio.
 
 Quando você escolhe uma entrada para um insert que grava mais do que essa entrada (outros canais que enviam para ele também são gravados), o LYNX SHARE pergunta, como o FL Studio faz, se deve trocar para `Só a entrada externa`. Responda `Sim` para gravar só a entrada nesse insert.
 
@@ -81,13 +83,13 @@ As opções estão em `Opções › Gravação` e no menu de clique direito do b
 
 `Baixa latência durante a gravação` fica no menu do botão direito do botão de gravar e no menu do insert do Mixer, em `Gravação em disco`. Vem desligado por padrão. Enquanto um insert com entrada está armado, ou o monitoramento dele está em `Ligado`, os efeitos que acrescentam latência no caminho até o Master são ignorados. Isso muda só o que você ouve: um insert mantém todos os seus efeitos quando o take é captado depois deles, por exemplo com `Pós-efeitos`. Os efeitos voltam quando o insert é desarmado.
 
-`Compensação de latência` está no mesmo menu `Gravação em disco` e vem ligado por padrão, como no FL Studio. Ele move cada take para trás pelo tempo de ida e volta do dispositivo de áudio, pelo valor `Ajuste fino (amostras)` das configurações de áudio e pela compensação de atraso dos plugins. Desligue para manter os takes onde foram gravados.
+`Alinhar as gravações com a latência do áudio` (FL Studio: Latency compensation) está no mesmo menu `Gravação em disco` e vem ligado por padrão, como no FL Studio. Ele move cada take para trás pelo tempo de ida e volta do dispositivo de áudio, pelo valor `Ajuste fino (amostras)` das configurações de áudio e pela compensação de atraso dos plugins. Desligue para manter os takes onde foram gravados.
 
 `Ferramentas › Cancelar gravação` descarta o que a passada de gravação atual escreveu (notas, automação e takes de áudio) e desliga a gravação. A reprodução continua e os inserts armados continuam armados.
 
 ## Gravação em slots de clipe
 
-No [fluxo por disparo de clipes](/wiki/layouts/), os takes podem ir para a grade de clipes em vez da Playlist, como no Ableton Live.
+No [layout de lançamento de clipes](/wiki/layouts/), os takes podem ir para a grade de clipes em vez da Playlist, como no Ableton Live.
 
 - Arme uma faixa com o botão de armar dela no mixer Session. Os slots vazios dela mostram então um botão redondo de gravar no lugar do quadrado de parar. Clique em um para gravar nesse slot.
 - `Gravação de sessão`, sob a grade, grava as faixas armadas na cena selecionada. Enquanto os clipes delas tocam, notas novas são acrescentadas a eles (overdub).

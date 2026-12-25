@@ -76,12 +76,26 @@ Every window has a title strip. On its left is a menu button with the window's o
 
 The Browser is the background of the desktop: it stays docked at the side and the other windows always stay above it.
 
+## The Tools guide and the tour
+
+![The Tools guide: every window, tool, instrument and effect of the layout, with what it is and when to use it](/assets/img/wiki/tools-guide.webp)
+
+`Help › Tools guide...` lists every window, toolbar button, editing tool, built-in instrument and effect of the layout you are in. Each row says what the tool is, when to use it and its key from your key map. Type in the search box (it also finds words of the descriptions, so "reverb" lists the reverbs) or pick a group at the top.
+
+- `Show me` (or `Enter`, or a double click) shows the window and rings the control in it, with a short card beside it. A click anywhere else closes the card.
+- `How to use...` opens the window's help card, and `Wiki page` opens a built-in plugin's page.
+- `Take the tour` starts the tour of the main windows.
+
+`Help › Tour of the main windows` stops at six places of the layout, one after the other: in the Pattern layout the Browser, the Channel rack, the Piano roll, the Playlist, the Mixer and the hint bar. `Back`, `Next` and `Skip tour` move through it. After the first-start welcome card, LYNX SHARE offers the tour once.
+
+The Tools guide is also in the command palette (`?`). It has no key, so FL Studio's keys stay as they are; you can give it one in the shortcut editor.
+
 ## Good to know
 
 - Until you move, resize or detach something, the windows take their default places again whenever the main window changes size. After that, your arrangement is remembered and scales with the window.
 - `F12` closes the plugin, channel settings and tool windows. It does not close the five main windows.
 - While the typing keyboard piano is on (`Ctrl+T`), letter keys play notes and most single-letter shortcuts are paused.
-- `View › Layout style` switches between the Pattern workflow (the default) and the Clip-launch workflow, which adds a clip grid beside the Playlist.
+- `View › Layout style` switches between the Pattern layout (the default) and the Clip-launch layout, which adds a clip grid beside the Playlist.
 
 ## Related
 

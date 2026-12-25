@@ -38,7 +38,7 @@ void MainComponent::setUpLookParts()
 {
     lookPartsReady = true;
     for (auto* c : std::initializer_list<juce::Component*> { &signatureBox, &quantBox, &saveStatus, &moreButton, &browserToggleButton,
-                                                             &backToArrangementButton, &captureButton, &sessionRecordButton, &drawModeButton,
+                                                             &backToArrangementButton, &captureButton, &automationArmButton, &reEnableAutomationButton, &sessionRecordButton, &drawModeButton,
                                                              &keyMapButton, &midiMapButton, &sessionViewButton, &arrangementViewButton, &cycleButton, &metronomeMenuButton,
                                                              &liveLoopButton, &punchOutButton, &nudgeDownButton, &nudgeUpButton })
     {
@@ -59,6 +59,24 @@ void MainComponent::setUpLookParts()
     backToArrangementButton.setTooltip (tr ("Tracks that launched a clip stay silent in the Playlist until this is pressed"));
     ui::setHint (backToArrangementButton, tr ("Back to Playlist") + ": " + tr ("Tracks that launched a clip stay silent in the Playlist until this is pressed"));
     backToArrangementButton.onClick = [this] { engine.launcherCommand ({ launcher::Command::Type::backToArrangement }); };
+
+    // round 190oa (DL-58, capture 190oa L1; Live's Info View texts)
+    const auto armText = tr ("Automation Arm: when on, manual parameter changes can be recorded (the recording filter's Automation)");
+    automationArmButton.setTooltip (armText);
+    ui::setHint (automationArmButton, armText);
+    automationArmButton.onClick = [this] {
+        auto o = engine.getRecordOptions();
+        o.recordAutomation = ! o.recordAutomation;
+        engine.setRecordOptions (o);
+    };
+    // round 190pa (P21, LYNX extra): the automation write mode (Live has none; its Arm writes as Read / Touch)
+    automationArmButton.onRightClick = [this] {
+        makeAutomationModeMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&automationArmButton));
+    };
+    const auto reEnableText = tr ("Re-Enable Automation: gives back to their automation the parameters you moved by hand (lit while one is overridden)");
+    reEnableAutomationButton.setTooltip (reEnableText);
+    ui::setHint (reEnableAutomationButton, reEnableText);
+    reEnableAutomationButton.onClick = [this] { engine.reEnableAutomation(); };
 
     captureButton.setTooltip (tr ("Capture MIDI: the notes just played without recording into the pattern"));
     ui::setHint (captureButton, tr ("Capture MIDI: the notes just played without recording into the pattern"));
@@ -81,8 +99,8 @@ void MainComponent::setUpLookParts()
     ui::setHint (keyMapButton, tr ("Key Map Mode: map computer keys to clips, scenes, buttons and controls (Ctrl+K)"));
     keyMapButton.onClick = [this] { setMapMode (getMapMode() == remotemap::Mode::key ? remotemap::Mode::off : remotemap::Mode::key); };
     midiMapButton.setText ("MIDI");
-    midiMapButton.setTooltip (tr ("MIDI Map Mode: map MIDI controls to clips, scenes, buttons and controls (Ctrl+M)"));
-    ui::setHint (midiMapButton, tr ("MIDI Map Mode: map MIDI controls to clips, scenes, buttons and controls (Ctrl+M)"));
+    midiMapButton.setTooltip (oskeysui::withoutMacMidiMapKey (tr ("MIDI Map Mode: map MIDI controls to clips, scenes, buttons and controls (Ctrl+M)")));
+    ui::setHint (midiMapButton, oskeysui::withoutMacMidiMapKey (tr ("MIDI Map Mode: map MIDI controls to clips, scenes, buttons and controls (Ctrl+M)")));
     midiMapButton.onClick = [this] { setMapMode (getMapMode() == remotemap::Mode::midi ? remotemap::Mode::off : remotemap::Mode::midi); };
 
     sessionViewButton.setTooltip (tr ("Session view: the clip grid (Tab)"));
@@ -354,7 +372,7 @@ void MainComponent::toggleCycle()
 
 std::vector<juce::Component*> MainComponent::lookOnlyParts()
 {
-    std::vector<juce::Component*> parts { &signatureBox, &quantBox, &saveStatus, &moreButton, &browserToggleButton, &backToArrangementButton, &captureButton,
+    std::vector<juce::Component*> parts { &signatureBox, &quantBox, &saveStatus, &moreButton, &browserToggleButton, &backToArrangementButton, &captureButton, &automationArmButton, &reEnableAutomationButton,
                                           &sessionRecordButton, &drawModeButton, &keyMapButton, &midiMapButton, &sessionViewButton, &arrangementViewButton, &cycleButton, &metronomeMenuButton,
                                           &liveLoopButton, &punchOutButton, &nudgeDownButton, &nudgeUpButton };
     if (simpleWorkflow != nullptr)
@@ -372,11 +390,15 @@ void MainComponent::hideToolbarParts()
                                           &songPosition, &masterVolume, &masterPitch, &metronomeButton, &typingPianoButton, &recordMenuButton, &countInButton,
                                           &waitInputButton, &blendButton, &loopRecordButton, &stepEditButton, &punchButton, &midiLight, &gridBox, &snapToggleButton,
                                           &patternBox, &newPatternButton, &patternMenuButton, &pluginPickerButton, &newButton, &openButton, &saveButton,
-                                          &exportButton, &undoButton, &redoButton, &audioEditorButton, &perfMeter, &output, &chordPanel, &multilinkButton, &keyPanel, &linkToggle };
+                                          &exportButton, &undoButton, &redoButton, &audioEditorButton, &perfMeter, &output, &chordPanel, &multilinkButton, &keyPanel, &linkToggle,
+                                          &pinnedBar, &workTimePanel, // (round 190ss)
+                                          &secondaryTime }; // (issue #417, round 190vm: the Pattern toolbar's second time readout stayed where
+                                                            // it was when another layout's toolbar took the row, over its buttons)
     for (auto& b : panelButtons)
         parts.push_back (&b);
     for (auto* c : lookOnlyParts())
         parts.push_back (c);
+    parts.push_back (&overflowButton); // (round 190qg)
     for (auto* c : parts)
         if (c->isVisible())
             c->setVisible (false);
@@ -440,7 +462,7 @@ std::uint64_t MainComponent::toolbarBackdropStamp (juce::Rectangle<int> b) const
         return 0;
     const auto near = b.expanded (2); // (an anti-aliased edge reaches past its shape)
     auto h = mix (mix (0x13198a2e03707344ull, (std::uint64_t) getWidth()), (std::uint64_t) toolbarHeight);
-    for (auto c : { colour::bg1, colour::bg2, colour::bg3, colour::border, colour::borderStrong, colour::textSecondary, colour::textDisabled })
+    for (auto c : { colour::bg1, colour::bg2, colour::bg3, colour::bg4, colour::border, colour::borderStrong, colour::textSecondary, colour::textDisabled })
         h = mix (h, c.getARGB());
     const auto rect = [&] (juce::Rectangle<int> r) {
         h = r.intersects (near) ? mix (mix (mix (mix (h, (std::uint64_t) (std::uint32_t) r.getX()), (std::uint64_t) (std::uint32_t) r.getY()),
@@ -449,7 +471,9 @@ std::uint64_t MainComponent::toolbarBackdropStamp (juce::Rectangle<int> b) const
     };
     rect ({ 0, 0, getWidth(), toolbarHeight });
     h = mix (h, toolbarLayout.separators ? 2u : 3u);
-    if (toolbarLayout.separators)
+    if (toolbarLayout.grouped) // (round 190qg: the Grouped look's frames)
+        h = mix (h, 5u);
+    if (toolbarLayout.separators || toolbarLayout.grouped)
         for (const auto& r : panelBounds)
             rect (r);
     else
@@ -510,7 +534,7 @@ void MainComponent::applyToolbarLook()
     for (auto* b : { &liveLoopButton, &punchOutButton })
         b->setLook (BL::liveBox, 14.0f);
     refreshRecordOptionButtons();
-    for (auto* b : { &browserToggleButton, &backToArrangementButton, &captureButton, &sessionRecordButton, &drawModeButton, &keyMapButton, &midiMapButton })
+    for (auto* b : { &browserToggleButton, &backToArrangementButton, &captureButton, &automationArmButton, &reEnableAutomationButton, &sessionRecordButton, &drawModeButton, &keyMapButton, &midiMapButton })
         b->setLook (BL::liveBox, 13.0f);
     for (auto* b : { &sessionViewButton, &arrangementViewButton })
         b->setLook (BL::liveSelector, 15.0f);
@@ -580,12 +604,14 @@ void MainComponent::layoutSimpleToolbar (juce::Rectangle<int> bar, int menuWidth
     using toolbarlayout::Group;
     using P = sb::Part;
     hideToolbarParts();
+    overflowList.clear(); // (round 190qg: the FL look's overflow; this look has its "⋯")
     dividers.clear();
     panelBounds = {};
     snapLabelArea = patternLabelArea = transportArea = modeArea = {};
     lookCapsules.clear();
     lookDividers.clear();
     lookMenuRow = lookBand = {};
+    simpleNameArea = {}; // (round 190oo, O-4)
     auto toolbar = bar.reduced (8, toolbarLayout.visible ? 5 : 3);
     const auto h = rowHeight, row1 = toolbar.getY(), row2 = toolbar.getY() + rowHeight + 2;
     auto put = [] (juce::Component& c, juce::Rectangle<int> r) {
@@ -599,6 +625,7 @@ void MainComponent::layoutSimpleToolbar (juce::Rectangle<int> bar, int menuWidth
         const auto menu = row.withWidth (juce::jmin (menuWidth + 8, row.getWidth()));
         put (menuBar, menu);
         titleArea = {};
+        paletteButton.setVisible (false);
         placeHintBar (row.withTrimmedLeft (menu.getWidth() + 12).withWidth (juce::jmin (900, row.getWidth() - menu.getWidth() - 12)).reduced (0, 1));
         fixedToolbarArea = bar;
         return;
@@ -625,6 +652,9 @@ void MainComponent::layoutSimpleToolbar (juce::Rectangle<int> bar, int menuWidth
         minHint = menuWidth + 8;
         shown = sb::fit (widths, sb::gap, toolbar.getWidth() - minHint);
     }
+    for (int i = 0; i < sb::partCount; ++i) // (round 190qg: what "⋯" must list)
+        simpleWanted[(std::size_t) i] = widths[(std::size_t) i] > 0;
+    simpleShown = shown;
     int used = 0;
     for (int i = 0; i < sb::partCount; ++i)
         used += shown[(std::size_t) i] ? widths[(std::size_t) i] + sb::gap : 0;
@@ -639,7 +669,9 @@ void MainComponent::layoutSimpleToolbar (juce::Rectangle<int> bar, int menuWidth
         titleArea = column.withY (row1).withHeight (h).withTrimmedLeft (menu.getWidth() + 12).withTrimmedRight (4);
         if (titleArea.getWidth() < 60)
             titleArea = {};
-        placeHintBar (column.withY (row2).withHeight (h).reduced (0, 1));
+        auto hintRow = column.withY (row2).withHeight (h).reduced (0, 1); // (round 190on: the palette's magnifier at its right end)
+        placePaletteButton (hintRow, true);
+        placeHintBar (hintRow);
         fixedToolbarArea = juce::Rectangle<int> (column.getX() - 4, 0, column.getWidth() + 8, toolbarHeight);
     }
 
@@ -718,6 +750,35 @@ void MainComponent::layoutSimpleToolbar (juce::Rectangle<int> bar, int menuWidth
         right.removeFromRight (4);
     }
     put (moreButton, right.removeFromRight (sb::moreWidth).withSizeKeepingCentre (sb::moreWidth, sb::moreWidth));
+
+    // round 190oo (O-4, CS-28; LYNX extra, off by default): the project's name centred at the top, over the capsules, as
+    // BandLab's "New Project" (mockups/O-4-simple-project-name.png). It takes the strip above the capsules, centred on
+    // the window, as wide as the parts that reach into that strip (the menus at the left, the master pitch knob and the
+    // file buttons of the first row) leave free on both sides; with less than 60 px it is not shown.
+    if (ui::simplelook::projectNameShown())
+    {
+        const auto strip = juce::Rectangle<int> (bar.getX(), bar.getY() + 1, bar.getWidth(), capY - bar.getY() - 1);
+        const auto centre = bar.getCentreX();
+        int leftEdge = bar.getX() + 8, rightEdge = bar.getRight() - 8;
+        for (auto* c : getChildren())
+        {
+            const auto b = c->getBounds();
+            if (! c->isVisible() || b.getBottom() > toolbarHeight || ! b.intersects (strip))
+                continue; // (only the toolbar's own parts; a window-wide overlay is not one)
+            if (b.getX() <= centre && b.getRight() >= centre)
+            {
+                leftEdge = rightEdge = centre; // a part over the centre: no room
+                break;
+            }
+            if (b.getRight() < centre)
+                leftEdge = juce::jmax (leftEdge, b.getRight() + 8);
+            else
+                rightEdge = juce::jmin (rightEdge, b.getX() - 8);
+        }
+        const auto half = juce::jmin (centre - leftEdge, rightEdge - centre, 220);
+        if (half >= 30 && strip.getHeight() >= 10)
+            simpleNameArea = { centre - half, strip.getY(), 2 * half, strip.getHeight() };
+    }
 }
 
 // --- Clip-launch: Live's control bar -----------------------------------------------------------------------------------
@@ -727,11 +788,13 @@ void MainComponent::layoutLiveControlBar (juce::Rectangle<int> bar, int menuWidt
     using toolbarlayout::Group;
     using I = lb::Item;
     hideToolbarParts();
+    overflowList.clear(); // (round 190qg)
     dividers.clear();
     panelBounds = {};
     snapLabelArea = patternLabelArea = transportArea = modeArea = {};
     lookCapsules.clear();
     lookDividers.clear();
+    simpleNameArea = {}; // (round 190oo, O-4: the Simple top bar's only)
     auto put = [] (juce::Component& c, juce::Rectangle<int> r) {
         c.setVisible (true);
         c.setBounds (r);
@@ -744,7 +807,9 @@ void MainComponent::layoutLiveControlBar (juce::Rectangle<int> bar, int menuWidt
         auto row = lookMenuRow.reduced (8, 0);
         const auto menu = row.removeFromLeft (juce::jmin (menuWidth + 8, row.getWidth()));
         put (menuBar, menu);
-        row.removeFromLeft (12);
+        row.removeFromLeft (2);
+        placePaletteButton (row); // (round 190on: the palette's magnifier right of the menus)
+        row.removeFromLeft (paletteButton.isVisible() ? 8 : 10);
         titleArea = row.removeFromRight (juce::jmin (320, row.getWidth() / 3));
         if (titleArea.getWidth() < 60)
             titleArea = {};
@@ -762,6 +827,8 @@ void MainComponent::layoutLiveControlBar (juce::Rectangle<int> bar, int menuWidt
     widths[(std::size_t) I::cpu] = toolbarLayout.isShown (Group::meters) ? lb::defaultWidth (I::cpu) : 0;
     widths[(std::size_t) I::metronome] = 24; // (the ring-and-dot box; its options are on the right-click, as FL's)
     liveShown = lb::fit (widths, bar.getWidth() - 16 - 3 * lb::sectionGap);
+    for (int i = 0; i < lb::itemCount; ++i) // (round 190qg)
+        liveWanted[(std::size_t) i] = widths[(std::size_t) i] > 0;
 
     const auto y = lookBand.getY() + (lookBand.getHeight() - lb::box) / 2;
     auto component = [this] (I item) -> juce::Component* {
@@ -783,6 +850,8 @@ void MainComponent::layoutLiveControlBar (juce::Rectangle<int> bar, int menuWidt
             case I::stop: return &stopButton;
             case I::record: return &recordButton;
             case I::overdub: return &blendButton;
+            case I::automationArm: return &automationArmButton; // (round 190oa)
+            case I::reEnableAutomation: return &reEnableAutomationButton;
             case I::capture: return &captureButton;
             case I::sessionRecord: return &sessionRecordButton;
             case I::punch: return &punchButton;
@@ -886,6 +955,23 @@ void MainComponent::paintLookToolbar (juce::Graphics& g)
         g.fillRoundedRectangle (hintBar.getBounds().toFloat(), radius::md);
     }
 
+    // round 190oo (O-4, LYNX extra): the Simple top bar's centred project name, as the window title and the other layouts
+    // name it ("Untitled" until it has one), in the primary ink (#eceef2 on bg3: well over 4.5:1), shortened in the middle
+    if (toolbarLook == Look::simple && ! simpleNameArea.isEmpty())
+    {
+        const auto nameFont = font (type::small, true);
+        const auto name = projectName.isNotEmpty() ? projectName : tr ("Untitled");
+        if (name != simpleNameFor || simpleNameArea.getWidth() != simpleNameFitWidth)
+        {
+            simpleNameFor = name;
+            simpleNameFitWidth = simpleNameArea.getWidth();
+            simpleNameFitted = fitMiddle (name, nameFont, (float) simpleNameFitWidth);
+        }
+        g.setFont (nameFont);
+        g.setColour (colour::textPrimary);
+        g.drawText (simpleNameFitted, simpleNameArea, juce::Justification::centred, false);
+    }
+
     if (! titleArea.isEmpty())
     {
         const auto people = live != nullptr ? liveui::paintPresence (g, titleArea, *live) : 0;
@@ -895,7 +981,7 @@ void MainComponent::paintLookToolbar (juce::Graphics& g)
         if (const auto rest = titleArea.withTrimmedLeft (people > 0 ? people + 10 : 0); rest.getWidth() >= 50)
             g.drawFittedText ((engine.isModified() ? juce::String ("* ") : juce::String()) + name
                                   + (engine.pluginsOff() ? " " + tr ("(third-party plugins off)") : juce::String()),
-                              rest, juce::Justification::centredRight, 1, 0.8f);
+                              rest, juce::Justification::centredRight, 1, 1.0f);
     }
 }
 
@@ -932,6 +1018,10 @@ void MainComponent::updateLookFields()
         liveLoopButton.setToggleState (on, juce::dontSendNotification);
     if (const auto on = engine.isSessionRecording(); sessionRecordButton.getToggleState() != on)
         sessionRecordButton.setToggleState (on, juce::dontSendNotification);
+    if (const auto on = engine.getRecordOptions().recordAutomation; automationArmButton.getToggleState() != on) // (round 190oa, DL-58)
+        automationArmButton.setToggleState (on, juce::dontSendNotification);
+    if (const auto on = engine.automationOverridden(); reEnableAutomationButton.getToggleState() != on)
+        reEnableAutomationButton.setToggleState (on, juce::dontSendNotification);
     const auto view = playlistArea.getGridView();
     const auto session = view != PlaylistArea::GridView::song, arrangement = view != PlaylistArea::GridView::grid;
     if (sessionViewButton.getToggleState() != session)
@@ -965,6 +1055,13 @@ void MainComponent::setSaveStatusForSnapshot (toolbarlayout::SaveState state)
 
 juce::Component* MainComponent::toolbarPartForSnapshot (const juce::String& name)
 {
+    if (name.startsWith ("190qg:")) // round 190qg: a Pattern-look item by its id (core/ToolbarLayout.h itemId)
+    {
+        for (int i = 0; i < toolbarlayout::itemCount; ++i)
+            if (name.substring (6) == toolbarlayout::itemId ((toolbarlayout::Item) i))
+                return toolbarItemComponent ((toolbarlayout::Item) i);
+        return nullptr;
+    }
     const std::pair<const char*, juce::Component*> parts[] {
         { "play", &playButton }, { "stop", &stopButton }, { "record", &recordButton }, { "metronome", &metronomeButton }, { "tap", &tapTempoButton },
         { "tempo", &tempoDisplay }, { "signature", &signatureBox }, { "quantisation", &quantBox }, { "key", &keyPanel }, { "link", &linkToggle },
@@ -973,7 +1070,8 @@ juce::Component* MainComponent::toolbarPartForSnapshot (const juce::String& name
         { "draw", &drawModeButton }, { "computerKeys", &typingPianoButton }, { "keyMap", &keyMapButton }, { "midiMap", &midiMapButton },
         { "cpu", &perfMeter }, { "more", &moreButton }, { "sessionView", &sessionViewButton }, { "arrangementView", &arrangementViewButton },
         { "status", &saveStatus }, { "masterVolume", &masterVolume }, { "masterPitch", &masterPitch }, { "undo", &undoButton }, { "redo", &redoButton },
-        { "cycle", &cycleButton }, { "metronomeMenu", &metronomeMenuButton }, { "countIn", &countInButton }, { "waitInput", &waitInputButton }, { "midiLight", &midiLight } // (round 190ld)
+        { "cycle", &cycleButton }, { "metronomeMenu", &metronomeMenuButton }, { "countIn", &countInButton }, { "waitInput", &waitInputButton }, { "midiLight", &midiLight }, // (round 190ld)
+        { "automationArm", &automationArmButton }, { "reEnableAutomation", &reEnableAutomationButton } // (round 190oa)
     };
     if (name == "finish")
         return simpleWorkflow != nullptr ? simpleWorkflow->finishComponent() : nullptr;
@@ -1017,37 +1115,11 @@ void MainComponent::setSessionButtonRowShown (bool shown)
 juce::PopupMenu MainComponent::makeToolbarMoreMenu()
 {
     using toolbarlayout::Group;
-    using I = lb::Item;
     juce::PopupMenu menu;
     const auto live = toolbarLook == Look::live;
-    auto liveDropped = [&] (I item) { return live && ! liveShown[(std::size_t) item]; };
 
-    // the control-bar items the window had no room for
-    if (live)
-    {
-        bool any = false;
-        auto item = [&] (I i, const juce::String& text, bool on, std::function<void()> act) {
-            if (! liveDropped (i))
-                return;
-            if (! any)
-                menu.addSectionHeader (tr ("Control bar"));
-            any = true;
-            menu.addItem (text, true, on, std::move (act));
-        };
-        item (I::tap, tr ("Tap tempo"), false, [this] { tapTempoButton.triggerClick(); });
-        item (I::overdub, tr ("Blend recorded notes"), blendButton.getToggleState(), [this] { runAction ("record.blend"); });
-        item (I::capture, tr ("Capture MIDI: the notes just played without recording into the pattern"), false, [this] { runAction ("record.captureMidi"); });
-        item (I::punch, tr ("Punch-In"), punchButton.getToggleState(), [this] { runAction ("record.punchIn"); });
-        item (I::loopSwitch, tr ("Loop"), liveLoopButton.getToggleState(), [this] { toggleLiveLoop(); });
-        item (I::punchOut, tr ("Punch-Out"), punchOutButton.getToggleState(), [this] { runAction ("record.punchOut"); });
-        item (I::computerKeys, tr ("Typing keyboard to piano"), typingPianoButton.getToggleState(), [this] { runAction ("view.typingPiano"); });
-        item (I::draw, tr ("Draw Mode"), drawmode::isOn(), [] { drawmode::toggle(); });
-        item (I::keyMap, tr ("Key Map Mode: map computer keys to clips, scenes, buttons and controls (Ctrl+K)"), getMapMode() == remotemap::Mode::key,
-              [this] { keyMapButton.triggerClick(); });
-        item (I::midiMap, tr ("MIDI Map Mode: map MIDI controls to clips, scenes, buttons and controls (Ctrl+M)"), getMapMode() == remotemap::Mode::midi,
-              [this] { midiMapButton.triggerClick(); });
-        item (I::browser, "Browser", workspace.isPanelVisible (Panel::browser), [this] { runAction ("panel.browser"); });
-    }
+    // the bar's items the window had no room for (round 190qg: every one of them, ui/ToolbarOverflow.inc)
+    addLookDroppedItems (menu);
 
     // Pattern / Song (FL's switch in front of its transport)
     menu.addSectionHeader (tr ("Transport"));
@@ -1087,8 +1159,8 @@ juce::PopupMenu MainComponent::makeToolbarMoreMenu()
 
     // the windows and the file buttons
     juce::PopupMenu windows;
-    for (const auto& [name, action] : { std::pair<const char*, const char*> { "Playlist", "panel.playlist" }, { "Channel Rack", "panel.channelRack" },
-                                        { "Piano Roll", "panel.pianoRoll" }, { "Mixer", "panel.mixer" }, { "Browser", "panel.browser" } })
+    for (const auto& [name, action] : { std::pair<const char*, const char*> { "Playlist", "panel.playlist" }, { "Channel rack", "panel.channelRack" },
+                                        { "Piano roll", "panel.pianoRoll" }, { "Mixer", "panel.mixer" }, { "Browser", "panel.browser" } })
         windows.addItem (juce::String (name) + shortcutText (action), [this, action = std::string (action)] { runAction (action); });
     windows.addItem (tr ("Plugin picker") + shortcutText ("view.pluginPicker"), [this] { togglePluginPicker(); });
     menu.addSubMenu (tr (toolbarlayout::groupName (Group::windows)), windows);
@@ -1101,6 +1173,12 @@ juce::PopupMenu MainComponent::makeToolbarMoreMenu()
     file.addItem (tr ("Undo") + shortcutText ("edit.undo"), [this] { runAction ("edit.undo"); });
     file.addItem (tr ("Redo") + shortcutText ("edit.redo"), [this] { runAction ("edit.redo"); });
     menu.addSubMenu (tr (toolbarlayout::groupName (Group::file)), file);
+
+    // round 190ss: the pinned actions (#352; the Simple and Clip-launch bars have no row for them) and the working time (#306)
+    if (toolbarextras::pinnedActions && ! toolbarLayout.pins.empty())
+        menu.addSubMenu (tr (toolbarlayout::groupName (Group::pinned)), pinnedActionsMenu());
+    if (toolbarLayout.isShown (Group::worktime))
+        menu.addItem (tr (toolbarlayout::groupName (Group::worktime)) + ": " + toolbar::WorkTimePanel::format (engine.workSecondsNow()), [this] { showWorkTimeMenu(); });
 
     // the Session view's parts that left the footer row (Live: View menu, and the toggles under the Session)
     if (live && clipGridView != nullptr)

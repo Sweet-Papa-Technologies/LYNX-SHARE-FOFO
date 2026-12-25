@@ -1,9 +1,22 @@
 ---
-source: 3bf7e0c0ab
+source: aa0e682efd
 ---
 LYNX SHARE mantiene il flusso di lavoro che conosci: un Channel Rack, i pattern, una Playlist e un Mixer, con gli stessi tasti. Apre direttamente i progetti `.flp` e può riscriverne uno.
 
 LYNX SHARE è un programma indipendente. Non è affiliato a Image-Line, né approvato o sponsorizzato da Image-Line, e non contiene codice di Image-Line. FL Studio è un marchio registrato di Image-Line Software.
+
+## I tuoi primi passi
+
+1. **Scegli il layout.** La prima volta che LYNX SHARE si avvia, una scheda di benvenuto chiede da dove vieni. Clicca `FL Studio`: ottieni il layout a pattern, quello predefinito, con il Channel Rack, il Piano Roll, la Playlist e il Mixer. Salta sulla scheda fa lo stesso.
+2. **Apri un progetto.** Apri uno dei tuoi progetti `.flp` (sotto), oppure clicca gli step nel Channel Rack per creare un beat.
+3. **Trova i tuoi plugin.** LYNX SHARE scansiona in background le cartelle di plugin più comuni. Per una cartella tua, apri `Opzioni › Gestione plugin...`, clicca `Cartelle dei plugin...`, aggiungila e clicca `Trova nuovi plugin`.
+
+Cosa cambia rispetto a FL Studio:
+
+- I plugin propri di FL Studio suonano su motori ricreati da LYNX SHARE, ciascuno con un livello di qualità (sotto). FL Studio non serve per aprire un `.flp`.
+- Le aggiunte proprie di LYNX SHARE che cambiano ciò che fanno tasti, clic o file restano spente finché non le attivi in `Opzioni › Extra di LYNX...`; quelle che cambiano solo l'aspetto sono attive, e il pulsante **Come FL** della pagina le spegne tutte.
+- Altri due layout lavorano sullo stesso progetto: a lancio di clip (una griglia di clip con scene) e semplice (una sola finestra con tracce, loop e registrazione rapida).
+- Una [sessione online](/learn/online-session/) mette fino a 4 persone in un solo progetto, dal vivo.
 
 ## Aprire un progetto .flp
 
@@ -22,9 +35,9 @@ LYNX SHARE è un programma indipendente. Non è affiliato a Image-Line, né appr
 | Browser | `Alt+F8` |
 | Modalità Pattern / Brano | `L` |
 | Annulla | `Ctrl+Z` annulla, o ripete dopo un annullamento. `Ctrl+Alt+Z` annulla all'indietro |
-| Salva nuova versione | `Ctrl+Alt+S` |
+| Salva nuova versione | `Ctrl+N` (come in FL Studio) o `Ctrl+Alt+S` |
 | Esporta | `Ctrl+R`, MP3 su `Ctrl+Shift+R`, MIDI su `Ctrl+Shift+M` |
-| Insert, mandate e sidechain del Mixer | Gli stessi, con 10 slot effetto per insert |
+| Insert, mandate e sidechain del Mixer | Gli stessi, con fino a 25 slot effetto per insert (10 di base) |
 | Fruity Wrapper | I plugin di terze parti sono ospitati direttamente, vedi [Plugin di terze parti](/wiki/plugins/) |
 | Generatori ed effetti nativi | Suonano su motori ricreati da LYNX SHARE, vedi sotto |
 | File di progetto `.flp` | File di progetto `.lynx` |
@@ -56,9 +69,9 @@ Il livello di ogni motore, e cosa manca ancora a ciascuno, è in [PLUGINS.md](ht
 Aprire un `.flp` funziona anche senza FL Studio installato. Un'installazione sullo stesso computer aggiunge due cose:
 
 - I sample di fabbrica di FL Studio e il suo database dei plugin, così sample e plugin si trovano senza una scansione.
-- Le forme d'onda, i sample, gli impulsi e le tabelle integrati di cui hanno bisogno alcuni motori (FL Keys, Soundgoodizer, Maximus e gli altri contrassegnati da un pugnale in PLUGINS.md). Vengono letti dalla tua installazione a runtime e non sono distribuiti con LYNX SHARE.
+- Le forme d'onda, i sample, gli impulsi e le tabelle integrati di cui hanno bisogno alcuni motori (FL Keys, Soundgoodizer, Maximus e gli altri contrassegnati da un pugnale in PLUGINS.md). Vengono letti dalla tua installazione a runtime e non sono distribuiti con LYNX SHARE. Senza FL Studio, questi motori suonano invece set di dati propri di LYNX SHARE (FL Keys suona i suoi "Rhodes", "Grand Piano" e "Roto Organ"), quindi suonano vicini all'originale ma non uguali. I preset di fabbrica di FL Studio, il "mda Piano" di FL Keys, i tipi di compressore rack di Harmless e Harmor e i preset da A a D di Soundgoodizer richiedono comunque l'installazione.
 
-Su Linux, LYNX SHARE cerca un FL Studio per Windows sotto Wine. Su macOS cerca il bundle dell'app, ma non è stato testato.
+Su Linux, LYNX SHARE cerca un FL Studio per Windows sotto Wine. Su macOS cerca il bundle dell'app, ma non è stato testato. Se la tua installazione non viene trovata, per esempio su un disco Windows montato su Linux, scegli la sua cartella in `Cartella di FL Studio` dentro `Opzioni › Impostazioni dei file (cartelle di ricerca)...`.
 
 ## Esportare di nuovo in .flp
 
@@ -79,7 +92,7 @@ Il file è un progetto di FL Studio 2026. Sampler, clip audio, generatori ed eff
 ## Da sapere
 
 - I pacchetti FLEX sono cifrati e non vengono mai aperti. Un canale FLEX riceve una patch di synth scelta in base al nome del suo preset.
-- I modulatori vengono lasciati fuori da un'esportazione `.flp`, e il report di esportazione lo dice.
+- Quando esporti in `.flp`, i modulatori che seguono la posizione del brano diventano clip di automazione (un LFO sincronizzato diventa l'LFO di clip di FL Studio). Gli inseguitori, gli inviluppi, il keytrack e la velocity vengono lasciati fuori, e il report di esportazione lo dice.
 - Il report di importazione elenca cosa è stato approssimato dal synth integrato, cosa non aveva equivalenti, quali plugin sono stati trovati o non sono installati, quali effetti sono stati tralasciati o riprodotti in parte e quanti sample mancano.
 - Un effetto di terze parti non installato viene sostituito da un effetto di LYNX SHARE con lo stesso ruolo. L'originale resta nel progetto.
 
@@ -90,3 +103,4 @@ Il file è un progetto di FL Studio 2026. Sampler, clip audio, generatori ed eff
 - [Formati di file](/wiki/file-formats/)
 - [Scorciatoie](/wiki/shortcuts/)
 - [Cosa fa solo LYNX SHARE con le impostazioni di FL](/why/#fl-settings)
+- [Impara: i tutorial](/learn/)

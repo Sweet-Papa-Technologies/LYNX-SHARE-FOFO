@@ -1,4 +1,6 @@
 #include "core/MixSuite.h"
+#include "core/CpuFeatures.h"
+#include "core/FastMath.h"
 #include "core/RenDynamics.h"
 #include "core/VitaminLaw.h"
 
@@ -25,6 +27,7 @@
 #include "core/Platter.h"
 #include "core/Timeprism.h"
 #include "core/Harmonia.h"
+#include "core/Diptych.h"
 #include "core/VoiceMatch.h"
 #include "core/VoxStrip.h"
 
@@ -252,8 +255,49 @@ namespace
 {
 // acc[k] = Σ coef[j] · lin[L − 1 + k − j] over j = 0 … L − 1, summed in that order from 0 (as up and down sum one
 // output), for k in [0, count): eight and four outputs side by side in SSE lanes, the rest one by one
+void halfBandBlock (const float* coef, int L, const float* lin, int count, float* acc) noexcept;
+
+#if LYNX_CPU_DISPATCH
+// Round 190px (perf 7): sixteen and eight outputs side by side in AVX lanes. Each lane does what an SSE lane does — a
+// multiply, then an add, tap after tap in the same order (AVX has no fused multiply-add) — so every output is the same
+// float; the outputs left over go to the SSE / scalar loops (lin and acc moved by the outputs done).
+LYNX_TARGET_AVX void halfBandBlockAvx (const float* coef, int L, const float* lin, int count, float* acc) noexcept
+{
+    const int P = L - 1;
+    int k = 0;
+    for (; k + 16 <= count; k += 16)
+    {
+        auto a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+        for (int j = 0; j < L; ++j)
+        {
+            const auto c = _mm256_set1_ps (coef[j]);
+            a0 = _mm256_add_ps (a0, _mm256_mul_ps (c, _mm256_loadu_ps (lin + P + k - j)));
+            a1 = _mm256_add_ps (a1, _mm256_mul_ps (c, _mm256_loadu_ps (lin + P + k + 8 - j)));
+        }
+        _mm256_storeu_ps (acc + k, a0);
+        _mm256_storeu_ps (acc + k + 8, a1);
+    }
+    for (; k + 8 <= count; k += 8)
+    {
+        auto a0 = _mm256_setzero_ps();
+        for (int j = 0; j < L; ++j)
+            a0 = _mm256_add_ps (a0, _mm256_mul_ps (_mm256_set1_ps (coef[j]), _mm256_loadu_ps (lin + P + k - j)));
+        _mm256_storeu_ps (acc + k, a0);
+    }
+    if (k < count)
+        halfBandBlock (coef, L, lin + k, count - k, acc + k);
+}
+#endif
+
 void halfBandBlock (const float* coef, int L, const float* lin, int count, float* acc) noexcept
 {
+#if LYNX_CPU_DISPATCH
+    if (count >= 8 && cpu::hasAvx())
+    {
+        halfBandBlockAvx (coef, L, lin, count, acc);
+        return;
+    }
+#endif
     const int P = L - 1;
     int k = 0;
 #if defined(LYNX_X86)
@@ -3097,6 +3141,37 @@ float shape (Style s, float x) noexcept
     }
 }
 
+// round 190ok (D3): the curves that call tanh, with FastMath's (inline and branch-free: a block of them vectorises)
+namespace
+{
+inline float tubeFast (float x) noexcept
+{
+    constexpr float bias = 0.15f, knee = 2.0f;
+    const float tb = std::tanh (bias); // (a constant: folded by the compiler, the same value shape() uses)
+    return knee * (fastmath::tanh (x / knee + bias) - tb) / (1.0f - tb * tb);
+}
+inline float tubeBiasedFast (float x) noexcept
+{
+    constexpr float bias = 0.35f;
+    const float tb = std::tanh (bias);
+    return (fastmath::tanh (x + bias) - tb) / (1.0f - tb * tb);
+}
+} // namespace
+
+float shapeFast (Style s, float x) noexcept
+{
+    switch (s)
+    {
+        case Style::tube: return tubeFast (x);
+        case Style::tubeBiased: return tubeBiasedFast (x);
+        case Style::fuzz:
+            if (x < 0.0f)
+                return fastmath::tanh (1.5f * x) / 1.5f;
+            return shape (s, x);
+        default: return shape (s, x);
+    }
+}
+
 // ---- round 150: the measured characters (REA_rodada150b) ----
 namespace
 {
@@ -3690,6 +3765,9 @@ public:
     {
         if (initial != nullptr) linOn = linearPhase (*initial);
     }
+    // round 190ok (D3): 2 = the tube curves with core/FastMath.h's tanh (0 / 1: std::tanh, as projects saved before)
+    void setEngineRev (int rev) noexcept override { engineRev = rev; }
+    int engineRev = 0;
 
     void prepare (double rate) noexcept override
     {
@@ -4060,6 +4138,23 @@ private:
             auto right = [&ex, s] (float x) noexcept { return ex.shapeWithFeedback (s, x, 1); };
             os[0].process (wl.data(), n, left);
             os[1].process (wr.data(), n, right);
+        }
+        else if (engineRev >= 2 && (s == Style::tube || s == Style::tubeBiased))
+        {
+            // round 190ok (D3, the plugin quality gate: perf190ok/d3): the tube curves with FastMath's tanh, one lambda
+            // per style so the oversampled block's curve loop vectorises
+            if (s == Style::tube)
+            {
+                auto curve = [] (float x) noexcept { return tubeFast (x); };
+                os[0].process (wl.data(), n, curve);
+                os[1].process (wr.data(), n, curve);
+            }
+            else
+            {
+                auto curve = [] (float x) noexcept { return tubeBiasedFast (x); };
+                os[0].process (wl.data(), n, curve);
+                os[1].process (wr.data(), n, curve);
+            }
         }
         else
         {
@@ -4793,13 +4888,15 @@ std::unique_ptr<Effect> makeSoundboard();
 std::unique_ptr<Effect> makePlatter();
 std::unique_ptr<Effect> makeTimeprism(); // round 190ko (core/LiveFxSuite.inc)
 std::unique_ptr<Effect> makeHarmonia();
+std::unique_ptr<Effect> makeDiptych(); // round 190vk (core/DiptychSuite.inc)
 bool isSuiteKind (EffectKind kind) noexcept
 {
     return kind == EffectKind::ridgeStrip || kind == EffectKind::glowLeveler || kind == EffectKind::hushDeEsser
            || kind == EffectKind::aether || kind == EffectKind::ember || kind == EffectKind::kilnChannel
            || kind == EffectKind::fretChannel || kind == EffectKind::shellChannel || kind == EffectKind::strikeShaper
            || kind == EffectKind::anvilBus || kind == EffectKind::corrode || kind == EffectKind::soundboard
-           || kind == EffectKind::platter || kind == EffectKind::timeprism || kind == EffectKind::harmonia;
+           || kind == EffectKind::platter || kind == EffectKind::timeprism || kind == EffectKind::harmonia
+           || kind == EffectKind::diptych;
 }
 
 std::unique_ptr<Effect> make (EffectKind kind)
@@ -4821,6 +4918,7 @@ std::unique_ptr<Effect> make (EffectKind kind)
         case EffectKind::platter: return makePlatter();
         case EffectKind::timeprism: return makeTimeprism();
         case EffectKind::harmonia: return makeHarmonia();
+        case EffectKind::diptych: return makeDiptych();
         default: return nullptr;
     }
 }
@@ -4855,6 +4953,7 @@ std::string onOff (float v) { return on (v) ? "on" : "off"; }
 #include "core/StrikeSuite.inc" // round trans189d: Strike Shaper
 #include "core/AnvilSuite.inc" // round 190fk: Anvil Bus
 #include "core/LiveFxSuite.inc" // round 190kk: Corrode, Soundboard, Platter
+#include "core/DiptychSuite.inc" // round 190vk: Diptych
 
 namespace glow
 {
@@ -5018,6 +5117,8 @@ std::string paramText (EffectKind kind, int param, float v)
         return timeprismParamText (param, v);
     if (kind == EffectKind::harmonia)
         return harmoniaParamText (param, v);
+    if (kind == EffectKind::diptych)
+        return diptychParamText (param, v);
     if (kind == EffectKind::kilnChannel)
     {
         namespace k = kiln;

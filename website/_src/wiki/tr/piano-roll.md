@@ -1,5 +1,5 @@
 ---
-source: a73763934f
+source: a069aa377c
 ---
 ![Piano Roll](/assets/img/pianoroll.webp)
 
@@ -30,7 +30,7 @@ Her aracın bir harf tuşu vardır. Harfler, klavyeden piyano (`Ctrl+T`) kapalı
 | Silgi | `D` | Tıklama veya sürükleme siler |
 | Sessiz | `T` | Tıklama veya sürükleme notaları susturur ya da sesini açar |
 | Bıçak | `C` | Notaları boydan boya kesmek için bir çizgi sürükleyin, tıklama o noktadan keser |
-| Kement | `E` | Sürükleme bir seçim kutusu çizer. `Shift` ekler |
+| Kement | `E` | Sürükleme bir seçim kutusu çizer. `Shift` ekler; değdiği ilk nota seçiliyse çıkarır |
 | Zoom | `Z` | Tıklama yakınlaştırır, bir aralığı sürüklemek ona zoom yapar, sağ tık uzaklaştırır |
 | Dinle | `Y` | Tıklama veya sürükleme imlecin altındaki notaları çalar |
 
@@ -41,7 +41,8 @@ Her aracın bir harf tuşu vardır. Harfler, klavyeden piyano (`Ctrl+T`) kapalı
 - Sağ tık, her araçta bir notayı siler.
 - Özelliklerini açmak için bir notaya çift tıklayın.
 - Bir notanın üzerinde `Alt`+tekerlek velocity değerini değiştirir.
-- `Ctrl`+sürükleme seçer. `Ctrl`+tıklama bir notayı seçime ekler veya çıkarır.
+- `Ctrl`+sürükleme seçer. `Ctrl`+tıklama, FL Studio 2026'daki gibi yalnızca o notayı seçer; `Ctrl+Shift`+tıklama onu seçime ekler veya çıkarır.
+- Görünüm menüsündeki `Shift, Çiz aracıyla da seçer ve yalnızca ekler (LYNX)` (varsayılan olarak kapalı), Kalem ile `Shift`+sürüklemenin bir seçim kutusu çizmesini ve `Shift`+tıklamanın bir notayı seçmesini sağlar.
 - Snap'i yok saymak için sürüklerken `Alt` tuşunu basılı tutun. `Backspace` snap'i kapatır ve açar.
 - Birden çok nota seçiliyken esnetme tutamacı onları zamanda esnetir veya sıkıştırır.
 
@@ -59,7 +60,7 @@ Konumu belirlemek için cetvele tıklayın. Cetvelde `Ctrl`+sürükleme, sağ tu
 |---|---|
 | Snap | "Ana", ana araç çubuğundaki snap'i izler; ya da bu pencere için birini seçin. |
 | Akor | Tıklama, tıklanan nota kök olacak şekilde seçilen akoru oluşturur. `Shift+N` tek notalara geri döner. Aynı liste, Piano roll menüsündeki `Akor damgası`'tir. |
-| Gam | Bir gamın notalarını vurgular. Ayrı bir düğme, yeni ve taşınan notaları ve gelen MIDI'yi seçilen gama oturtur. Taşınan notalar o zaman gam adımlarıyla hareket eder, böylece bir akor gamda kalır; `Up` ve `Down` bir gam adımı hareket eder. |
+| Gam | Bir gamın notalarını vurgular. Ayrı bir düğme, yeni ve taşınan notaları ve gelen MIDI'yi seçilen gama oturtur. Taşınan notalar o zaman gam adımlarıyla hareket eder, böylece bir akor gamda kalır; `Shift+Up` ve `Shift+Down` bir gam adımı hareket eder. |
 | Slide (`S`) | Yeni notalar slide notası olur. Çalmakta olan nota onlara kayar (808 kayması). |
 | Hayalet notalar (`Alt+V`) | Diğer kanalların notalarını sizinkilerin arkasında gösterir. |
 | Nota rengi | Yeni notalar bu rengi alır. 16 tane vardır. |
@@ -82,6 +83,8 @@ Piano Roll'un `Araçlar` menüsü FL Studio'nun nota araçlarını diyalog olara
 | Scale levels | `Alt+X` | Bir nota seviyesini seçimin başından sonuna ölçekler; `Ofset`, `Orta` (etrafında ölçeklediği değer) ve `Gerilim` ile |
 | LFO | `Alt+O` | Bir nota seviyesine LFO şekli yazar. Bir `Periyot` kaydırıcısına sağ tıklayınca 1 adımdan 512 adıma kadar bir liste çıkar |
 
+![Piyano rulosunun Chopper'ı: bir kesme deseni, Time mul ve yeni notalara verdiği seviyeler](/assets/img/wiki/chopper.webp)
+
 ## MIDI araçları ve script'ler
 
 Piano roll menüsündeki `Araçlar › MIDI Araçları...`, Arpeggiate, Chop, Connect, Ornament, Quantize, Recombine, Span, Strum, Time Warp ve Velocity Shaper içeren bir panel açar.
@@ -97,10 +100,11 @@ Piano roll menüsündeki `Araçlar › MIDI Araçları...`, Arpeggiate, Chop, Co
 | Kopyala, kes, yapıştır | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Notaları kopyalar, keser veya yapıştırır |
 | Çoğalt | `Ctrl+B` | Seçimi çoğaltır |
 | Sil | `Del` | Seçimi siler |
-| Transpoze | `Up` / `Down` | Seçimi bir yarım ton taşır |
+| Transpoze | `Shift+Up` / `Shift+Down` | Seçimi bir yarım ton taşır |
 | Oktav transpoze | `Ctrl+Up` / `Ctrl+Down` | Seçimi bir oktav taşır |
-| Kaydır | `Left` / `Right` | Seçimi bir grid adımı taşır |
-| Hızlı kuantize | `Ctrl+Q` | Başlangıçları ve uzunlukları kuantize eder |
+| Kaydır | `Shift+Left` / `Shift+Right` | Seçimi bir grid adımı taşır |
+| Kaydırma | `Up` / `Down` / `Left` / `Right` | Görünümü kaydırır. LYNX ekstrası `Ok tuşları seçimi Shift olmadan taşır (LYNX)` açıkken ve Klip başlatma ile Basit yerleşimlerde seçimi taşırlar |
+| Hızlı kuantize | `Ctrl+Q` (macOS'ta `⌥⌘Q`) | Başlangıçları ve uzunlukları kuantize eder |
 | Başlangıçları kuantize et | `Shift+Q` | Yalnızca başlangıçları kuantize eder |
 | Doğra | `Ctrl+U` | Notaları grid'e göre doğrar |
 | Yapıştır | `Ctrl+G` | Birbirine değen notaları birleştirir |

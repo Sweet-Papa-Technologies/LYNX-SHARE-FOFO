@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/LayoutStyle.h"
 #include "core/Song.h"
 
 namespace lynx
@@ -80,6 +81,8 @@ struct Wheel
 // on ([SHOT] round 170a: a drag up from "Pattern 1" made "Pattern 769"). LYNX creates at most one: stepping forward
 // from the last pattern appends a new empty one unless the last one is already empty. Returns the index to select.
 int stepPatternCreating (Song& song, int delta);
+// Whether stepPatternCreating would append a new pattern (round 190ne: counted over the patterns the selector lists).
+bool stepCreatesPattern (const Song& song, int delta) noexcept;
 
 // The first empty pattern after `from` (wrapping around, never `from` itself); -1 if there is none.
 int findNextEmptyPattern (const Song& song, int from) noexcept;
@@ -96,17 +99,39 @@ int gotoFirstEmptyPattern (Song& song);
 // and selects it. Returns the new index.
 int insertPattern (Song& song, int index, const std::string& name);
 
-// Creates one pattern per channel that has notes in pattern `index`, named "<pattern> - <channel>"
-// and coloured after the channel, inserted right after it. The original pattern is unchanged.
-// Returns how many patterns were created.
-int splitPatternByChannel (Song& song, int index);
+// FL's Patterns › "Split by channel" (round 190qu, checked live in FL 2026 [EXEC]: a pattern with Kick and HiHat steps placed
+// twice in the Playlist became "808 Kick" — the same pattern, its clips unchanged, with the Kick's notes only — and a new
+// "808 HiHat" pattern right after it, placed nowhere; shots in /mnt/e/lynx-work/discord1124_190qu/shots/ref/fl-split-*):
+// the pattern keeps the notes of its first channel (the lowest index) and is named after it; every other channel that has
+// notes gets a new pattern, named after the channel, inserted right after it in channel order (the Playlist clips of
+// later patterns follow). Each part keeps the pattern's length and colour; the pattern's events, markers and automation
+// clip steps stay with the first. Nothing is placed. `keepPatternName`: the parts are called "<pattern> - <channel>"
+// instead (LYNX's "Convert project to Track-only"). Returns how many patterns were created (0: fewer than two channels).
+int splitPatternByChannel (Song& song, int index, bool keepPatternName = false);
 
 // Default name for a new pattern: "Pattern N" with the lowest N not in use.
 std::string newPatternName (const Song& song);
 
-// Copies pattern `index` (notes, length, colour) right after it, named "<name> #2" (or the next free
-// number), and selects it. Playlist clips keep pointing at the same patterns. Returns the new index.
-int clonePattern (Song& song, int index);
+// Copies pattern `index` (notes, length, colour) right after it, named as FL names it (core/CopyName.h: "foo" ->
+// "foo #2" -> "foo #3"; "Pattern 1" -> "Pattern 2", the later default names moving down one), and selects it. Playlist clips keep pointing at the same patterns. Returns the new index.
+// Issue #407 (round 190vq): `keepNames` (the LYNX extra "Keep existing pattern names when cloning", on by default; the
+// Patterns menu's and the Picker's Clone pass it): no other pattern is renamed, and a default-named source gets a copy
+// name too ("Pattern 3" -> "Pattern 3 #2"), so a name never changes its meaning. Off = FL's renumbering above.
+int clonePattern (Song& song, int index, bool keepNames = false);
+namespace patternclone
+{
+    inline bool& keepNames() noexcept // ui-options.txt "cloneKeepsNames" (message thread)
+    {
+        static bool on = true;
+        return on;
+    }
+}
+
+// FL's "Transpose..." (Patterns menu and the Picker's pattern menu: every picked pattern, all channels) and "Transpose
+// selected..." (Channel rack menu: the selected channels in the current pattern): steps and piano roll notes move by
+// `semitones`, each note stopping at the first / last key (FL 2026, round 190ri: 129 + 2 and 131 + 2 -> 131, FL's last key;
+// LYNX's keys end at 127). `channels` empty = every channel. Returns how many notes changed.
+int transposePatterns (Song& song, const std::vector<int>& patterns, const std::vector<int>& channels, int semitones);
 
 // Swaps pattern `index` with its neighbour above (delta < 0) or below; clips and the current pattern
 // follow. Returns false at the ends.
@@ -132,7 +157,7 @@ int mergeIdenticalPatterns (Song& song);
 
 // --- step sequencer (docs/WORKFLOW_FL.md P2: fill, Euclidean fill, rotate, graph lanes) --------------
 
-// Steps the pattern shows in the rack (its length in sixteenths, at least 16).
+// Steps the pattern shows in the rack (its length in sixteenths; an empty pattern: one bar of the time signature).
 int patternSteps (const Song& song, const Pattern& pattern) noexcept;
 
 // True when the channel's notes in the pattern cannot be shown as step buttons: a note starts off the step
@@ -179,6 +204,19 @@ void setStepRhythm (Pattern& pattern, int channel, const std::vector<bool>& rhyt
 // with a set length makes the pattern long enough for it, rounded up to whole bars of `barTicks`. An automatic length
 // (0) follows the notes by itself and stays 0.
 std::int64_t lengthWithStep (std::int64_t lengthTicks, int step, std::int64_t ticksPerStep, std::int64_t barTicks) noexcept;
+
+// Hotfix 0.1.31.2 (round 190ra; sidthenugget, Discord): the same rule for notes. Where the notes of `pattern` end: the
+// latest note end (a note counts at least one tick), automation clip notes too; 0 without notes.
+std::int64_t notesEnd (const Pattern& pattern) noexcept;
+// An edit (the Piano roll's: a drawn, pasted, moved or stretched note) left the notes ending at `pattern`'s notesEnd()
+// where they ended at `endBefore`: when that took them past a set length (lengthTicks > 0), the length grows to whole
+// bars of `barTicks` that hold them, as a step past it does (lengthWithStep). An automatic length (0) already follows
+// the notes and stays 0; a length FL set with its "Pattern length" marker stays (FL's own); notes already past the length
+// before the edit, and not taken further, leave it alone, except in a track clip (LYNX's own: any edit grows it, so a
+// clip made with 0.1.31 / 0.1.31.1 whose notes already went past its bar is mended by the next edit). A track clip (round 190ne) starts with a set length of one bar:
+// with "Stretched pattern clips loop their pattern" on, its clip looped that bar and every note drawn after it went
+// unheard. True when the length grew.
+bool growSetLengthToNotes (Pattern& pattern, std::int64_t endBefore, std::int64_t barTicks) noexcept;
 
 // Moves every note of `channel` by `delta` steps, wrapping inside the first `steps` steps.
 void rotateSteps (Pattern& pattern, int channel, int delta, int steps);
@@ -245,15 +283,22 @@ int insertChannel (Song& song, int index, ChannelDef channel);
 // default one ("Insert N", Master's "Master"); a name the user gave the insert stays.
 int addChannelRouted (Song& song, ChannelDef channel, int insert = -1);
 
+// Round 190rs (owner decision D-3, live check in FL 2026 26.1.7: a 3x Osc added from the Channel rack's "+" reads "---"
+// and its window "3x Osc (Master)"; the FL manual says the same): where a channel added to the Channel rack plays. In the
+// Pattern layout (FL's) the Master; Ctrl+L or the route box's menu gives it a free insert. In the Clip-launch and Simple
+// layouts a free insert of its own, as a new Live or BandLab track has its own mixer channel.
+int newChannelInsert (Song& song, layoutstyle::Style style);
+
 // Removes several channels (any order). Returns how many were removed.
 int removeChannels (Song& song, std::vector<int> channels);
 
-// An insert nobody uses yet: no channel routes to it, it has no effects and no insert sends into it.
-bool isInsertFree (const Song& song, int track) noexcept;
+// An insert nobody uses yet: no channel routes to it, it has no effects and no insert sends into it, and nothing else
+// Song::insertInUse counts (a name of its own, an input, a Playlist track...; round 190rz, FL 2026).
+bool isInsertFree (const Song& song, int track);
 
 // Routes each channel to its own free insert (adding inserts at the end if needed, up to
 // maxMixerTracks), named and coloured after the channel. Returns the insert of each channel
-// (0 = could not get one).
+// (0 = could not get one). A channel that already is the only one on its insert keeps it (FL 2026, round 190rz).
 std::vector<int> sendChannelsToFreeInserts (Song& song, const std::vector<int>& channels);
 
 // --- Channel settings "Misc" tab (REA round 143b; FL's channel window: Levels, Polyphony, Time, Group, Arpeggiator) --

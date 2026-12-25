@@ -100,6 +100,45 @@ int setClip (Song& song, int track, int scene, Clip clip)
     return id;
 }
 
+int createFollowChain (ClipGrid& grid, int t0, int s0, int t1, int s1) noexcept
+{
+    if (t1 < t0)
+        std::swap (t0, t1);
+    if (s1 < s0)
+        std::swap (s0, s1);
+    int set = 0;
+    for (int t = t0; t <= t1; ++t)
+    {
+        int first = -1, last = -1, count = 0;
+        for (int s = s0; s <= s1; ++s)
+            if (clipAt (grid, t, s) != nullptr)
+            {
+                first = first < 0 ? s : first;
+                last = s;
+                ++count;
+            }
+        if (count < 2)
+            continue;
+        for (int s = first; s <= last; ++s)
+            if (auto* slot = clipAt (grid, t, s) != nullptr ? settingsAt (grid, t, s) : nullptr)
+            {
+                auto& f = slot->follow;
+                f.enabled = true;
+                f.linked = true;
+                f.iterations = 1;
+                f.ticks = 4 * ppq; // (Live's FollowTime 4 beats; with Linked on it is not used)
+                f.a = s == last ? FollowKind::jump : FollowKind::next;
+                f.jumpA = s == last ? first : 0;
+                f.chanceA = 100;
+                f.b = FollowKind::none;
+                f.chanceB = 0;
+                f.jumpB = 0;
+                ++set;
+            }
+    }
+    return set;
+}
+
 bool clearClip (Song& song, int track, int scene)
 {
     if (! song.clipGrid)
@@ -997,6 +1036,7 @@ void Player::process (const Song& song, const ClipGrid& grid, const GridIndex& i
             auto& v = virtuals[(std::size_t) numVirtual++];
             v.clip = *clip;
             v.slot = p.slot;
+            v.pass = (std::int64_t) std::max (0.0, k);
             v.clip.start = (std::int64_t) std::llround (vs);
             v.clip.length = std::max<std::int64_t> (1, (std::int64_t) std::llround (ve) - v.clip.start);
             v.clip.offset = clip->offset + (std::int64_t) std::llround (vs - ws);
@@ -1066,14 +1106,14 @@ void Player::process (const Song& song, const ClipGrid& grid, const GridIndex& i
 }
 
 void schedulePasses (const Song& song, const Player& player, double clock, int numSamples, double tps, EventBuffer& out,
-                     const ScheduleIndex* index) noexcept
+                     const ScheduleIndex* index, bool fill = false) noexcept
 {
     if (player.virtualCount() == 0)
         return;
     for (int i = 0; i < player.virtualCount(); ++i)
     {
         const auto& v = player.virtualClip (i);
-        scheduleSingleClip (song, v.clip, slotKeyBase + (std::size_t) v.slot, clock, numSamples, tps, out, index);
+        scheduleSingleClip (song, v.clip, slotKeyBase + (std::size_t) v.slot, clock, numSamples, tps, out, index, v.pass, fill);
     }
     out.sortByOffset();
 }
@@ -1157,7 +1197,8 @@ void cutPlaylistTrack (const Song& song, int track, double songTick, double offs
 } // namespace
 
 void playBlock (Runtime& runtime, const Song& song, const ClipGrid& grid, const GridIndex& gridIndex, double startTick, int numSamples,
-                double tps, EventBuffer& out, bool resume, const ScheduleIndex* index, bool wrap, bool chase, ScheduledNotes& notes) noexcept
+                double tps, EventBuffer& out, bool resume, const ScheduleIndex* index, bool wrap, bool chase, ScheduledNotes& notes,
+                bool fill) noexcept
 {
     if (numSamples <= 0 || tps <= 0.0)
         return;
@@ -1178,10 +1219,27 @@ void playBlock (Runtime& runtime, const Song& song, const ClipGrid& grid, const 
         if (const auto* clip = clipOfSlot (grid, gridIndex, cut.slot); clip != nullptr && clip->kind == ClipKind::pattern)
             cutPatternNotes (song, *clip, cut.position, cut.at - clock, sampleOf (cut.at), index, out, notes);
     }
-    scheduleSongAround (song, player.taken(), player.givenBack(), startTick, numSamples, tps, out, resume, index, wrap, chase);
-    schedulePasses (song, player, clock, numSamples, tps, out, index);
+    scheduleSongAround (song, player.taken(), player.givenBack(), startTick, numSamples, tps, out, resume, index, wrap, chase, fill);
+    schedulePasses (song, player, clock, numSamples, tps, out, index, fill);
     out.sortByOffset();
     runtime.clock = clock + numSamples * tps;
     runtime.running.store (true, std::memory_order_relaxed);
+}
+
+void resumeAudio (const Runtime& runtime, const Song& song, const std::vector<std::uint8_t>& channels, double clock, double startTick, int numSamples,
+                  double tps, EventBuffer& out, const ScheduleIndex* index, bool wrap) noexcept
+{
+    const auto& player = runtime.player;
+    auto any = false;
+    for (int i = 0; i < player.virtualCount(); ++i)
+    {
+        const auto& v = player.virtualClip (i);
+        if (v.clip.kind == ClipKind::audio && v.clip.channel >= 0 && (std::size_t) v.clip.channel < channels.size()
+            && channels[(std::size_t) v.clip.channel] != 0)
+            any = resumeAudioClipAt (song, v.clip, slotKeyBase + (std::size_t) v.slot, clock, tps, out) || any;
+    }
+    if (any)
+        out.sortByOffset();
+    scheduleResumedAudio (song, channels, startTick, numSamples, tps, out, index, wrap, &player.taken());
 }
 } // namespace lynx::launcher

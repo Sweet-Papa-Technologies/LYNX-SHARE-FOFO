@@ -1,5 +1,5 @@
 ---
-source: a73763934f
+source: a069aa377c
 ---
 ![El Piano Roll](/assets/img/pianoroll.webp)
 
@@ -30,7 +30,7 @@ Cada herramienta tiene una tecla de letra. Las letras funcionan mientras el pian
 | Borrador | `D` | Clic o arrastrar elimina |
 | Silenciar | `T` | Clic o arrastrar silencia o reactiva notas |
 | Cuchilla | `C` | Arrastra una línea para cortar a través de las notas; un clic corta en ese punto |
-| Lazo | `E` | Arrastrar dibuja un cuadro de selección. `Shift` añade |
+| Lazo | `E` | Arrastrar dibuja un cuadro de selección. `Shift` añade, o quita cuando la primera nota que toca ya está seleccionada |
 | Zoom | `Z` | Un clic acerca, arrastrar un rango hace zoom a él, clic derecho aleja |
 | Escuchar | `Y` | Clic o arrastrar reproduce las notas bajo el cursor |
 
@@ -41,7 +41,8 @@ Cada herramienta tiene una tecla de letra. Las letras funcionan mientras el pian
 - El clic derecho elimina una nota, con cualquier herramienta.
 - Haz doble clic en una nota para abrir sus propiedades.
 - `Alt`+rueda sobre una nota cambia su velocidad.
-- `Ctrl`+arrastrar selecciona. `Ctrl`+clic añade una nota a la selección o la quita.
+- `Ctrl`+arrastrar selecciona. `Ctrl`+clic selecciona una nota sola, y `Ctrl+Shift`+clic la añade a la selección o la quita, como en FL Studio 2026.
+- `Shift también selecciona con la herramienta Dibujar, y solo añade (LYNX)` en el menú Ver (desactivado por defecto) hace que `Shift`+arrastrar con el Lápiz dibuje un cuadro de selección y que `Shift`+clic seleccione una nota.
 - Mantén `Alt` mientras arrastras para ignorar el ajuste. `Backspace` desactiva y activa el ajuste.
 - Con varias notas seleccionadas, el tirador de estiramiento las estira o las comprime en el tiempo.
 
@@ -59,7 +60,7 @@ Haz clic en la regla para fijar la posición. `Ctrl`+arrastrar, arrastrar con el
 |---|---|
 | Ajuste | "Main" sigue el ajuste de la barra de herramientas principal, o elige uno para esta ventana. |
 | Acorde | Al hacer clic se crea el acorde elegido, con la nota pulsada como fundamental. `Shift+N` vuelve a las notas sueltas. La misma lista es `Sello de acorde` en el menú del Piano Roll. |
-| Escala | Resalta las notas de una escala. Un botón aparte ajusta a la escala elegida las notas nuevas y movidas, y el MIDI entrante. Las notas movidas se mueven entonces por pasos de escala, de modo que un acorde se queda en la escala, y `Up` y `Down` mueven un paso de escala. |
+| Escala | Resalta las notas de una escala. Un botón aparte ajusta a la escala elegida las notas nuevas y movidas, y el MIDI entrante. Las notas movidas se mueven entonces por pasos de escala, de modo que un acorde se queda en la escala, y `Shift+Up` y `Shift+Down` mueven un paso de escala. |
 | Slide (`S`) | Las notas nuevas son notas slide. La nota que está sonando se desliza hacia ellas (glide 808). |
 | Notas fantasma (`Alt+V`) | Muestra las notas de los otros canales detrás de las tuyas. |
 | Color de nota | Las notas nuevas reciben este color. Hay 16. |
@@ -82,6 +83,8 @@ El menú `Herram.` del Piano roll abre las herramientas de notas de FL Studio co
 | Scale levels | `Alt+X` | Escala el nivel de una nota desde el inicio hasta el final de la selección, con `Desplazamiento`, `Centro` (el valor alrededor del que escala) y `Tensión` |
 | LFO | `Alt+O` | Escribe una forma de LFO en el nivel de una nota. Haz clic derecho en un deslizador `Periodo` para ver una lista de 1 paso a 512 pasos |
 
+![El Chopper del Piano roll: un patrón de troceado, Time mul y los niveles que pone a las notas nuevas](/assets/img/wiki/chopper.webp)
+
 ## Herramientas MIDI y scripts
 
 `Herram. › Herramientas MIDI...` en el menú del Piano Roll abre un panel con Arpeggiate, Chop, Connect, Ornament, Quantize, Recombine, Span, Strum, Time Warp y Velocity Shaper.
@@ -97,10 +100,11 @@ La columna `Scripts` del menú `Herram.` lista los scripts del Piano Roll: los p
 | Copiar, cortar, pegar | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copia, corta o pega notas |
 | Duplicar | `Ctrl+B` | Duplica la selección |
 | Eliminar | `Del` | Elimina la selección |
-| Transponer | `Up` / `Down` | Mueve la selección un semitono |
+| Transponer | `Shift+Up` / `Shift+Down` | Mueve la selección un semitono |
 | Transponer una octava | `Ctrl+Up` / `Ctrl+Down` | Mueve la selección una octava |
-| Empujar | `Left` / `Right` | Mueve la selección un paso de la cuadrícula |
-| Cuantización rápida | `Ctrl+Q` | Cuantiza inicios y duraciones |
+| Empujar | `Shift+Left` / `Shift+Right` | Mueve la selección un paso de la cuadrícula |
+| Desplazar | `Up` / `Down` / `Left` / `Right` | Desplaza la vista. Con el extra de LYNX `Las flechas mueven la selección sin Mayús (LYNX)`, y en los diseños Clip-launch y Simple, mueven la selección |
+| Cuantización rápida | `Ctrl+Q` (`⌥⌘Q` en macOS) | Cuantiza inicios y duraciones |
 | Cuantizar inicios | `Shift+Q` | Cuantiza solo los inicios |
 | Trocear | `Ctrl+U` | Trocea las notas según la cuadrícula |
 | Unir | `Ctrl+G` | Une notas que se tocan |

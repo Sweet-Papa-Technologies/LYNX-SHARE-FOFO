@@ -1,5 +1,5 @@
 ---
-source: 7db9a73959
+source: df14a107f8
 ---
 Há duas formas de trabalhar em um projeto com outras pessoas, e as duas estão em `Arquivo › Sessão online`. Um pacote é um arquivo que você manda a um amigo, que devolve uma parte. Não precisa de rede, conta nem servidor. Uma sessão ao vivo conecta todo mundo pela internet por meio do relay do LYNX SHARE, e cada alteração chega a todos. Até 4 pessoas participam de um projeto, você incluído.
 
@@ -65,11 +65,11 @@ O menu `Arquivo › Sessão online` tem estes comandos enquanto uma sessão est�
 | `Seguir o transporte de quem criou a sessão` | Para convidados: tocar, parar e a posição seguem os de quem criou a sessão |
 | `Pessoas e permissões...` | Para quem criou a sessão: o que cada pessoa pode alterar e com o que cada uma fica no fim |
 | `Compartilhar plugins com quem entrar...` | Para o host: quais dos seus plugins os convidados podem usar. O item do menu mostra quantos estão compartilhados |
-| `Mostrar código de convite...` | Para quem criou a sessão: mostra o código de novo, com um botão `Copia` |
+| `Mostrar código de convite...` | Para quem criou a sessão: mostra o código de novo, com um botão `Copiar` |
 | `Encerrar sessão ao vivo` | Para quem criou a sessão. Todos saem e o código deixa de funcionar |
 | `Sair da sessão ao vivo` | Para um convidado. Sua parte do projeto fica com você |
 
-Em `Pessoas e permissões...`, cada pessoa recebe um de quatro papéis: `Os próprios canais, patterns, inserts e linhas`, `As próprias partes + tempo e configurações do projeto`, `Tudo` ou `Só ouvir (sem edições)`. Desligar uma permissão nunca apaga nada.
+Em `Pessoas e permissões...`, cada pessoa recebe um de quatro papéis: `Os próprios canais, patterns, inserts e linhas`, `As próprias partes + tempo e configurações do projeto`, `Tudo` ou `Só ouvir (sem edições)`. Desligar uma permissão nunca apaga nada. A quinta escolha, `Remover da sessão`, tira a pessoa da sessão. Por padrão, a sessão então ganha um novo código de convite para novas entradas, e quem continua nela segue em frente; `Manter o mesmo código` mantém o código antigo.
 
 ## Plugins que os outros não têm
 
@@ -108,7 +108,8 @@ Uma sessão ao vivo só se conecta enquanto você está em uma. Tudo passa pelo 
 ## Bom saber
 
 - `Só a própria parte` é uma cortesia entre músicos, não proteção contra cópia. O pacote é um zip comum.
-- Os dois lados devem usar a mesma versão do LYNX SHARE. O resumo do pacote avisa quando elas diferem.
+- Todos em uma sessão devem usar o LYNX SHARE 0.1.33. Um convidado na 0.1.32 consegue entrar e editar, mas toca com os efeitos ligados um insert cujos efeitos estão desligados, e não mostra as faixas fixadas nem as notas de faixas e inserts; o lado na 0.1.33 mostra um aviso pedindo para atualizar. Em uma sessão hospedada na 0.1.32, o interruptor de efeitos, as faixas fixadas e as notas de um convidado na 0.1.33 não permanecem. Um convidado na 0.1.31.x também mantém o próprio andamento e as próprias configurações do projeto, e o anfitrião é avisado disso. O resumo do pacote avisa quando as versões diferem.
+- Ainda não compartilhados em uma sessão ao vivo: VCAs, o volume principal, moduladores, a grade de clipes, grooves, snapshots de mix e o visual do Master. Uma mudança em um deles fica só no seu computador, e uma dica avisa isso na primeira vez.
 - Um convidado cuja conexão cai reconecta sozinho e mantém as edições dele.
 - Se o LYNX SHARE de quem criou a sessão fechar durante ela, na próxima abertura ele oferece retomá-la, e os convidados reconectam sozinhos.
 - Se o LYNX SHARE de um convidado fecha durante uma sessão, na próxima abertura ele pergunta se quer voltar. `Voltar` leva você de volta como a mesma pessoa, com a sua parte e tudo o que você tinha mudado. Isso funciona por 12 horas.

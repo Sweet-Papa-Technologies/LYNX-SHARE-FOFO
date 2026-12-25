@@ -237,7 +237,8 @@ private:
 class Effector final : public Effect
 {
 public:
-    explicit Effector (bool kiloheartsLaw = false) : khsBuffers (kiloheartsLaw)
+    explicit Effector (bool kiloheartsLaw = false, int kiloheartsLatency = 0, int kiloheartsLawCode = 0)
+        : khsBuffers (kiloheartsLaw), khsLatency (kiloheartsLatency), khsCreated (khsdsp::lawOf ((float) kiloheartsLawCode / 64.0f))
     {
         delayLine[0].assign ((std::size_t) (1.5 * maxRate) + 8, 0.0f);
         delayLine[1].assign (delayLine[0].size(), 0.0f);
@@ -251,7 +252,7 @@ public:
     {
         fs = std::min (sr, maxRate);
         rev.prepare (fs);
-        khs.prepare (fs, khsBuffers); // round 190nb: the Kilohearts laws' buffers, only for a slot created with one
+        khs.prepare (fs, khsBuffers, khsCreated); // round 190nb: the Kilohearts laws' buffers, only for a slot created with one
         reset();
     }
 
@@ -291,6 +292,8 @@ public:
     }
 
     void setSongPosition (double ticks) noexcept override { songBeats = ticks / ppq; }
+    // round 190nh: a Kilohearts law's latency (the Comb Filter's 7 samples), fixed when the slot is created
+    int latencySamples() const noexcept override { return khsLatency; }
 
     void process (float* l, float* r, int n, const EffectParams& p, double bpm) noexcept override
     {
@@ -745,6 +748,8 @@ private:
     float wetSmooth = -1.0f;
     EffectorReverb rev;
     bool khsBuffers = false;
+    int khsLatency = 0;
+    khsdsp::Law khsCreated = khsdsp::Law::none; // round 190py: the law the slot was created with
     khsdsp::Engine khs;
 };
 } // namespace
@@ -790,8 +795,8 @@ std::string formatParam (int param, float v, double bpm)
     }
 }
 
-std::unique_ptr<Effect> make (bool kiloheartsLaw)
+std::unique_ptr<Effect> make (bool kiloheartsLaw, int kiloheartsLatency, int kiloheartsLawCode)
 {
-    return std::make_unique<Effector> (kiloheartsLaw);
+    return std::make_unique<Effector> (kiloheartsLaw, kiloheartsLatency, kiloheartsLawCode);
 }
 } // namespace lynx::effector

@@ -1,11 +1,11 @@
 ---
-source: 98cfcfdbfe
+source: 45d25cc16d
 ---
 ![La ventana Gestionar atajos: una lista con búsqueda de acciones con las teclas de cada una](/assets/img/wiki/shortcuts.webp)
 
-Estas son las teclas por defecto de la 0.1.26 alfa. `Ayuda › Atajos` (`F1`) muestra la hoja de atajos dentro de la app. `Opciones › Gestionar atajos...` abre el editor de la imagen, donde los cambias.
+Estas son las teclas por defecto de la 0.1.33 alfa. `Ayuda › Atajos` (`F1`) muestra la hoja de atajos dentro de la app. `Opciones › Gestionar atajos...` abre el editor de la imagen, donde los cambias.
 
-> En macOS la app muestra las teclas con nombres de Mac: Ctrl se muestra como ⌘ y Alt como ⌥.
+> En macOS la app muestra las teclas con nombres de Mac: Ctrl se muestra como ⌘ y Alt como ⌥, tanto en menús como en sugerencias, descripciones emergentes y cuadros de búsqueda. Un texto que nombra un atajo muestra las teclas que hayas configurado tú.
 
 ## Cambiar un atajo
 
@@ -16,6 +16,16 @@ Estas son las teclas por defecto de la 0.1.26 alfa. `Ayuda › Atajos` (`F1`) mu
 5. Si las teclas ya se usan en el mismo lugar, un mensaje nombra la otra acción y te deja moverlas.
 
 `Quitar` borra las teclas de la acción. `Valores por defecto` restablece una acción y `Restablecer todo...` las restablece todas. Tus cambios se guardan en `keys.json` en la carpeta de configuración (`%APPDATA%\LYNX` en Windows, `~/Library/Application Support/LYNX` en macOS, `~/.config/LYNX` en Linux). `Abrir keys.json` abre ese archivo.
+
+## Teclas que conserva tu sistema
+
+LYNX SHARE deja al sistema las teclas de macOS, GNOME y KDE Plasma. Donde el sistema toma una de las teclas de FL Studio, la acción recibe otra, la de FL Studio para Mac cuando este tiene una propia. Windows conserva todas las teclas de FL Studio. Las teclas que configuras tú siguen siendo tuyas, y `Gestionar atajos` avisa antes de que des a una acción una tecla que el sistema conserva.
+
+| Sistema | Qué cambia |
+|---|---|
+| macOS | Cuantización rápida `⌥⌘Q` (Piano Roll y Playlist), Detener el sonido `⇧⌘H`, Reproducir o pausar `⇧⌘Space`, Historial de deshacer `⌥⇧⌘H`, Exportar › Master `⌥⇧⌘M`. El metrónomo e Importar MIDI del Piano Roll no tienen tecla. `⌘Q`, `⌘H`, `⌘M`, `⌘W`, `⌘Space` y `⌃⌘F` hacen lo que hace macOS |
+| GNOME | Browser `Shift+Alt+F8`, Teclado táctil `Shift+Alt+F7`. Capturar MIDI no tiene tecla |
+| KDE Plasma | `Ctrl+Shift+F4` (siguiente patrón vacío, sin nombrarlo), `Ctrl+Shift+F12` (cerrar todas las ventanas menos la que tiene el foco) y `Ctrl+Shift+Alt+L` (vista de detalle) reemplazan a `Ctrl+F4`, `Ctrl+F12` y `Ctrl+Alt+L` |
 
 ## Transporte y grabación
 
@@ -42,11 +52,11 @@ Algunas de estas teclas hacen otra cosa dentro de un editor que tiene el foco. E
 
 | Tecla | Qué hace |
 |---|---|
-| `Ctrl+N` | Nuevo proyecto |
+| `Ctrl+N` | Guardar nueva versión en el Diseño Pattern (como en FL Studio); Nuevo proyecto en los diseños Clip-launch y Simple |
 | `Ctrl+O` | Abrir proyecto |
 | `Ctrl+S` | Guardar |
 | `Ctrl+Shift+S` | Guardar como |
-| `Ctrl+Alt+S` | Guardar nueva versión |
+| `Ctrl+Alt+S` | Guardar nueva versión (todos los diseños) |
 | `Ctrl+R` | Exportar audio |
 | `Ctrl+Shift+R` | Exportar un archivo MP3 |
 | `Ctrl+Shift+M` | Exportar un archivo MIDI |
@@ -55,6 +65,7 @@ Algunas de estas teclas hacen otra cosa dentro de un editor que tiene el foco. E
 | `Ctrl+Y` o `Ctrl+Shift+Z` | Rehacer |
 | `Ctrl+Alt+H` | Historial de deshacer |
 | `Ctrl+F` | Buscar en el Browser |
+| `Alt+F4` | Salir, preguntando antes si guardar los cambios (Close FL Studio en FL Studio). En una ventana de plugin o de herramienta, cierra esa ventana |
 
 ## Ventanas
 
@@ -79,7 +90,7 @@ Algunas de estas teclas hacen otra cosa dentro de un editor que tiene el foco. E
 
 ## Clip View y Device View
 
-Estas teclas funcionan solo en el flujo por lanzamiento de clips.
+Estas teclas funcionan solo en el diseño de lanzamiento de clips.
 
 | Tecla | Qué hace |
 |---|---|
@@ -118,7 +129,7 @@ Estas teclas funcionan solo en el flujo por lanzamiento de clips.
 | `Alt+C` | Clona los canales seleccionados |
 | `Alt+Del` | Elimina los canales seleccionados |
 | `Alt+G` | Agrupa los canales seleccionados |
-| `Ctrl+L` | Envía los canales seleccionados a inserts libres del Mixer |
+| `Ctrl+L` | Enrutar a pista de mezclador libre (los canales seleccionados reciben inserts libres del Mixer) |
 | `Ctrl+K` | Activa o desactiva los carriles de gráfico de pasos |
 | `1` a `0` | Silencia o activa los canales 1 a 10 |
 | `Ctrl+1` a `Ctrl+0` | Pone en solo los canales 1 a 10 |
@@ -136,17 +147,18 @@ Estas teclas funcionan solo en el flujo por lanzamiento de clips.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copiar, cortar, pegar |
 | `Ctrl+B` | Duplicar |
 | `Del` | Elimina la selección |
-| `Up` / `Down` | Mueve la selección un semitono |
+| `Shift+Up` / `Shift+Down` | Mueve la selección un semitono |
 | `Ctrl+Up` / `Ctrl+Down` | Mueve la selección una octava |
-| `Left` / `Right` | Mueve la selección un paso de la cuadrícula |
+| `Shift+Left` / `Shift+Right` | Mueve la selección un paso de la cuadrícula |
+| `Up` / `Down` / `Left` / `Right` | Desplaza la vista. Con el extra de LYNX `Las flechas mueven la selección sin Mayús (LYNX)`, y en los diseños Clip-launch y Simple, mueven la selección |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Rota las notas dentro del compás |
 | `Backspace` | Desactiva o activa el ajuste |
-| `Ctrl+Q` | Cuantización rápida (inicios y longitudes) |
+| `Ctrl+Q` | Cuantización rápida (inicios y longitudes). `⌥⌘Q` en macOS |
 | `Shift+Q` | Cuantiza los inicios |
 | `Ctrl+U` | Trocea según la cuadrícula |
 | `Ctrl+G` | Une las notas que se tocan |
 | `Ctrl+L` | Legato |
-| `Shift+D` | Acorta las notas a la cuadrícula |
+| `Shift+D` | Descartar duraciones: las notas pierden su duración (notas de paso de FL, dibujadas como píldoras) |
 | `Ctrl+P` | Activa o desactiva porta en la selección |
 | `Alt+M` / `Shift+Alt+M` | Silencia, activa la selección |
 | `Alt+V` | Activa o desactiva las notas fantasma |
@@ -198,6 +210,8 @@ Cada tecla abre el cuadro de diálogo de una herramienta de notas en el Piano Ro
 | `Shift+Del` | Elimina los clips seleccionados y cierra los huecos |
 | `Shift+Left` / `Shift+Right` | Mueve los clips seleccionados un paso de ajuste a la izquierda, a la derecha |
 | `Shift+Up` / `Shift+Down` | Mueve los clips seleccionados una pista hacia arriba, hacia abajo |
+| `Up` / `Down` | Desplaza la vista una pista hacia arriba, hacia abajo |
+| `Alt+Up` / `Alt+Down` | Mueve las pistas seleccionadas hacia arriba, hacia abajo (desplaza la vista si no hay ninguna pista seleccionada) |
 | `Alt+Left` / `Alt+Right` | Empuja los clips seleccionados a la izquierda, a la derecha con un paso fino, sin ajuste. `Shift+Alt` hace lo mismo |
 | `Ctrl+D` | Deselecciona clips y tiempo |
 | `Shift+I` | Invierte la selección |
@@ -211,11 +225,12 @@ Cada tecla abre el cuadro de diálogo de una herramienta de notas en el Piano Ro
 | `Ctrl+Shift+G` | Fusiona clips de patrón similares |
 | `Ctrl+Alt+G` | Fusiona clips de automatización |
 | `Ctrl+Shift+B` | Clona las pistas de la Playlist seleccionadas |
-| `Ctrl+Q` | Cuantiza los inicios de los clips |
+| `Ctrl+Q` | Cuantiza los inicios de los clips. `⌥⌘Q` en macOS |
 | `7` / `8` | Baja, sube un semitono los clips de audio seleccionados |
 | `9` | Invierte los clips de audio seleccionados |
 | `Ctrl+Ins` / `Ctrl+Del` | Inserta, quita la longitud de la selección de tiempo en todas las pistas |
 | `Ctrl+Alt+Ins` | Corta los clips e inserta espacio |
+| `Ins` | Corta el clip bajo el ratón en la línea de cuadrícula más cercana |
 | `Ctrl+Alt+Home` | Activa o desactiva el cambio de tamaño de clips desde la izquierda |
 | `Ctrl+Left` / `Ctrl+Right` | Selecciona el tiempo anterior, siguiente |
 | `Ctrl+Enter` | Selecciona el tiempo alrededor de la selección |
@@ -239,12 +254,13 @@ Cada tecla abre el cuadro de diálogo de una herramienta de notas en el Piano Ro
 | `F2` | Renombra y colorea el insert seleccionado |
 | `S` | Pone en solo los inserts seleccionados |
 | `Alt+S` | Pone en solo los inserts seleccionados junto con los inserts que los alimentan |
-| `Ctrl+L` | Vincula los canales seleccionados al insert seleccionado |
-| `Ctrl+Shift+L` | Vincula los canales seleccionados a inserts a partir del seleccionado |
+| `Ctrl+L` | Enrutar los canales seleccionados a esta pista (el insert seleccionado) |
+| `Ctrl+Shift+L` | Enrutar los canales seleccionados a partir de esta pista (el insert seleccionado) |
 | `Alt+L` | Selecciona los canales vinculados al insert seleccionado |
 | `Del` | Elimina los inserts seleccionados. LYNX SHARE pregunta antes |
 | `Ctrl+E` | Abre el editor de audio |
 | `Shift+E` | Abre el editor de audio y graba |
+| `Ctrl+Shift+S` | Guarda el estado del insert seleccionado como... (un estado de pista del Mixer; fuera del Mixer es Guardar como) |
 | `Alt+R` | Renderiza los inserts armados a archivos WAV |
 | `Shift+Alt+R` | Renderiza los inserts seleccionados a archivos WAV |
 
@@ -257,7 +273,9 @@ Cada tecla abre el cuadro de diálogo de una herramienta de notas en el Piano Ro
 | `Enter` | Carga el archivo en el canal seleccionado |
 | `Left` | Cierra la carpeta, o va a la carpeta superior |
 | `Right` | Abre la carpeta |
-| `F2` | Renombra el plugin seleccionado (base de plugins) |
+| `F2` / `Shift+F3` | Coincidencia anterior de la búsqueda |
+| `F3` | Coincidencia siguiente de la búsqueda |
+| `Ctrl+Up` | Cierra todas las carpetas |
 
 ## Conviene saber
 

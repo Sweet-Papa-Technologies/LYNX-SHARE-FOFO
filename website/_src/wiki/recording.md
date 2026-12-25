@@ -12,12 +12,14 @@ The record button in the transport, or the `R` key, turns recording on. The firs
 1. Open `Options › Audio settings...` and pick an input device.
 2. Open the [Mixer](/wiki/mixer/) (`F9`) and select an empty insert.
 3. Click the input box above the insert's effect slots and choose an input. Stereo pairs come first, single channels are marked `(mono)`.
-4. Click the record arm button next to the input box.
+4. Click the record arm button next to the input box, or the dot in the row of icons under the insert's strip.
 5. Press `R` and choose `Audio, into the Playlist as an audio clip`.
 6. Press play if playback did not start by itself, and perform.
 7. Press stop. The take is an audio clip on the Playlist.
 
 `Shift+R` does steps 4 to 6 in one key: it arms the selected insert, records audio only and starts playback. Press it again to stop.
+
+An armed insert does not need an input. Without one it records the audio routed into it (samples, instruments, other inserts) at the position chosen in the input box's menu, `Post EQ` by default, so you can bounce an insert to a clip while you listen. With an input too, the take holds the input and the routed audio together, as in FL Studio.
 
 When you choose an input for an insert that records more than that input (other channels sending to it are recorded too), LYNX SHARE asks, as FL Studio does, whether to switch to `External input only`. Answer `Yes` to record the input alone on that insert.
 
@@ -83,13 +85,13 @@ The options are in `Options › Recording` and in the record button's right-clic
 
 `Low latency while recording` is in the record button's right-click menu and in the Mixer's insert menu under `Disk recording`. It is off by default. While an insert with an input is armed, or its monitoring is `On`, the effects that add latency on its way to the Master are bypassed. This changes only what you hear: an insert keeps all its effects when the take is tapped after them, for example with `Post effects`. The effects come back when the insert is disarmed.
 
-`Latency compensation` is in the same `Disk recording` menu and is on by default, as in FL Studio. It moves each take back by the audio device's round trip, the `Fine adjust (samples)` value of the audio settings and the plugins' delay compensation. Turn it off to keep the takes where they were recorded.
+`Line up recordings with the audio latency` (FL Studio: Latency compensation) is in the same `Disk recording` menu and is on by default, as in FL Studio. It moves each take back by the audio device's round trip, the `Fine adjust (samples)` value of the audio settings and the plugins' delay compensation. Turn it off to keep the takes where they were recorded.
 
 `Tools › Cancel recording` throws away what the current recording pass wrote (its notes, automation and audio takes) and turns recording off. Playback goes on and the armed inserts stay armed.
 
 ## Recording into clip slots
 
-In the [Clip-launch workflow](/wiki/layouts/), takes can go into the clip grid instead of the Playlist, as in Ableton Live.
+In the [Clip-launch layout](/wiki/layouts/), takes can go into the clip grid instead of the Playlist, as in Ableton Live.
 
 - Arm a track with its arm button in the Session mixer. Its empty slots then show a round record button in place of the stop square. Click one to record into that slot.
 - `Session Record`, under the grid, records the armed tracks into the selected scene. While their clips play, new notes are added to them (overdub).

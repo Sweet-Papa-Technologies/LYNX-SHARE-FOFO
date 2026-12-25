@@ -126,6 +126,7 @@ enum : std::uint32_t
     evControlValues = 0xE1,
     evAutomationLink = 0xE3,
     evChannelTracking = 0xE4,
+    evLinkFormula = 0xE6, // round 190ov: a link's mapping formula, right after its 0xE3 record
     evChannelLevelAdjust = 0xE5,
     evFilterGroupName = 0xE7,
     evPlaylistItems = 0xE9,
@@ -163,32 +164,32 @@ std::uint32_t bgr (std::uint32_t rgb) noexcept
     return ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF);
 }
 
+// FLhd (id, size, format, channels, PPQ) + the FLdt id and size: the file offset of the first event
+constexpr std::size_t eventsOffset = 4 + 4 + 6 + 4 + 4;
+
 struct Out
 {
     std::vector<std::uint8_t> bytes;
+    // A trial save (Project::trialSaved, round 190qt): from the event after 0x1C = 0 on, FL's saver (FLEngine 2026
+    // FUN_00f40840 → FUN_00a9ece0, REA round 190gy) XORs value byte j of every u8 / u16 / u32 event with
+    // (0x79 − the value's file offset + 3·j) mod 256; event IDs, data sizes and data bytes stay as they are
+    bool scramble = false;
 
     void raw (const void* p, std::size_t n)
     {
         const auto* b = (const std::uint8_t*) p;
         bytes.insert (bytes.end(), b, b + n);
     }
-    void u8 (std::uint32_t id, std::uint32_t v)
+    void value (std::uint32_t id, std::uint32_t v, int size)
     {
         bytes.push_back ((std::uint8_t) id);
-        bytes.push_back ((std::uint8_t) v);
+        auto key = (std::uint8_t) (0x79u - (std::uint32_t) (eventsOffset + bytes.size()));
+        for (int k = 0; k < size; ++k, key = (std::uint8_t) (key + 3))
+            bytes.push_back ((std::uint8_t) ((std::uint8_t) (v >> (8 * k)) ^ (scramble ? key : 0)));
     }
-    void u16 (std::uint32_t id, std::uint32_t v)
-    {
-        bytes.push_back ((std::uint8_t) id);
-        bytes.push_back ((std::uint8_t) (v & 0xFF));
-        bytes.push_back ((std::uint8_t) ((v >> 8) & 0xFF));
-    }
-    void u32 (std::uint32_t id, std::uint32_t v)
-    {
-        bytes.push_back ((std::uint8_t) id);
-        for (int k = 0; k < 4; ++k)
-            bytes.push_back ((std::uint8_t) (v >> (8 * k)));
-    }
+    void u8 (std::uint32_t id, std::uint32_t v) { value (id, v, 1); }
+    void u16 (std::uint32_t id, std::uint32_t v) { value (id, v, 2); }
+    void u32 (std::uint32_t id, std::uint32_t v) { value (id, v, 4); }
     void data (std::uint32_t id, const std::vector<std::uint8_t>& d)
     {
         bytes.push_back ((std::uint8_t) id);
@@ -291,6 +292,15 @@ void writeMarkers (Out& out, const std::vector<TimeMarker>& markers)
         {
             out.u8 (evMarkerNumerator, (std::uint32_t) std::clamp (m.numerator, 1, 32));
             out.u8 (evMarkerDenominator, (std::uint32_t) std::clamp (m.denominator, 1, 32));
+        }
+        if (m.type == 12) // round 190nu: a Key/Scale marker's key, as FL 2026 writes it (4/4, root, 0, scale, mask)
+        {
+            out.u8 (evMarkerNumerator, 4);
+            out.u8 (evMarkerDenominator, 4);
+            out.u8 (0x2E, (std::uint32_t) std::clamp (m.keyRoot, 0, 11));
+            out.u8 (0x2D, 0);
+            out.u32 (0xA8, (std::uint32_t) m.keyScale);
+            out.u16 (0x65, (std::uint32_t) (m.keyMask & 0xFFF));
         }
         out.text (evMarkerName, m.name);
     }
@@ -588,7 +598,10 @@ std::vector<std::uint8_t> playlistRecords (const std::vector<PlaylistItem>& item
             b.put<float> (item.endOffset);
         }
         b.put<std::uint32_t> (++serial);
-        b.put<float> (item.fadeInMs);    // +0x24
+        if (item.kind == PlaylistItem::Kind::pattern && item.ghostsHidden) // +0x24 (round 190tc: "Show ghost notes" off)
+            b.put<std::uint32_t> (1);
+        else
+            b.put<float> (item.fadeInMs);    // +0x24
         b.put<float> (item.fadeInTension);  // +0x28
         b.put<float> (item.fadeOutMs);   // +0x2C
         b.put<float> (item.fadeOutTension); // +0x30
@@ -746,7 +759,8 @@ std::vector<std::uint8_t> writeProject (const Project& p, const WriteOptions& op
     out.data (evVersion, ansiText (options.version));
     out.u32 (evBuild, options.build);
     out.u32 (evFileFlags, 15); // stretch times as floats, 88-byte playlist records (REA_rodada2 §4.2)
-    out.u8 (evRegistered, 1);
+    out.u8 (evRegistered, p.trialSaved ? 0 : 1); // (round 190qt: a trial save goes back as one, FL's values scrambled after it)
+    out.scramble = p.trialSaved;
     out.u8 (evSaved25, 1);
     out.u32 (evTempo, (std::uint32_t) std::lround (std::clamp (p.tempo, 10.0, 522.0) * 1000.0));
     out.u16 (evCurrentPattern, (std::uint32_t) std::clamp (p.currentPattern > 0 ? p.currentPattern : 1, 1, 999));
@@ -831,6 +845,8 @@ std::vector<std::uint8_t> writeProject (const Project& p, const WriteOptions& op
             b.put<std::uint32_t> (8);
             b.put<std::uint32_t> (0x1D5);
             out.data (evAutomationLink, b.b);
+            if (! link.formula.empty()) // (FL writes none for its default "Input")
+                out.text (evLinkFormula, link.formula);
         }
         for (const auto& link : p.controllerLinks)
         {
@@ -889,16 +905,20 @@ std::vector<std::uint8_t> writeProject (const Project& p, const WriteOptions& op
             out.u8 (evPlaylistTrackColourSet, (info.colour & 0xFFFFFF) != 0x485156 ? 1 : 0);
         }
     }
+    // the Playlist's view settings record FL writes after the arrangements, one per arrangement [DATA]: u32 index, f64
+    // scroll, f64 zoom, i32 vertical scroll, i32 vertical zoom (FL's row = 16 + 2·v px; FL 2026's new project writes 16
+    // = 48 px rows; round 190oo PAT-6: was 20 = 56 px, the row height now goes through)
+    for (std::size_t i = 0; i < std::max<std::size_t> (1, p.arrangements.size()); ++i)
     {
-        // the Playlist's view settings record FL writes after the arrangements [DATA]
+        const auto* a = i < p.arrangements.size() ? &p.arrangements[i] : nullptr;
         Blob v;
-        for (int k = 0; k < 2; ++k)
-            v.put<std::uint32_t> (0);
+        v.put<std::uint32_t> (a != nullptr ? (std::uint32_t) a->index : 0u);
+        v.put<std::uint32_t> (0);
         v.put<std::uint32_t> (0);
         v.put<std::uint32_t> (0);
         v.put<std::uint32_t> (0x40200000u);
         v.put<std::uint32_t> (0);
-        v.put<std::uint32_t> (20);
+        v.put<std::uint32_t> (a != nullptr && a->rowZoom >= 0 ? (std::uint32_t) a->rowZoom : 16u);
         out.data (evPlaylistF2, v.b);
     }
     out.u16 (evCurrentArrangement, (std::uint32_t) std::max (0, p.currentArrangement));
@@ -962,6 +982,8 @@ std::vector<std::uint8_t> writeProject (const Project& p, const WriteOptions& op
                 const auto wrapper = slot.plugin == "Fruity Wrapper";
                 const auto flags = slot.wrapperFlags >= 0 ? slot.wrapperFlags : wrapper ? 0x140 : 0x160;
                 out.data (evPluginNew, pluginRecord (t, s, true, flags));
+                if (! slot.name.empty()) // (round 190tc: FL's own name for the slot, where FL writes it)
+                    out.text (evChannelName, slot.name);
                 out.u32 (evChannelIcon, 0);
                 out.u32 (evChannelColour, bgr (0x5C656A));
                 out.u8 (evChannel29, 0);

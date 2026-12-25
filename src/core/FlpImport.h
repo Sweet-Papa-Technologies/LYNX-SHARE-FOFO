@@ -79,6 +79,11 @@ struct FlpImportOptions
 // by name. Patterns are rescaled to our PPQ. Plugins not yet.
 Song importFlp (const flp::Project& project, const FlpImportOptions& options = {});
 
+// Round 190ov: the scale of an imported target link (Automation::Link::scale) for FL's value -> LYNX's `map` (the
+// control's own scale), sampled evenly over 0..1: empty when the map leaves every value alone, else the fewest points
+// (2, 3, 5 ... 1025) whose straight lines give the map within 1e-6 at 1025 sample points.
+std::vector<float> flLinkScale (const std::function<float (float)>& map);
+
 // An FL mixer track preset (.fst, flp::parseMixerPreset) as a LYNX mixer track: its effects (converted as an .flp
 // import does), level, pan, stereo separation, EQ, phase/swap, name ("" = the preset has none) and colour (0 = none).
 // nullopt if the bytes are not a mixer preset.
@@ -144,6 +149,11 @@ std::string canonicalFlEffectName (const std::string& name);
 // FL's own Fruity effect saved as a VST2 inside Fruity Wrapper (FL 11): the native state FL 2026 opens it with, rebuilt
 // from the VST2 parameter floats (empty when the effect or its state is not known; REA_rodada170i §1)
 std::vector<std::uint8_t> wrappedFruityState (const ForeignPlugin& plugin);
+
+// The range of an FL parameter's raw value (what pattern events 0xDF and the song-start values 0xD8 hold): FL's
+// normalised value is (raw - lo) / (hi - lo). `plugin` = the FL plugin of the target slot or channel; nullopt = unknown.
+// (Round 190rm: also the .flp export's, which wrote every plugin parameter's song-start value on 0..65536.)
+std::optional<std::pair<int, int>> flRawRange (flp::ControlId id, const std::string& plugin);
 
 // Our target for an FL controlID (channel/mixer). `channelMap` = FL channel -> ours.
 AutomationTarget automationTargetFor (flp::ControlId id, const std::map<int, int>& channelMap, int mixerTracks);

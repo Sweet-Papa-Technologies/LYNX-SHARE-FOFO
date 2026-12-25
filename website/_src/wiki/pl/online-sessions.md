@@ -1,5 +1,5 @@
 ---
-source: 7db9a73959
+source: df14a107f8
 ---
 Z innymi osobami można pracować nad projektem na dwa sposoby, oba w `Plik › Sesja online`. Paczka to plik, który wysyłasz znajomemu, a on odsyła partię z powrotem. Nie potrzebuje sieci, konta ani serwera. Sesja na żywo łączy wszystkich przez internet przez przekaźnik LYNX SHARE, a każda zmiana trafia do wszystkich. W jednym projekcie bierze udział do 4 osób, razem z tobą.
 
@@ -69,7 +69,7 @@ Menu `Plik › Sesja online` ma te polecenia, gdy sesja trwa:
 | `Zakończ sesję na żywo` | Dla gospodarza. Wszyscy wychodzą, a kod przestaje działać |
 | `Opuść sesję na żywo` | Dla gościa. Twoja partia projektu zostaje u ciebie |
 
-W `Osoby i uprawnienia...` każda osoba dostaje jedną z czterech ról: `Własne kanały, patterny, inserty i wiersze`, `Własne partie + tempo i ustawienia projektu`, `Wszystko` albo `Tylko słuchanie (bez edycji)`. Wyłączenie uprawnienia nigdy niczego nie usuwa.
+W `Osoby i uprawnienia...` każda osoba dostaje jedną z czterech ról: `Własne kanały, patterny, inserty i wiersze`, `Własne partie + tempo i ustawienia projektu`, `Wszystko` albo `Tylko słuchanie (bez edycji)`. Wyłączenie uprawnienia nigdy niczego nie usuwa. Piąty wybór, `Usuń z sesji`, usuwa osobę z sesji. Domyślnie sesja dostaje wtedy nowy kod zaproszenia dla nowych dołączających, a osoby, które w niej zostały, grają dalej; `Zachowaj ten sam kod` zachowuje stary kod.
 
 ## Pluginy, których inni nie mają
 
@@ -108,7 +108,8 @@ Sesja na żywo łączy się tylko wtedy, gdy w niej jesteś. Wszystko idzie prze
 ## Warto wiedzieć
 
 - `Tylko własna partia` to uprzejmość między muzykami, nie ochrona przed kopiowaniem. Paczka to zwykły zip.
-- Obie strony powinny używać tej samej wersji LYNX SHARE. Podsumowanie paczki ostrzega, gdy się różnią.
+- Wszyscy w sesji powinni używać LYNX SHARE 0.1.33. Gość z wersją 0.1.32 może dołączyć i edytować, ale insert z wyłączonymi efektami odtwarza z włączonymi efektami i nie pokazuje przypiętych ścieżek ani notatek ścieżek i insertów; strona z 0.1.33 pokazuje komunikat z prośbą o aktualizację. W sesji prowadzonej na 0.1.32 przełącznik efektów, przypięte ścieżki i notatki gościa z 0.1.33 nie zostają zachowane. Gość z wersją 0.1.31.x zachowuje też własne tempo i ustawienia projektu, a gospodarz zostaje o tym poinformowany. Podsumowanie paczki ostrzega, gdy wersje się różnią.
+- Jeszcze niewspółdzielone w sesji na żywo: VCA, głośność główna, modulatory, siatka klipów, grooves, migawki miksu i wygląd Mastera. Zmiana któregoś z nich zostaje na twoim komputerze, a podpowiedź mówi o tym za pierwszym razem.
 - Gość, któremu zerwie się połączenie, łączy się sam ponownie i zachowuje swoje zmiany.
 - Jeśli LYNX SHARE gospodarza zamknie się w trakcie sesji, przy następnym starcie program proponuje jej wznowienie, a goście łączą się sami ponownie.
 - Jeśli LYNX SHARE gościa zamknie się w trakcie sesji, przy następnym starcie program pyta, czy wrócić. `Wróć` przywraca cię jako tę samą osobę, z twoją partią i wszystkim, co zmieniłeś. Działa to przez 12 godzin.

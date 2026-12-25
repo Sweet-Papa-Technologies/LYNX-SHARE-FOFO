@@ -4,6 +4,7 @@
 
 #include "core/Song.h"
 #include "ui/ValueControl.h"
+#include "ui/WheelScrollBar.h" // (issue #336)
 
 namespace lynx
 {
@@ -48,6 +49,7 @@ public:
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseMagnify (const juce::MouseEvent& e, float scale) override; // (issue #290, round 190sv: the Playlist's pinch zoom)
     ui::Hint hintAt (juce::Point<int> position) override;
 
     void refresh(); // the song changed: scroll range, repaint
@@ -66,7 +68,7 @@ private:
 
     AudioEngine& engine;
     PlaylistComponent& playlist;
-    juce::ScrollBar vBar { true };
+    ui::WheelScrollBar vBar { true }; // (issue #336: the wheel scrolls as over the blocks)
     int scrollY = 0;
 
     enum class Drag { none, divider, paint, erase, move, groupMove, mute, select, zoom, slice, listen };

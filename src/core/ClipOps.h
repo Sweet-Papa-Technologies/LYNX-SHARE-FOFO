@@ -11,6 +11,7 @@
 #include <limits>
 #include <vector>
 
+#include "core/CopyName.h"
 #include "core/SamplePrecompute.h"
 #include "core/Song.h"
 
@@ -90,14 +91,24 @@ inline bool playsBackwards (const ChannelDef& channel, const Clip& clip) noexcep
 
 // Keys 7 / 8 of FL's Playlist (EEPitchSelectedAudioClipsDown/UpAction → FUN_00e2d7b0): every selected audio clip's
 // pitch moves one semitone, clamped to -12..+12; the clips keep their place and length. False when none is audio.
-inline bool pitchAudioClips (Song& song, const std::vector<int>& clips, int semitones) noexcept
+// Ctrl+7 / Ctrl+8 (round 190so, FUN_00e2d7b0's second argument, hint "... (incremental)"): `incremental` = the step grows
+// by one semitone for each audio clip after the first, in the Playlist's clip order (FL walks its clip list): 1, 2, 3...
+inline bool pitchAudioClips (Song& song, std::vector<int> clips, int semitones, bool incremental = false)
 {
+    if (incremental)
+    {
+        std::sort (clips.begin(), clips.end());
+        clips.erase (std::unique (clips.begin(), clips.end()), clips.end());
+    }
     auto any = false;
+    auto step = semitones;
     for (auto i : clips)
         if (i >= 0 && i < (int) song.playlist.size() && song.playlist[(std::size_t) i].kind == ClipKind::audio)
         {
             auto& c = song.playlist[(std::size_t) i];
-            c.pitch = std::clamp (c.pitch + (float) semitones, -12.0f, 12.0f);
+            c.pitch = std::clamp (c.pitch + (float) step, -12.0f, 12.0f);
+            if (incremental)
+                step += semitones < 0 ? -1 : 1;
             any = true;
         }
     return any;
@@ -253,14 +264,97 @@ inline std::vector<int> overlappingClips (const Song& song)
     return out;
 }
 
+// Issue #349 (round 190sr): `b` continues `a` (the right piece of a cut and its left piece): the same audio clip channel on the
+// same track, `b` starting where `a` ends and playing the audio from where `a` stops (within a tick), with the same pitch,
+// stretch and direction
+inline bool continuesClip (const Clip& a, const Clip& b) noexcept
+{
+    return a.kind == ClipKind::audio && b.kind == ClipKind::audio && a.track == b.track && a.channel == b.channel && a.end() == b.start
+           && std::abs ((double) (a.offset + a.length) + (double) a.offsetFraction - (double) b.offset - (double) b.offsetFraction) <= 1.0
+           && a.pitch == b.pitch && a.stretch == b.stretch && a.reversed == b.reversed;
+}
+
+// Issue #349 (round 190sr): FL's per-clip declicker choice "Automatic, joined seamlessly" (1, clipops::declickJoined below:
+// flFadeFlags bits 2-4 for the start, 14-16 for the end), which FL's Slice tool writes on both sides of a cut. FL 2026 plays
+// a start marked so without its channel's attack: its render of a cut clip equals the uncut one (fl/fl2 of round 190sr;
+// LYNX played the 4 ms transient attack there, a step of the waveform's value at the cut). The mark holds only while the
+// clips still continue each other: after an edit, a side marked joined that no longer joins goes back to Automatic (0), as
+// FL resets it (FUN_00d011a0). Nothing new is marked here: a cut marks its sides (splitClip).
+// (rollup 0.1.33 step 7: computed on a const list and written only where a flag changes, as round 190sp's crossfades are,
+// so an edit elsewhere leaves the Playlist buffer the undo history shares alone) true = `flags` differ from the clips'
+inline bool joinFlagsOf (const std::vector<Clip>& clips, std::vector<std::uint32_t>& flags)
+{
+    constexpr std::uint32_t inMask = 7u << 2, outMask = 7u << 14, inJoined = 1u << 2, outJoined = 1u << 14;
+    bool any = false;
+    for (const auto& c : clips)
+        any = any || (c.kind == ClipKind::audio && ((c.flFadeFlags & inMask) == inJoined || (c.flFadeFlags & outMask) == outJoined));
+    if (! any)
+        return false;
+    std::vector<int> byEnd (clips.size()), byStart (clips.size());
+    for (std::size_t i = 0; i < clips.size(); ++i)
+        byEnd[i] = byStart[i] = (int) i;
+    std::sort (byEnd.begin(), byEnd.end(), [&clips] (int x, int y) {
+        const auto& a = clips[(std::size_t) x];
+        const auto& b = clips[(std::size_t) y];
+        return a.track != b.track ? a.track < b.track : a.end() < b.end();
+    });
+    std::sort (byStart.begin(), byStart.end(), [&clips] (int x, int y) {
+        const auto& a = clips[(std::size_t) x];
+        const auto& b = clips[(std::size_t) y];
+        return a.track != b.track ? a.track < b.track : a.start < b.start;
+    });
+    const auto joinedBefore = [&] (const Clip& b) {
+        auto it = std::lower_bound (byEnd.begin(), byEnd.end(), 0, [&] (int x, int) {
+            const auto& a = clips[(std::size_t) x];
+            return a.track != b.track ? a.track < b.track : a.end() < b.start;
+        });
+        for (; it != byEnd.end() && clips[(std::size_t) *it].track == b.track && clips[(std::size_t) *it].end() == b.start; ++it)
+            if (continuesClip (clips[(std::size_t) *it], b))
+                return true;
+        return false;
+    };
+    const auto joinedAfter = [&] (const Clip& a) {
+        auto it = std::lower_bound (byStart.begin(), byStart.end(), 0, [&] (int x, int) {
+            const auto& b = clips[(std::size_t) x];
+            return b.track != a.track ? b.track < a.track : b.start < a.end();
+        });
+        for (; it != byStart.end() && clips[(std::size_t) *it].track == a.track && clips[(std::size_t) *it].start == a.end(); ++it)
+            if (continuesClip (a, clips[(std::size_t) *it]))
+                return true;
+        return false;
+    };
+    flags.assign (clips.size(), 0);
+    bool changed = false;
+    for (std::size_t i = 0; i < clips.size(); ++i)
+    {
+        auto f = clips[i].flFadeFlags;
+        if (clips[i].kind == ClipKind::audio && (f & inMask) == inJoined && ! joinedBefore (clips[i]))
+            f &= ~inMask;
+        if (clips[i].kind == ClipKind::audio && (f & outMask) == outJoined && ! joinedAfter (clips[i]))
+            f &= ~outMask;
+        flags[i] = f;
+        changed = changed || f != clips[i].flFadeFlags;
+    }
+    return changed;
+}
+
+inline void updateJoins (std::vector<Clip>& clips)
+{
+    std::vector<std::uint32_t> flags;
+    if (joinFlagsOf (clips, flags))
+        for (std::size_t i = 0; i < clips.size(); ++i)
+            clips[i].flFadeFlags = flags[i];
+}
+
 // FL's automatic crossfades (round 166e, FL 2026 measured in docs/analise/REA_rodada166e.md §1): with the project's
 // "Automatic crossfades" on, where an audio clip starts inside the previous audio clip of its track and ends after
 // it, the two crossfade over the whole overlap (the earlier one fades out, the later one fades in). Clips lying
 // completely inside another get none. Recomputed after every edit (AudioEngine::editSong / setSong); off = none.
-inline void updateCrossfades (std::vector<Clip>& clips, bool on)
+// (round 190sp) the crossfades `clips` should have, per clip; updateCrossfades sets them
+inline void crossfadesOf (const std::vector<Clip>& clips, bool on, std::vector<std::int64_t>& in, std::vector<std::int64_t>& out)
 {
-    for (auto& c : clips)
-        c.crossfadeIn = c.crossfadeOut = 0;
+    in.assign (clips.size(), 0);
+    out.assign (clips.size(), 0);
     if (! on)
         return;
 
@@ -283,14 +377,68 @@ inline void updateCrossfades (std::vector<Clip>& clips, bool on)
         if ((a.fadeCurve & 2) != 0 && (b.fadeCurve & 1) != 0) // a comp crossfade (round 177c) keeps its own curve
             continue;
         const auto overlap = a.end() - b.start;
-        a.crossfadeOut = std::max (a.crossfadeOut, overlap);
-        b.crossfadeIn = std::max (b.crossfadeIn, overlap);
+        auto& aOut = out[(std::size_t) order[k - 1]];
+        auto& bIn = in[(std::size_t) order[k]];
+        aOut = std::max (aOut, overlap);
+        bIn = std::max (bIn, overlap);
     }
+}
+
+inline void updateCrossfades (std::vector<Clip>& clips, bool on)
+{
+    updateJoins (clips); // (issue #349, round 190sr: after every edit too)
+    std::vector<std::int64_t> in, out;
+    crossfadesOf (clips, on, in, out);
+    for (std::size_t i = 0; i < clips.size(); ++i)
+    {
+        clips[i].crossfadeIn = in[i];
+        clips[i].crossfadeOut = out[i];
+    }
+}
+
+// Round 190sp / 190sz: a clip list the undo history may share (the Playlist, the other arrangements'): written only where a
+// join mark or a crossfade changes, so an edit elsewhere leaves the shared buffer alone
+inline void updateCrossfades (CowVector<Clip>& list, bool on)
+{
+    {
+        std::vector<std::uint32_t> flags; // (issue #349, round 190sr: the join marks, after every edit too)
+        if (joinFlagsOf (list.vec(), flags))
+        {
+            auto& clips = list.edit();
+            for (std::size_t i = 0; i < clips.size(); ++i)
+                clips[i].flFadeFlags = flags[i];
+        }
+    }
+    std::vector<std::int64_t> in, out;
+    const auto& now = list.vec();
+    crossfadesOf (now, on, in, out);
+    for (std::size_t i = 0; i < now.size(); ++i)
+        if (now[i].crossfadeIn != in[i] || now[i].crossfadeOut != out[i])
+        {
+            auto& clips = list.edit();
+            for (std::size_t j = i; j < clips.size(); ++j)
+            {
+                clips[j].crossfadeIn = in[j];
+                clips[j].crossfadeOut = out[j];
+            }
+            break;
+        }
 }
 
 inline void updateCrossfades (Song& song)
 {
-    song.forEachClipList ([on = song.autoCrossfades] (std::vector<Clip>& clips) { updateCrossfades (clips, on); });
+    const auto on = song.autoCrossfades;
+    updateCrossfades (song.playlist, on);
+    // (the stored lists of Song::forEachStoredClipList, the arrangements' through their shared buffers)
+    for (std::size_t i = 0; i < song.arrangements.size(); ++i)
+        if ((int) i != song.currentArrangement)
+            updateCrossfades (song.arrangements[i].clips, on);
+    if (song.clipGrid)
+        updateCrossfades (song.clipGrid->clips, on);
+    for (auto& t : song.playlistTracks)
+        for (std::size_t v = 0; v < t.versions.size(); ++v)
+            if ((int) v != t.activeVersion)
+                updateCrossfades (t.versions[v].clips, on);
 }
 
 // Issue #87 (round 178a): an audio clip that does not follow the tempo (its channel's Time stretch is off,
@@ -384,6 +532,26 @@ inline float equalPowerCurve (float x) noexcept
     return std::sin (1.57079632679490f * x);
 }
 
+// #230 (round 190nq): FL's "Show fade previews" — the gain an audio clip's fades give the sound at `tick` ticks from the
+// clip's start (the same curves the Playlist draws over the clip: a crossfade's S, a comp's equal power, FL's S or a
+// straight line bent by the tension); 1 outside the fades.
+inline float fadePreviewGain (const Clip& c, double tick) noexcept
+{
+    const auto fadeIn = (double) c.effectiveFadeIn(), fadeOut = (double) c.effectiveFadeOut(), length = (double) c.length;
+    auto gain = 1.0f;
+    if (fadeIn > 0.0 && tick < fadeIn)
+    {
+        const auto t = (float) std::max (0.0, tick / fadeIn);
+        gain *= (c.fadeCurve & 1) != 0 ? equalPowerCurve (t) : c.crossfadeIn > 0 ? crossfadeCurve (t) : fadeLevel (t, true, (c.linearFades & 1) != 0, c.fadeInTension);
+    }
+    if (fadeOut > 0.0 && tick > length - fadeOut)
+    {
+        const auto t = (float) std::min (1.0, (tick - (length - fadeOut)) / fadeOut);
+        gain *= (c.fadeCurve & 2) != 0 ? equalPowerCurve (1.0f - t) : c.crossfadeOut > 0 ? crossfadeCurve (1.0f - t) : fadeLevel (t, false, (c.linearFades & 2) != 0, c.fadeOutTension);
+    }
+    return std::clamp (gain, 0.0f, 1.0f);
+}
+
 // FL's audio clip gain handle (round 166e §2): −96.1 dB (shown "-INF") … +36 dB, 0.05 dB per pixel of drag.
 constexpr double clipGainMinDb = -96.1, clipGainMaxDb = 36.0, clipGainDbPerPixel = 0.05;
 inline double clipGainToDb (float gain) noexcept
@@ -454,6 +622,32 @@ inline int setClipsMuted (Song& song, const std::vector<int>& selection, bool mu
     return changed;
 }
 
+// Issue #249 (round 190oq): whether every clip Alt+M would act on (the selection, else all; those starting in from..to)
+// is muted already — LYNX's "mute keys toggle" extra then unmutes them (FL's Alt+M only ever mutes: EEMuteAction sets
+// the mute, REA round 190oq). False when there is none.
+inline bool allClipsMuted (const Song& song, const std::vector<int>& selection, std::int64_t from = 0,
+                           std::int64_t to = std::numeric_limits<std::int64_t>::max())
+{
+    int seen = 0;
+    auto muted = [&] (int i) {
+        if (i < 0 || i >= (int) song.playlist.size())
+            return true;
+        const auto& c = song.playlist[(std::size_t) i];
+        if (c.start < from || c.start > to)
+            return true;
+        ++seen;
+        return c.muted;
+    };
+    bool all = true;
+    if (selection.empty())
+        for (int i = 0; i < (int) song.playlist.size(); ++i)
+            all = muted (i) && all;
+    else
+        for (const auto i : selection)
+            all = muted (i) && all;
+    return all && seen > 0;
+}
+
 // Audio "Make unique": the clips get their own copy of the audio channel (so reversing, stretching or renaming
 // them leaves the other clips of that sample alone). Returns the new channel, or -1.
 inline int makeAudioUnique (Song& song, const std::vector<int>& clips)
@@ -469,17 +663,9 @@ inline int makeAudioUnique (Song& song, const std::vector<int>& clips)
         return -1;
 
     auto copy = song.channels[(std::size_t) source];
-    // "Name #2", "Name #3"...: the first free number
-    const auto base = copy.name;
-    for (int n = 2;; ++n)
-    {
-        const auto candidate = base + " #" + std::to_string (n);
-        if (std::none_of (song.channels.begin(), song.channels.end(), [&] (const ChannelDef& c) { return c.name == candidate; }))
-        {
-            copy.name = candidate;
-            break;
-        }
-    }
+    copy.name = copyname::next (copy.name, [&song] (const std::string& name) { // ("Name #2", "Name #3"...)
+        return std::any_of (song.channels.begin(), song.channels.end(), [&name] (const ChannelDef& c) { return c.name == name; });
+    });
     song.channels.push_back (std::move (copy));
     const auto channel = (int) song.channels.size() - 1;
 
@@ -740,7 +926,8 @@ inline void resetRenderedClip (Clip& c, int channel) noexcept
 // (flags >> 2 & 7 / >> 14 & 7, FUN_00cfc020 via FUN_00d03100): Automatic 0, Enabled 2 ("use channel declicker"),
 // Disabled 3 ("bypass declicker"); 1 is FL's own "Automatic, joined seamlessly" (FUN_00d011a0 resets 0 / 1 and sets 1
 // where two clips continue each other). FL /R renders (round 189l) play 1 as Automatic: the channel's declicker is
-// skipped only on a side that is Disabled, manual or has a fade.
+// skipped only on a side that is Disabled, manual or has a fade. Round 190sr (issue #349): FL's render of a clip cut by its
+// own Slice tool plays the right piece's start (marked 1) without the attack: see updateJoins.
 enum DeclickChoice
 {
     declickAutomatic = 0,

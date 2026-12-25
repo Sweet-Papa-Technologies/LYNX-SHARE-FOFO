@@ -1,5 +1,8 @@
 #include "ui/ShortcutManager.h"
 
+#include <cstring>
+#include "engine/SafeWrite.h"
+
 #include "core/SearchQuery.h"
 #include "engine/PluginHost.h"
 #include "ui/I18n.h"
@@ -11,6 +14,17 @@ namespace lynx
 juce::File keyMapFile()
 {
     return PluginHost::settingsFolder().getChildFile ("keys.json");
+}
+
+keys::ShortcutSet savedShortcutSet()
+{
+    const auto f = PluginHost::settingsFolder().getChildFile ("keys-set.txt");
+    return f.existsAsFile() ? keys::shortcutSetFromId (f.loadFileAsString().trim().toStdString()) : keys::ShortcutSet::fl;
+}
+
+void saveShortcutSet (keys::ShortcutSet set)
+{
+    PluginHost::settingsFolder().getChildFile ("keys-set.txt").replaceWithText (keys::shortcutSetId (set));
 }
 
 keys::Chord chordFromKeyPress (const juce::KeyPress& key)
@@ -47,6 +61,17 @@ keys::Chord chordFromKeyPress (const juce::KeyPress& key)
 
     if (const auto letter = keys::letterOfKeyCode (code))
         c.key = letter;
+
+    // round 190rw (Q1): on Linux (X11 hands JUCE the shifted character) Shift+1 arrived as '!', so every Shift+digit key
+    // (the Playlist's and the Piano roll's Shift+1...5, Shift+0, Shift+6 zooms) and Shift+/ did nothing there. With Shift
+    // held, the US layout's shifted symbols are their keys again (Windows already sends the key itself)
+    if (mods.isShiftDown())
+    {
+        static constexpr const char* shifted = ")!@#$%^&*(?_+{}|:\"<>~";
+        static constexpr const char* plain = "0123456789/-=[]\\;',.`";
+        if (const auto* at = std::strchr (shifted, c.key); c.key > 0 && c.key < 0x7f && at != nullptr)
+            c.key = plain[at - shifted];
+    }
 
     return c;
 }
@@ -92,8 +117,13 @@ class KeyCatcher final : public juce::Component
 public:
     std::function<void (keys::Chord)> onChord;
     std::function<void()> onCancel;
+    juce::String prompt { tr ("Press the new keys now (Esc cancels)") }; // (round 190sr, #298: the finder has its own)
 
-    KeyCatcher() { setWantsKeyboardFocus (true); }
+    KeyCatcher()
+    {
+        setWantsKeyboardFocus (true);
+        getProperties().set ("lynxCatchesKeys", true); // (round 190uk: macOS's key monitor lets the system's keys through to it)
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -104,7 +134,7 @@ public:
         g.drawRoundedRectangle (r, theme::radius::md, 1.5f);
         g.setFont (theme::font (theme::type::body));
         g.setColour (theme::colour::textPrimary);
-        g.drawText (tr ("Press the new keys now (Esc cancels)"), getLocalBounds().reduced (10, 0), juce::Justification::centredLeft);
+        g.drawText (prompt, getLocalBounds().reduced (10, 0), juce::Justification::centredLeft);
     }
 
     bool keyPressed (const juce::KeyPress& key) override
@@ -135,17 +165,25 @@ class ShortcutPanel final : public juce::Component,
                             private juce::ListBoxModel
 {
 public:
-    ShortcutPanel (bool keep, std::function<void()> changed) : persistent (keep), onChanged (std::move (changed))
+    ShortcutPanel (bool keep, std::function<void()> changed, bool flFileKeys = false) : persistent (keep), onChanged (std::move (changed))
     {
         if (persistent && keyMapFile().existsAsFile())
             map.loadJson (keyMapFile().loadFileAsString().toStdString());
         else if (! persistent)
             map.setChords ("pattern.next", { { keys::f9, keys::ctrl | keys::shift } }); // a changed one for the snapshot
+        map.setFlFileKeys (flFileKeys); // round 190rs (D-4): the Pattern layout's FL Ctrl+N, as the main window has it
+        if (persistent)
+            map.setShortcutSet (savedShortcutSet()); // (issue #412, round 190vq: the defaults of the chosen set)
 
         search.setTextToShowWhenEmpty (tr ("Search an action or a key (e.g. \"Ctrl+L\")"), theme::colour::textDisabled);
         search.setFont (theme::font (theme::type::body));
         search.setIndents (8, 6);
-        search.onTextChange = [this] { refilter(); };
+        search.onTextChange = [this] {
+            if (findChord.isValid() && search.getText() != chordText (findChord)) // (typing ends a key search, #298)
+                findChord = {};
+            refilter();
+        };
+        focusOnOpen (search); // (issue #244: typing goes straight into the search)
         addAndMakeVisible (search);
 
         where.addItem (tr ("All places"), 1);
@@ -187,7 +225,7 @@ public:
         clearKeys.onClick = [this] { setChords ({}); };
         resetOne.onClick = [this] {
             if (const auto* a = selectedAction())
-                setChords (a->defaults);
+                setChords (map.defaultsFor (a->id)); // (round 190rs: the layout's defaults, FL's Ctrl+N in Pattern)
         };
         resetAll.onClick = [this] { confirmResetAll(); };
         openFile.onClick = [this] {
@@ -204,6 +242,17 @@ public:
         assign.setColour (juce::TextButton::buttonColourId, theme::colour::accent);
         assign.setColour (juce::TextButton::textColourOffId, theme::colour::onAccent);
 
+        // issue #298 (round 190sr): "Find by keys": press a key combination, the list shows every action it runs, in every place
+        findKeys.setTooltip (tr ("Press a key combination to see what it does, in every place it is assigned"));
+        findKeys.onClick = [this] { startFinding(); };
+        addAndMakeVisible (findKeys);
+        finder.prompt = tr ("Press the keys to find (Esc cancels)");
+        finder.onChord = [this] (keys::Chord c) { found (c); };
+        finder.onCancel = [this] {
+            finder.setVisible (false);
+            search.grabKeyboardFocus();
+        };
+        addChildComponent (finder);
         catcher.onChord = [this] (keys::Chord c) { caught (c); };
         catcher.onCancel = [this] { stopCatching(); };
         addChildComponent (catcher);
@@ -247,10 +296,13 @@ public:
     void resized() override
     {
         auto area = getLocalBounds();
-        editorArea = area.removeFromBottom (150);
+        editorArea = area.removeFromBottom (editorHeight);
         area.reduce (14, 12);
         auto top = area.removeFromTop (30);
         search.setBounds (top.removeFromLeft (juce::jmin (340, top.getWidth() / 2)));
+        finder.setBounds (search.getBounds());
+        top.removeFromLeft (6);
+        findKeys.setBounds (top.removeFromLeft (110)); // (#298)
         top.removeFromLeft (8);
         where.setBounds (top.removeFromLeft (150));
         top.removeFromLeft (12);
@@ -259,31 +311,92 @@ public:
         area.removeFromTop (10);
         list.setBounds (area);
 
-        auto e = editorArea.reduced (14, 12);
-        auto titleRow = e.removeFromTop (24);
+        auto e = editorArea.reduced (14, margin);
+        auto titleRow = e.removeFromTop (titleRowHeight);
         resetAll.setBounds (titleRow.removeFromRight (110));
         titleRow.removeFromRight (8);
         openFile.setBounds (titleRow.removeFromRight (120));
         actionTitle.setBounds (titleRow);
-        actionWhere.setBounds (e.removeFromTop (18));
-        e.removeFromTop (6);
-        chordsArea = e.removeFromTop (30);
+        actionWhere.setBounds (e.removeFromTop (whereRow));
+        e.removeFromTop (gap);
+        chordsArea = e.removeFromTop (chordsRow);
         catcher.setBounds (chordsArea.withWidth (juce::jmin (380, chordsArea.getWidth())));
-        e.removeFromTop (6);
-        auto buttons = e.removeFromTop (28);
+        e.removeFromTop (gap);
+        auto buttons = e.removeFromTop (buttonRow);
         for (auto* b : { &addKey, &replaceKey, &clearKeys, &resetOne })
         {
             b->setBounds (buttons.removeFromLeft (b == &resetOne ? 140 : 120));
             buttons.removeFromLeft (8);
         }
-        e.removeFromTop (6);
-        auto msg = e.removeFromTop (24);
+        e.removeFromTop (gap);
+        // (issue #350, round 190sr: the editor was 150 px with 12 px margins, so this row kept 8 px and "Assign anyway" /
+        // "Cancel" were drawn a few px tall; editorHeight now adds up every row)
+        auto msg = e.removeFromTop (buttonRow);
         cancel.setBounds (msg.removeFromRight (90));
         msg.removeFromRight (8);
         assign.setBounds (msg.removeFromRight (130));
         msg.removeFromRight (8);
         message.setBounds (msg);
     }
+
+    // issue #350 (round 190sr): a conflict shown for the check, as a caught key that another action of the same place
+    // uses; false when none was found
+    bool showConflictForCheck()
+    {
+        const auto* a = selectedAction();
+        if (a == nullptr)
+            return false;
+        for (const auto& other : keys::actions())
+            if (std::string (other.id) != a->id && other.context == a->context)
+                for (const auto& chord : map.chordsFor (other.id))
+                    if (! map.actionsWith (chord, a->context, a->id).empty())
+                    {
+                        caught (chord);
+                        return assign.isVisible();
+                    }
+        return false;
+    }
+
+    // #351 (round 190sr): the palette's "Change shortcut...": `id` selected (every place, no search) and its keys being caught
+    // (Change when it has keys, Add shortcut when it has none); the clash warning is the usual one
+    bool changeKeysOf (const std::string& id)
+    {
+        findChord = {};
+        search.setText ({}, false);
+        changedOnly.setToggleState (false, juce::dontSendNotification);
+        where.setSelectedId (1, juce::dontSendNotification);
+        refilter();
+        for (int row = 0; row < (int) visible.size(); ++row)
+            if (std::string (keys::actions()[(std::size_t) visible[(std::size_t) row]].id) == id)
+            {
+                list.selectRow (row);
+                list.scrollToEnsureRowIsOnscreen (row);
+                updateEditor();
+                startCatching (! map.chordsFor (id).empty());
+                return catcher.isVisible();
+            }
+        return false;
+    }
+    std::string selectedIdForCheck() const { const auto* a = selectedAction(); return a != nullptr ? std::string (a->id) : std::string(); }
+    bool catchingForCheck() const { return catcher.isVisible(); }
+    void caughtForCheck (keys::Chord c) { caught (c); }
+    juce::String messageForCheck() const { return message.getText(); }
+
+    // #298, checks: what pressing `chord` in the finder shows
+    juce::StringArray findForCheck (keys::Chord chord)
+    {
+        startFinding();
+        found (chord);
+        juce::StringArray ids;
+        for (const auto i : visible)
+            ids.add (keys::actions()[(std::size_t) i].id);
+        return ids;
+    }
+    juce::String countTextForCheck() const { return count.getText(); }
+
+    // the editor's rows, top to bottom (margins, title, place, keys, buttons, the conflict row)
+    static constexpr int margin = 12, gap = 6, titleRowHeight = 24, whereRow = 18, chordsRow = 30, buttonRow = 28;
+    static constexpr int editorHeight = margin + titleRowHeight + whereRow + gap + chordsRow + gap + buttonRow + gap + buttonRow + margin;
 
 private:
     // --- list --------------------------------------------------------------------------------------------------
@@ -294,6 +407,18 @@ private:
         const auto query = search::parse (search.getText().toStdString());
         const auto context = where.getSelectedId() - 2;
         visible.clear();
+        if (findChord.isValid()) // #298: the actions the keys run, in every place
+        {
+            for (int i = 0; i < (int) all.size(); ++i)
+                for (const auto& c : map.chordsFor (all[(std::size_t) i].id))
+                    if (c == findChord)
+                    {
+                        visible.push_back (i);
+                        break;
+                    }
+            finishFilter (previous);
+            return;
+        }
 
         for (int i = 0; i < (int) all.size(); ++i)
         {
@@ -308,7 +433,12 @@ private:
             if (search::matches (query, text.toStdString()))
                 visible.push_back (i);
         }
+        finishFilter (previous);
+    }
 
+    void finishFilter (const keys::Action* previous)
+    {
+        const auto& all = keys::actions();
         list.updateContent();
         list.deselectAllRows();
         if (previous != nullptr)
@@ -316,8 +446,32 @@ private:
                 if (&all[(std::size_t) visible[(std::size_t) i]] == previous)
                     list.selectRow (i);
         list.repaint();
-        count.setText (tr ("{0} actions", { juce::String ((int) visible.size()) }), juce::dontSendNotification);
+        count.setText (findChord.isValid() ? (visible.empty() ? tr ("{0} does nothing yet", { chordText (findChord) })
+                                                              : visible.size() == 1 ? tr ("{0} runs 1 action", { chordText (findChord) })
+                                                                                    : tr ("{0} runs {1} actions", { chordText (findChord), juce::String ((int) visible.size()) }))
+                                           : tr ("{0} actions", { juce::String ((int) visible.size()) }),
+                       juce::dontSendNotification);
+        if (findChord.isValid() && list.getSelectedRow() < 0 && ! visible.empty())
+            list.selectRow (0);
         updateEditor();
+    }
+
+    // #298: the finder over the search box takes the next key combination
+    void startFinding()
+    {
+        finder.setVisible (true);
+        finder.toFront (false);
+        finder.grabKeyboardFocus();
+    }
+
+    void found (keys::Chord chord)
+    {
+        finder.setVisible (false);
+        findChord = chord;
+        where.setSelectedId (1, juce::dontSendNotification); // (every place)
+        search.setText (chordText (chord), false);
+        refilter();
+        search.grabKeyboardFocus();
     }
 
     int getNumRows() override { return (int) visible.size(); }
@@ -431,6 +585,26 @@ private:
         catcher.setVisible (false);
         pending = chord;
         const auto others = map.actionsWith (chord, a->context, a->id);
+        // issue #378 (round 190uk): a key the system keeps (core/OsKeys.h) is assigned only after a warning
+        if (const auto* r = oskeys::reservedChord (chord, map.platform()); r != nullptr && (r->lynxAction == nullptr || a->id != std::string (r->lynxAction)))
+        {
+            auto text = r->job == oskeys::Job::system
+                            ? tr ("{0} is the system's key for \"{1}\": the system takes it before LYNX, so it may never reach this action.",
+                                  { chordText (chord), tr (r->what) })
+                            : tr ("{0} is the system's key for \"{1}\". Assigned here, it runs this action in LYNX instead.", { chordText (chord), tr (r->what) });
+            if (! others.empty())
+            {
+                juce::StringArray names;
+                for (const auto& id : others)
+                    if (const auto* o = keys::findAction (id))
+                        names.add ("\"" + tr (o->description) + "\"");
+                text << " " << tr ("{0} is used by {1} in the same place. Assign moves it here.", { chordText (chord), names.joinIntoString (", ") });
+            }
+            message.setText (text, juce::dontSendNotification);
+            assign.setVisible (true);
+            cancel.setVisible (true);
+            return;
+        }
         if (others.empty())
         {
             assignPending (false);
@@ -455,7 +629,8 @@ private:
             if (const auto* o = keys::findAction (other))
             {
                 // the key the user just chose wins over a default key of the other action; two keys of his own: the panel's
-                const auto otherIsDefault = std::find (o->defaults.begin(), o->defaults.end(), chord) != o->defaults.end();
+                const auto otherDefaults = map.defaultsFor (o->id); // (round 190rs: the layout's defaults)
+                const auto otherIsDefault = std::find (otherDefaults.begin(), otherDefaults.end(), chord) != otherDefaults.end();
                 if (otherIsDefault)
                     names.add ("\"" + tr (o->description) + "\" (" + contextName (o->context) + ")");
             }
@@ -512,13 +687,14 @@ private:
     {
         if (! persistent)
             return;
-        keyMapFile().replaceWithText (juce::String (map.overridesJson()));
+        safewrite::replaceWithText (keyMapFile(), juce::String (map.overridesJson()));
         if (onChanged)
             onChanged();
     }
 
     bool persistent;
     std::function<void()> onChanged;
+    keys::Chord findChord; // #298: the list shows only the actions these keys run
     keys::KeyMap map;
     std::vector<int> visible;
     keys::Chord pending;
@@ -532,17 +708,53 @@ private:
     juce::Rectangle<int> editorArea, chordsArea;
     KeyCatcher catcher;
     juce::TextButton addKey { tr ("Add shortcut") }, replaceKey { tr ("Change") }, clearKeys { tr ("Remove") }, resetOne { tr ("Reset to default") },
-        resetAll { tr ("Reset all...") }, openFile { tr ("Open keys.json") }, assign { tr ("Assign anyway") }, cancel { tr ("Cancel") };
+        resetAll { tr ("Reset all...") }, openFile { tr ("Open keys.json") }, assign { tr ("Assign anyway") }, cancel { tr ("Cancel") },
+        findKeys { tr ("Find by keys") };
+    KeyCatcher finder; // (#298)
 };
 } // namespace
 
-void showShortcutManager (std::function<void()> onChanged)
+void showShortcutManager (std::function<void()> onChanged, bool flFileKeys, const std::string& changeAction)
 {
-    openToolWindow (std::make_unique<ShortcutPanel> (true, std::move (onChanged)), tr ("Manage shortcuts"), "shortcuts");
+    auto panel = std::make_unique<ShortcutPanel> (true, std::move (onChanged), flFileKeys);
+    auto* raw = panel.get();
+    openToolWindow (std::move (panel), tr ("Manage shortcuts"), "shortcuts");
+    if (! changeAction.empty())
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<juce::Component> (raw), changeAction] {
+            if (auto* p = dynamic_cast<ShortcutPanel*> (safe.getComponent()))
+                p->changeKeysOf (changeAction);
+        });
 }
 
 std::unique_ptr<juce::Component> makeShortcutManagerPanel (bool persistent, std::function<void()> onChanged)
 {
     return std::make_unique<ShortcutPanel> (persistent, std::move (onChanged));
+}
+
+juce::String changeShortcutForCheck (juce::Component& panel, const std::string& id, keys::Chord press)
+{
+    auto* p = dynamic_cast<ShortcutPanel*> (&panel);
+    if (p == nullptr || ! p->changeKeysOf (id) || p->selectedIdForCheck() != id || ! p->catchingForCheck())
+        return "not catching";
+    if (press.isValid()) // (no key: left waiting, for the pictures)
+        p->caughtForCheck (press);
+    return p->messageForCheck();
+}
+
+juce::StringArray findShortcutForCheck (juce::Component& panel, keys::Chord chord, juce::String* countText)
+{
+    auto* p = dynamic_cast<ShortcutPanel*> (&panel);
+    if (p == nullptr)
+        return {};
+    auto ids = p->findForCheck (chord);
+    if (countText != nullptr)
+        *countText = p->countTextForCheck();
+    return ids;
+}
+
+bool showShortcutConflictForCheck (juce::Component& panel)
+{
+    auto* p = dynamic_cast<ShortcutPanel*> (&panel);
+    return p != nullptr && p->showConflictForCheck();
 }
 } // namespace lynx

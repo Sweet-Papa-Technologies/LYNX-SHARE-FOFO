@@ -55,4 +55,22 @@ project (the file name, then with its last folders: `Samples\kick.wav`). The rep
 Read-only: no FL file or registry key is written. Encrypted content (FLEX packs, licensed data) is never opened;
 the plugin database holds no licensed content. No Image-Line file is committed (tests use synthetic fixtures).
 Test hook: `LYNX_FL_USER_DATA=<folder>` makes LYNX SHARE read a synthetic user data folder instead of FL's (used to check the database path end to end).
+**Choosing the installation** (issue #291): Settings › Files › *FL Studio folder* (Browse, Detect, Clear) for an installation
+LYNX SHARE does not find itself, e.g. a Windows drive mounted on Linux. The folder may be the installation, one inside it, or the
+`Image-Line` folder; the page says what was found (version, which engines have data) or why a folder can't be used. Order:
+`LYNX_FL_INSTALL` (a variable for one run), the setting, FL's registry key, the usual folders. A variable or setting whose folder
+is not there is passed over and kept. New instruments, presets and the Browser use a change at once; instruments of the open
+project follow when it is opened again and the metronome's sounds after a restart. LYNX SHARE only reads there.
+
 Test hook: `LYNX_NO_FL=1` makes LYNX SHARE behave as on a computer without FL Studio (no installation, no user data), even where FL is installed; `0` or unset keeps the FL found.
+
+**Without FL Studio** (rounds 190rh / 190sn; docs/PLUGINS.md marks these engines ‡): the native engines play LYNX SHARE's own data
+sets and presets; Hardcore's and Distructor's cabinets are LYNX's own impulses; FL Keys plays the mda ePiano (MIT) as "Rhodes", an
+upright sample set (VCSL, CC0) as "Grand Piano" and LYNX's own organ as "Roto Organ". Still FL Studio's only: FL's own factory
+presets, FL Keys' "mda Piano", the rack compressor types of Harmless and Harmor (off without FL: LYNX's own settings scored
+below "off" against FL's in the plugin quality gate), Soundgoodizer's presets A–D (an approximation plays).
+
+**Effect presets** (round 190tn, issue #363): every native effect's preset box has a bank of LYNX SHARE's own presets (designed
+for LYNX from each effect's controls; nothing of FL's preset files). With FL Studio installed the box lists FL's presets of that
+plugin first (`Data/Patches/Plugin presets/Effects/<plugin>`, macOS: inside `FL Studio*.app/Contents/Resources/FL`, plus the
+user's own in FL's user data folder), then the "LYNX" group; without FL only LYNX's. ◀ ▶ run through the whole list.

@@ -1,4 +1,7 @@
 #include "ui/TextCache.h"
+#include "ui/KeyText.h" // round 190uv (issue #393)
+#include "ui/HowTo.h" // round 190qx
+#include "ui/ShotShowing.h"
 #include "ui/DetailView.h"
 #include "core/StandIns.h"
 #include "ui/MapMode.h"
@@ -12,8 +15,10 @@
 #include "core/AlsImport.h"
 #include "core/Braid.h"
 #include "core/ClipLauncher.h"
+#include "core/ClipLoopOps.h"
 #include "core/ClipSample.h"
 #include "core/DetailChain.h"
+#include "core/TrackOnly.h" // round 190uq: notesChannelOf
 #include "core/RackOps.h"
 #include "core/Groove.h"
 #include "core/GrooveAudio.h"
@@ -99,7 +104,10 @@ juce::String insertName (const Song& song, int insert)
     if (insert < 0 || insert >= (int) song.mixer.size())
         return {};
     const auto own = utf8 (song.mixer[(std::size_t) insert].name);
-    return own.isNotEmpty() ? tr ("Insert {0}", { juce::String (insert) }) + " " + own : tr ("Insert {0}", { juce::String (insert) });
+    const auto number = tr ("Insert {0}", { juce::String (insert) });
+    // (round 190oo CS-13: an insert still called by its default name read "Insert 1 Insert 1")
+    const auto isDefault = own == "Insert " + juce::String (insert) || own == number;
+    return own.isNotEmpty() && ! isDefault ? number + " " + own : number;
 }
 
 juce::String trackName (const Song& song, int track)
@@ -216,11 +224,16 @@ public:
         slotActions.extendSlotMenu = [this] (juce::PopupMenu& menu, int slot) {
             const auto key = tagOf (slot);
             // round 190ce: the reference's device menu starts with Cut / Copy, then Fold [shot d04]; Paste and
-            // Duplicate are its Edit menu's commands on the selected device
+            // Duplicate are its Edit menu's commands on the selected device. Round gap190og (deviceview-0012): "Pasted
+            // devices are inserted in front of the selected device" [DOC Live 12 manual, Working with Instruments and
+            // Effects] (before: after it)
             menu.addItem (tr ("Cut") + "\tCtrl+X", [this, slot] { copyDevice (slot, true); });
             menu.addItem (tr ("Copy") + "\tCtrl+C", [this, slot] { copyDevice (slot, false); });
-            menu.addItem (tr ("Paste") + "\tCtrl+V", deviceClipboard().has_value() && effectCount() < maxEffectSlots, false, [this, slot] { pasteDevice (slot + 1); });
+            menu.addItem (tr ("Paste") + "\tCtrl+V", deviceClipboard().has_value() && effectCount() < maxEffectSlots, false, [this, slot] { pasteDevice (slot); });
             menu.addItem (tr ("Duplicate") + "\tCtrl+D", effectCount() < maxEffectSlots, false, [this, slot] { duplicateDevice (slot, -1); });
+            // round 190vt (QW-L1): Live's Rename (Ctrl+R) [shot livebrowser190ce live-d04-title-menu.png: after Cut / Copy]: the
+            // device's name typed in its title bar, kept as the slot's own name (EffectSlot::title, Live's UserName in .als)
+            menu.addItem (tr ("Rename") + "\tCtrl+R", [this, slot] { renameDevice (slot); });
             menu.addSeparator();
             menu.addItem (folded.count (key) > 0 ? tr ("Unfold") : tr ("Fold"), [this, key] { toggleFold (key); });
             menu.addItem (tr ("Hot-swap in the Browser") + "\tQ", hooks.toggleHotSwap != nullptr, linkedTo (hotswap::Kind::effect, key), [this, slot] { toggleSwap (hotswap::targetOfEffect (engine.getSong(), insert, slot)); });
@@ -266,6 +279,14 @@ public:
         return windowBounds (cards[(std::size_t) i]);
     }
     bool isCardFolded (int i) const { return i >= 0 && i < (int) cards.size() && cards[(std::size_t) i].folded; }
+    // (--zorder191test, rollup 0.1.31 step 2: the card's window button pressed when a plugin editor covers it on screen)
+    bool pressWindowButtonForCheck (int i)
+    {
+        if (i < 0 || i >= (int) cards.size())
+            return false;
+        toggleWindow (cards[(std::size_t) i]);
+        return true;
+    }
     void toggleCardFold (int i)
     {
         if (i >= 0 && i < (int) cards.size() && cards[(std::size_t) i].kind != Card::add)
@@ -278,6 +299,54 @@ public:
         return i < 0 ? hotswap::Target() : targetOf (cards[(std::size_t) i]);
     }
     void selectCard (int i) { select (i); }
+
+    // --- round 190vt (QW-L1): Live's Rename Device ----------------------------------------------------------------------
+    // The device's name in a text box over its title bar, selected; Enter or a click elsewhere keeps it, Esc cancels. An empty
+    // name, or the device's own, gives it its own name back. One undo step.
+    void renameDevice (int slot)
+    {
+        const auto* fx = effectAt (slot);
+        int card = -1;
+        for (int k = 0; k < (int) cards.size() && card < 0; ++k)
+            if (cards[(std::size_t) k].kind == Card::effect && cards[(std::size_t) k].index == slot)
+                card = k;
+        if (fx == nullptr || card < 0)
+            return;
+        auto own = *fx;
+        own.title.clear();
+        const auto ownName = quickpick::slotName (engine, own);
+        renameBox = std::make_unique<juce::TextEditor>();
+        auto* box = renameBox.get();
+        box->setFont (theme::font (theme::type::small, true));
+        box->setText (quickpick::slotName (engine, *fx), false);
+        box->setBounds (titleBounds (cards[(std::size_t) card]));
+        auto done = std::make_shared<bool> (false);
+        const auto finish = [safe = juce::Component::SafePointer<DeviceChain> (this), box, done, slot, ownName, t = insert] (bool keep) {
+            if (*done || safe == nullptr)
+                return;
+            *done = true;
+            if (keep)
+            {
+                const auto name = box->getText().trim();
+                safe->engine.editSong ([t, slot, title = (name.isEmpty() || name == ownName) ? std::string() : name.toStdString()] (Song& song) {
+                    if (t >= 0 && t < (int) song.mixer.size() && slot >= 0 && slot < (int) song.mixer[(std::size_t) t].effects.size())
+                        song.mixer[(std::size_t) t].effects[(std::size_t) slot].title = title;
+                });
+            }
+            juce::MessageManager::callAsync ([safe, box] {
+                if (safe != nullptr && safe->renameBox.get() == box)
+                    safe->renameBox.reset();
+            });
+            safe->repaint();
+        };
+        box->onReturnKey = [finish] { finish (true); };
+        box->onEscapeKey = [finish] { finish (false); };
+        box->onFocusLost = [finish] { finish (true); };
+        addAndMakeVisible (box);
+        box->grabKeyboardFocus();
+        box->selectAll();
+    }
+    juce::TextEditor* renameBoxForCheck() const noexcept { return renameBox.get(); }
     void showCardMenuForSnapshot (int i)
     {
         if (i >= 0 && i < (int) cards.size() && cards[(std::size_t) i].kind != Card::add)
@@ -305,6 +374,46 @@ public:
         toggleOn (cards[(std::size_t) i]);
         return true;
     }
+    // round gap190og (deviceview-0012): Live's Edit menu on the selected device — Cut, Copy, Paste, Duplicate, Delete
+    // [SHOT live190gu/screens-live/live-edit-menu.png; DOC Live 12 manual: "Edit menu commands such as cut, copy, paste,
+    // and duplicate can be used on devices", "select Delete from the Edit menu"]. Paste goes in front of the selected
+    // device, at the end of the chain with none (or the instrument) selected.
+    enum class EditCommand { cut, copy, paste, duplicate, remove };
+    bool canEdit (EditCommand command) const
+    {
+        const auto i = selectedCard();
+        const auto effect = i >= 0 && cards[(std::size_t) i].kind == Card::effect;
+        switch (command)
+        {
+            case EditCommand::cut:
+            case EditCommand::copy:
+            case EditCommand::remove: return effect;
+            case EditCommand::paste: return insert >= 0 && deviceClipboard().has_value() && effectCount() < maxEffectSlots;
+            case EditCommand::duplicate: return effect && effectCount() < maxEffectSlots;
+        }
+        return false;
+    }
+    bool runEdit (EditCommand command)
+    {
+        if (! canEdit (command))
+            return false;
+        const auto i = selectedCard();
+        const auto effect = i >= 0 && cards[(std::size_t) i].kind == Card::effect;
+        const auto slot = effect ? cards[(std::size_t) i].index : -1;
+        switch (command)
+        {
+            case EditCommand::cut: copyDevice (slot, true); break;
+            case EditCommand::copy: copyDevice (slot, false); break;
+            case EditCommand::paste: pasteDevice (effect ? slot : effectCount()); break;
+            case EditCommand::duplicate: duplicateDevice (slot, -1); break;
+            case EditCommand::remove:
+                slotActions.deleteSlot (slot);
+                refresh();
+                break;
+        }
+        return true;
+    }
+
     bool duplicateCard (int i)
     {
         if (i < 0 || i >= (int) cards.size() || cards[(std::size_t) i].kind != Card::effect)
@@ -336,7 +445,7 @@ public:
             }
             if (insert < 0 && channel < 0)
             {
-                g.setColour (colour::textDisabled);
+                g.setColour (colour::textSecondary); // (round 190oj CS-15: the hints read 3.0-3.2:1)
                 g.setFont (font (type::small));
                 g.drawText (track < 0 ? tr ("Select a track in the clip grid to see its devices")
                                       : tr ("This track has no clips yet: put a clip on it to see its devices"),
@@ -347,9 +456,10 @@ public:
                 const auto room = area.withLeft (cards.empty() ? area.getX() : cards.back().bounds.getRight() + cardGap());
                 if (room.getWidth() > 120)
                 {
-                    g.setColour (colour::textDisabled);
+                    g.setColour (colour::textSecondary);
                     g.setFont (font (type::small));
-                    g.drawText (tr ("Drop effects here"), room, juce::Justification::centred, true);
+                    // round 190rs (G-17): Live's own words in Live's look
+                    g.drawText (theme::livelook::active() ? tr ("Drop Audio Effects Here") : tr ("Drop effects here"), room, juce::Justification::centred, true);
                 }
             }
             if (dropBefore >= 0)
@@ -478,7 +588,7 @@ public:
             const auto from = cards[(std::size_t) dragCard].index;
             const auto to = effectPositionFor (positionAt (e.x));
             const auto tag = tagOf (from);
-            if (e.mods.isCtrlDown()) // round 190ce: Ctrl + drag leaves the device where it was and drops a copy
+            if (flmods::ctrl (e.mods)) // round 190ce: Ctrl + drag leaves the device where it was and drops a copy
                 duplicateDevice (from, to);
             else
             {
@@ -588,7 +698,7 @@ public:
             }
             if (! shift && code == 'V')
             {
-                pasteDevice (slot + 1);
+                pasteDevice (slot); // (round gap190og: in front of the selected device, Live's rule)
                 return true;
             }
             if (code == 'G')
@@ -600,6 +710,13 @@ public:
                 refresh();
                 return true;
             }
+        }
+        // round 190vt (QW-L1): Live's Ctrl+R renames the selected device
+        if (key.getModifiers().isCommandDown() && ! key.getModifiers().isAltDown() && ! key.getModifiers().isShiftDown() && i >= 0
+            && cards[(std::size_t) i].kind == Card::effect && juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) key.getKeyCode()) == 'R')
+        {
+            renameDevice (cards[(std::size_t) i].index);
+            return true;
         }
         // round 190hr (racks-061 / -062): Group and Ungroup on the instrument: an Instrument Rack holding it, and back
         if (key.getModifiers().isCommandDown() && ! key.getModifiers().isAltDown() && i >= 0 && cards[(std::size_t) i].kind == Card::instrument
@@ -895,7 +1012,8 @@ private:
         {
             if (c.index < 0 || c.index >= (int) song.channels.size() || ! song.channels[(std::size_t) c.index].freeze.on())
                 return false;
-            const auto levelsLive = song.channels[(std::size_t) c.index].freeze.insert == 0; // (a channel freeze: they apply live)
+            const auto& fz = song.channels[(std::size_t) c.index].freeze;
+            const auto levelsLive = fz.insert == 0 && ! fz.levels; // (a channel freeze: they apply live; not in a levels freeze, round 190rp)
             return ! (levelsLive && knob >= 0);
         }
         return freeze::frozenByInsert (song, insert) >= 0;
@@ -914,7 +1032,8 @@ private:
         const auto area = chainArea();
         auto x = area.getX() - scroll;
         const auto top = area.getY(), height = area.getHeight();
-        if (channel >= 0)
+        // (round 190rb: `channel` can be a step behind the song too, e.g. right after another project was opened)
+        if (channel >= 0 && channel < (int) engine.getSong().channels.size())
         {
             Card c;
             c.kind = Card::instrument;
@@ -989,6 +1108,25 @@ private:
         }
     }
 
+    // Round 190rb (ASan, UI monkey seed 101: heap-use-after-free in the onPreferredWidthChanged lambda below, called from
+    // a Rack card's own resize): a card asks for a new layout from inside its own code, and that layout can replace the
+    // very card (its slot's kind changed) or drop it (its slot went); deleting it there pulled the card out from under
+    // its running code. A card that goes leaves the chain at once and is deleted on the next message.
+    void retire (std::unique_ptr<DetailCard> card)
+    {
+        if (card == nullptr)
+            return;
+        if (auto* extra = card->titleAccessory())
+            cardHost.removeChildComponent (extra);
+        cardHost.removeChildComponent (card.get());
+        card->setVisible (false);
+        retiredCards.push_back (std::move (card));
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<DeviceChain> (this)] {
+            if (safe != nullptr)
+                safe->retiredCards.clear();
+        });
+    }
+
     // the custom card of `key`, made once (again when the slot's kind changes); nullptr = an ordinary card
     DetailCard* customFor (std::uint64_t key, int kind, const std::function<std::unique_ptr<DetailCard>()>& make)
     {
@@ -998,8 +1136,7 @@ private:
         if (entry.kind != kind)
         {
             entry.kind = kind;
-            if (entry.card != nullptr)
-                cardHost.removeChildComponent (entry.card.get());
+            retire (std::move (entry.card)); // (round 190rb: not deleted here, see retire)
             entry.card = make();
             if (entry.card != nullptr)
             {
@@ -1030,12 +1167,13 @@ private:
             if (c.custom != nullptr)
             {
                 shown.insert (c.custom);
-                c.custom->setBounds (c.bounds.withTrimmedTop (titleHeight + 2).reduced (2, 0).withTrimmedBottom (2) - origin);
+                const auto besideTitle = c.custom->titleBarWidth() > 0; // (round 190nc: Live's inline chain devices)
+                c.custom->setBounds ((besideTitle ? c.bounds : c.bounds.withTrimmedTop (titleHeight + 2)).reduced (2, 0).withTrimmedBottom (2) - origin);
                 c.custom->setVisible (! c.folded);
                 if (auto* extra = c.custom->titleAccessory())
                 {
                     const auto w = c.custom->titleAccessoryWidth();
-                    extra->setBounds (juce::Rectangle<int> (c.bounds.getRight() - 4 - titleButtonsWidth (c) - w, c.bounds.getY() + 2, w, titleHeight - 4) - origin);
+                    extra->setBounds (juce::Rectangle<int> (barRight (c) - 4 - titleButtonsWidth (c) - w, c.bounds.getY() + 2, w, titleHeight - 4) - origin);
                     extra->setVisible (! c.folded);
                 }
             }
@@ -1043,9 +1181,7 @@ private:
         {
             if (it->second.card != nullptr && shown.count (it->second.card.get()) == 0)
             {
-                if (auto* extra = it->second.card->titleAccessory())
-                    cardHost.removeChildComponent (extra);
-                cardHost.removeChildComponent (it->second.card.get());
+                retire (std::move (it->second.card));
                 it = customs.erase (it);
             }
             else
@@ -1107,7 +1243,7 @@ private:
     {
         if (effectCount() >= maxEffectSlots)
         {
-            ui::postHint ({ tr ("This insert has no free slot (10 effects)"), {} }, 3000);
+            ui::postHint ({ tr ("This insert has no free slot ({0} effects)", { juce::String (maxEffectSlots) }), {} }, 3000);
             return;
         }
         int added = -1;
@@ -1258,7 +1394,7 @@ private:
             return;
         if (effectCount() >= maxEffectSlots)
         {
-            ui::postHint ({ tr ("This insert has no free slot (10 effects)"), {} }, 3000);
+            ui::postHint ({ tr ("This insert has no free slot ({0} effects)", { juce::String (maxEffectSlots) }), {} }, 3000);
             return;
         }
         int added = -1;
@@ -1274,7 +1410,7 @@ private:
     {
         if (effectCount() >= maxEffectSlots)
         {
-            ui::postHint ({ tr ("This insert has no free slot (10 effects)"), {} }, 3000);
+            ui::postHint ({ tr ("This insert has no free slot ({0} effects)", { juce::String (maxEffectSlots) }), {} }, 3000);
             return;
         }
         engine.capturePluginStates();
@@ -1380,16 +1516,16 @@ private:
         if (! (c.kind == Card::effect && canSavePreset (c.index)))
             return {};
         if (theme::livelook::active())
-            return { c.bounds.getRight() - 32, c.bounds.getY() + 2, 13, 13 };
-        return juce::Rectangle<int> (c.bounds.getRight() - 38, c.bounds.getY() + 3, 16, 14);
+            return { barRight (c) - 32, c.bounds.getY() + 2, 13, 13 };
+        return juce::Rectangle<int> (barRight (c) - 38, c.bounds.getY() + 3, 16, 14);
     }
     juce::Rectangle<int> swapBounds (const Card& c) const
     {
         if (c.kind == Card::add)
             return {};
         if (theme::livelook::active())
-            return { c.bounds.getRight() - 32 - (saveBounds (c).isEmpty() ? 0 : 16), c.bounds.getY() + 2, 13, 13 };
-        return { c.bounds.getRight() - 38 - (saveBounds (c).isEmpty() ? 0 : 18), c.bounds.getY() + 3, 16, 14 };
+            return { barRight (c) - 32 - (saveBounds (c).isEmpty() ? 0 : 16), c.bounds.getY() + 2, 13, 13 };
+        return { barRight (c) - 38 - (saveBounds (c).isEmpty() ? 0 : 18), c.bounds.getY() + 3, 16, 14 };
     }
     void showInsertMenu()
     {
@@ -1509,15 +1645,57 @@ private:
     double knobValue (const Card& c, int knob) const
     {
         if (c.kind == Card::effect)
-            return slotActions.slotParamValue (c.knobs[(std::size_t) knob], c.index);
+            return shownValue (c, knob, slotActions.slotParamValue (c.knobs[(std::size_t) knob], c.index));
         if (c.knobs[(std::size_t) knob] >= engineKnobBase)
             return engineKnobValue (c, c.knobs[(std::size_t) knob] - engineKnobBase);
         const auto& song = engine.getSong();
         if (c.index < 0 || c.index >= (int) song.channels.size())
             return 0.0;
         const auto& ch = song.channels[(std::size_t) c.index];
-        return c.knobs[(std::size_t) knob] == 1 ? ch.pan : ch.volume;
+        return shownValue (c, knob, c.knobs[(std::size_t) knob] == 1 ? ch.pan : ch.volume);
     }
+    // Hotfix 0.1.31.1 (kainproctor, Discord: "tweaking any knob inside any plugin isn't reflected here"): while the song
+    // plays, a knob whose control automation drives shows the automation's value (core/AutomationDisplay), as the
+    // plugin's own window, the Mixer and FL do; while a mouse button is down the Song's value (the hand wins). `base`:
+    // the Song's value in the knob's own range.
+    double shownValue (const Card& c, int knob, double base) const
+    {
+        if (juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+            return base;
+        const auto& shown = engine.getAutomationDisplay();
+        if (! shown.any())
+            return base;
+        const auto k = c.knobs[(std::size_t) knob];
+        if (c.kind == Card::effect)
+        {
+            const auto t = k < 0 ? AutomationTarget { AutomationTargetKind::effectMix, insert, c.index, 0 }
+                                 : AutomationTarget { AutomationTargetKind::effectParam, insert, c.index, k };
+            return (double) shown.shown (t, (float) base);
+        }
+        if (k == 1) // (pan: the target's 0..1 is the knob's -1..1)
+            return (double) shown.shown ({ AutomationTargetKind::channelPan, c.index, 0, 0 }, (float) ((base + 1.0) * 0.5)) * 2.0 - 1.0;
+        return (double) shown.shown ({ AutomationTargetKind::channelVolume, c.index, 0, 0 }, (float) base);
+    }
+    // (the timer's test: a shown value of this chain changed since the last repaint)
+    bool automationMoved()
+    {
+        const auto& shown = engine.getAutomationDisplay();
+        if (shown.getGeneration() == shownGeneration)
+            return false;
+        shownGeneration = shown.getGeneration();
+        for (const auto& t : shown.automatedTargets())
+            if (((t.kind == AutomationTargetKind::effectParam || t.kind == AutomationTargetKind::effectMix) && t.index == insert && insert >= 0)
+                || ((t.kind == AutomationTargetKind::channelVolume || t.kind == AutomationTargetKind::channelPan) && t.index == channel && channel >= 0))
+                return true;
+        return false;
+    }
+public:
+    double knobValueForCheck (int card, int knob) const
+    {
+        return card >= 0 && card < (int) cards.size() && knob >= 0 && knob < (int) cards[(std::size_t) card].knobs.size()
+                   ? knobValue (cards[(std::size_t) card], knob) : -100.0;
+    }
+private:
     void setKnob (const Card& c, int knob, double v)
     {
         if (c.kind == Card::effect)
@@ -1557,7 +1735,15 @@ private:
 
     // --- hit testing ---------------------------------------------------------------------------------------------
     juce::Rectangle<int> pickerBounds() const { return { 8, 40, contextWidth - 16, 20 }; }
-    static juce::Rectangle<int> titleBounds (const Card& c) { return c.bounds.withHeight (titleHeight); }
+    // round 190nc (DL-95): a rack with its chain's devices inline has its title bar over its own part only
+    static int barRight (const Card& c)
+    {
+        if (! c.folded && c.custom != nullptr)
+            if (const auto w = c.custom->titleBarWidth(); w > 0)
+                return c.bounds.getX() + std::min (w, c.bounds.getWidth());
+        return c.bounds.getRight();
+    }
+    static juce::Rectangle<int> titleBounds (const Card& c) { return c.bounds.withHeight (titleHeight).withRight (barRight (c)); }
     // Live's look (round 190jn, CL-21): the 13 px power disc 3 px in, 2 px down; the title bar's round 13 px wells on a
     // 16 px pitch, the last 3 px from the right edge (live-session.png Utility: disc x 1078..1090, wells 1166 / 1182 / 1198)
     static juce::Rectangle<int> ledBounds (const Card& c)
@@ -1569,8 +1755,8 @@ private:
     static juce::Rectangle<int> windowBounds (const Card& c)
     {
         if (theme::livelook::active())
-            return { c.bounds.getRight() - 16, c.bounds.getY() + 2, 13, 13 };
-        return { c.bounds.getRight() - 20, c.bounds.getY() + 3, 16, 14 };
+            return { barRight (c) - 16, c.bounds.getY() + 2, 13, 13 };
+        return { barRight (c) - 20, c.bounds.getY() + 3, 16, 14 };
     }
 
     Hit hitAt (juce::Point<int> p) const
@@ -1647,7 +1833,7 @@ private:
         g.drawText ((insert >= 0 ? insertName (song, insert) : tr ("None")) + (choice ? juce::String::fromUTF8 (" \xe2\x96\xbe") : juce::String()),
                     box.reduced (choice ? 6 : 0, 0), juce::Justification::centredLeft, true);
         r = r.withTop (box.getBottom() + 8);
-        if (channel >= 0)
+        if (channel >= 0 && channel < (int) song.channels.size()) // (round 190rb, ASan / monkey seed 104: a step behind the song)
         {
             g.setColour (colour::textSecondary);
             g.setFont (font (type::caption));
@@ -1658,10 +1844,10 @@ private:
         }
         else if (inserts.size() > 1)
         {
-            g.setColour (colour::textDisabled);
+            g.setColour (colour::textSecondary); // (round 190oj CS-14: 2.4:1, and squeezed into two lines)
             g.setFont (font (type::caption));
-            g.drawFittedText (tr ("This track plays through {0} inserts", { juce::String ((int) inserts.size()) }), r.removeFromTop (30),
-                              juce::Justification::topLeft, 2);
+            g.drawFittedText (tr ("This track plays through {0} inserts", { juce::String ((int) inserts.size()) }), r.removeFromTop (42),
+                              juce::Justification::topLeft, 3, 1.0f);
         }
     }
 
@@ -1762,7 +1948,7 @@ private:
         if (! c.folded)
         {
             juce::Path title;
-            title.addRoundedRectangle (box.getX(), box.getY(), box.getWidth(), (float) (int) titleHeight, 3.0f, 3.0f, true, true, false, false);
+            title.addRoundedRectangle (box.getX(), box.getY(), (float) titleBounds (c).getWidth(), (float) (int) titleHeight, 3.0f, 3.0f, true, true, false, false);
             g.setColour (bar);
             g.fillPath (title);
         }
@@ -1816,7 +2002,7 @@ private:
             const auto spec = knobSpec (c, k);
             const auto value = knobValue (c, k);
             const auto label = c.kind == Card::effect && c.knobs[(std::size_t) k] < 0 ? (fx != nullptr && hasOwnMix (fx->kind) ? tr ("Slot mix") : tr ("Mix"))
-                               : c.kind == Card::effect && fx != nullptr                ? utf8 (effectInfo (fx->kind).params[(std::size_t) c.knobs[(std::size_t) k]].name)
+                               : c.kind == Card::effect && fx != nullptr                ? knobParamName (*fx, c.knobs[(std::size_t) k])
                                : c.knobs[(std::size_t) k] == 1                          ? tr ("Pan")
                                                                                         : tr ("Volume");
             auto rr = r;
@@ -1836,7 +2022,7 @@ private:
                     theme::drawLiveKnobAutomationLed (g, knob);
             }
             g.setColour (hot ? colour::textPrimary : ll::text);
-            g.drawText (spec.text (value), rr.removeFromTop (14), juce::Justification::centred, true);
+            g.drawFittedText (spec.text (value), rr.removeFromTop (14), juce::Justification::centred, 1, 1.0f); // (round 190qw: narrowed before "..."; "1/8 dot. (...")
         }
     }
 
@@ -1855,7 +2041,7 @@ private:
             const auto spec = knobSpec (c, k);
             const auto value = knobValue (c, k);
             const auto label = c.kind == Card::effect && c.knobs[(std::size_t) k] < 0 ? (fx != nullptr && hasOwnMix (fx->kind) ? tr ("Slot mix") : tr ("Mix"))
-                               : c.kind == Card::effect && fx != nullptr                ? utf8 (effectInfo (fx->kind).params[(std::size_t) c.knobs[(std::size_t) k]].name)
+                               : c.kind == Card::effect && fx != nullptr                ? knobParamName (*fx, c.knobs[(std::size_t) k])
                                : c.knobs[(std::size_t) k] >= engineKnobBase             ? engineKnobLabel (c, c.knobs[(std::size_t) k] - engineKnobBase)
                                : c.knobs[(std::size_t) k] == 1                          ? tr ("Pan")
                                                                                         : tr ("Volume");
@@ -1869,7 +2055,7 @@ private:
             drawKnob (g, knob, juce::jlimit (0.0f, 1.0f, v01), spec.minimum < 0.0, (hover.card == i && hover.knob == k) || (knobCard == i && knobDrag == k) ? colour::accent : colour::knobArc,
                       hover.card == i && hover.knob == k);
             g.setColour (colour::textPrimary);
-            g.drawText (spec.text (value), rr.removeFromTop (14), juce::Justification::centred, true);
+            g.drawFittedText (spec.text (value), rr.removeFromTop (14), juce::Justification::centred, 1, 1.0f); // (round 190qw: narrowed before "..."; "1/8 dot. (...")
         }
     }
 
@@ -1890,6 +2076,15 @@ private:
             return {};
         const auto it = keys.find ((int) kind);
         return it != keys.end() ? it->second : std::string();
+    }
+
+    // Round 190rb (crash reports 52879e1b / a49ceeeb, 0.1.29: paintBody read effectInfo().params past its end): the cards
+    // can be a step behind the song until they are laid out again (an effect just replaced by a plugin, which has no plain
+    // parameters, or by another effect): a knob's parameter that the slot's effect does not have has no name
+    static juce::String knobParamName (const EffectSlot& fx, int param)
+    {
+        const auto& params = effectInfo (fx.kind).params;
+        return param >= 0 && param < (int) params.size() ? utf8 (params[(std::size_t) param].name) : juce::String();
     }
 
     // the effect has a parameter called Mix of its own: the slot's dry/wet is then labelled "Slot mix"
@@ -1935,7 +2130,8 @@ private:
             const auto& m = levels[(std::size_t) side];
             const auto db = juce::Decibels::gainToDecibels (m.level, -60.0f);
             const auto h = juce::roundToInt ((float) bar.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 66.0f));
-            g.setColour (m.level >= 1.0f ? colour::meterClip : db > -6.0f ? colour::meterMid : colour::meterLow);
+            g.setColour (colour::meterZonesOwn ? (db >= colour::meterRedDb ? colour::meterClip : db >= colour::meterYellowDb ? colour::meterMid : colour::meterLow) // (round 190qh)
+                                               : m.level >= 1.0f ? colour::meterClip : db > -6.0f ? colour::meterMid : colour::meterLow);
             g.fillRect (bar.withTop (bar.getBottom() - h));
         }
     }
@@ -2077,6 +2273,8 @@ private:
     void timerCallback() override
     {
         tickDeviceMeters(); // round 190lr (DL-87)
+        if (automationMoved()) // hotfix 0.1.31.1: the knobs follow their automation (only while the chain shows)
+            repaint();
         if (insert < 0 || hooks.levelOf == nullptr)
             return;
         bool moved = false;
@@ -2097,13 +2295,16 @@ private:
     std::unique_ptr<pluginheader::PresetBar> presetBar; // (round 190ce: the Save preset dialog of the card last asked)
     juce::Component cardHost;  // the chain area: custom card bodies live here (clipped to it)
     std::map<std::uint64_t, CustomEntry> customs;
+    std::vector<std::unique_ptr<DetailCard>> retiredCards; // (round 190rb: replaced or dropped cards, until the next message)
     juce::ScrollBar scrollBar { false };
     std::unique_ptr<ui::TimerWhileShowing> showingTimer;
+    std::uint32_t shownGeneration = 0; // (hotfix 0.1.31.1: the AutomationDisplay generation last drawn)
     std::array<meters::PeakHold, 2> levels {};
 
     int track = -1, insert = -1, channel = -1, chosenInsert = -1, actionsInsert = -1;
     std::vector<int> inserts;
     std::vector<Card> cards;
+    std::unique_ptr<juce::TextEditor> renameBox; // round 190vt (QW-L1): Rename's box over a title bar
     std::set<std::uint64_t> folded; // UI only, not saved (D2a)
     std::uint64_t selectedTag = 0;
     bool instrumentSelected = false;
@@ -2365,6 +2566,12 @@ public:
         addAndMakeVisible (signature);
         loop.setButtonText (tr ("Loop"));
         loop.onClick = [this] { editSlot ([on = loop.getToggleState()] (ClipGridSlot& slot) { slot.loop = on; }); };
+        // round gap190og (detail-019): Live 12's Clip panel "Duplicate" button under Start / End = Duplicate Loop [SHOT
+        // ableton187c/shots/live-01-velocity-lane.png; STR DuplicateLoop in Live's ClipRegionPanel; DOC manual 8.9]
+        duplicateLoop.setButtonText (tr ("Duplicate"));
+        duplicateLoop.setTooltip (tr ("Duplicate Loop: the loop and its notes twice as long; notes after the loop move on with its end"));
+        duplicateLoop.onClick = [this] { duplicateClipLoop(); };
+        addAndMakeVisible (duplicateLoop);
         legato.setButtonText (tr ("Legato"));
         legato.setTooltip (tr ("Legato (keep the position)"));
         legato.onClick = [this] { editSlot ([on = legato.getToggleState()] (ClipGridSlot& slot) { slot.legato = on; }); };
@@ -2512,7 +2719,7 @@ public:
                     n.start = twice ? n.start * 2 : n.start / 2;
                     n.length = std::max<std::int64_t> (1, twice ? n.length * 2 : n.length / 2);
                 }
-                if (p.lengthTicks > 0)
+                if (p.setLength() > 0) // (round 190uf: a draft length with notes is automatic)
                     p.lengthTicks = std::max<std::int64_t> (1, twice ? p.lengthTicks * 2 : p.lengthTicks / 2);
             });
         };
@@ -2782,7 +2989,7 @@ private:
     {
         return { &start, &end, &position, &length, &followTime, &setStart, &setEnd, &setPosition, &setLength, &followOn, &linked, &invert, &reverse,
                  &makeLegato, &humanize, &duplicate, &quantize, &randomize, &timesTwo, &divideTwo, &fitScale, &chordHelper, &addInterval, &scaleMode, &groove, &mode,
-                 &quant, &followA, &followB, &scaleRoot, &scaleName, &loop, &legato, &nameLabel, &startLabel, &endLabel, &lengthLabel,
+                 &quant, &followA, &followB, &scaleRoot, &scaleName, &loop, &duplicateLoop, &legato, &nameLabel, &startLabel, &endLabel, &lengthLabel,
                  &positionLabel, &grooveLabel, &signatureLabel, &modeLabel, &quantLabel, &scaleLabel, &signature, &commitGroove };
     }
     // the look follows the layout's switch (checked on every layout and load; nothing changes while it stays the same)
@@ -2803,13 +3010,14 @@ private:
     // the name sits on the title bar in the clip's ink (Live: colour × 0.24)
     void nameColours()
     {
-        const auto ink = liveShade (titleColour, 0.24f).withAlpha (1.0f);
+        const auto ink = liveMarkOn (titleColour, 0.24f, 4.5f, colour::textPrimary); // (round 190oj: readable on dark clip colours too)
         liveclip::swapColour (name, juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack, liveShown);
         liveclip::swapColour (name, juce::TextEditor::outlineColourId, juce::Colours::transparentBlack, liveShown);
         liveclip::swapColour (name, juce::TextEditor::textColourId, ink, liveShown);
         if (liveShown)
             name.setColour (juce::TextEditor::textColourId, ink);
         name.applyColourToAllText (name.findColour (juce::TextEditor::textColourId), true);
+        name.setTextToShowWhenEmpty (nameFallback, name.findColour (juce::TextEditor::textColourId)); // (round 190oj CS-33)
     }
 
     void paintLive (juce::Graphics& g)
@@ -2877,6 +3085,13 @@ private:
             put (start, { x0, y, half, row });
             put (end, { x0 + half + 4, y, half, row });
             y += row + 5;
+            if (hasNotes) // (round gap190og, detail-019: Live's Duplicate button between the Start / End fields and Loop)
+            {
+                put (duplicateLoop, { x0, y, inner, row });
+                y += row + 5;
+            }
+            else
+                duplicateLoop.setBounds ({});
             put (loop, { x0, y, inner, row });
             y += row + 5;
             labelRow (positionLabel, &setPosition, x0, half);
@@ -2900,7 +3115,7 @@ private:
             y += row + 6;
         }
         else
-            hide ({ &startLabel, &setStart, &endLabel, &setEnd, &start, &end, &loop, &positionLabel, &setPosition, &lengthLabel, &setLength, &position,
+            hide ({ &startLabel, &setStart, &endLabel, &setEnd, &start, &end, &loop, &duplicateLoop, &positionLabel, &setPosition, &lengthLabel, &setLength, &position,
                     &length, &signatureLabel, &grooveLabel, &signature, &groove, &scaleLabel, &scaleMode, &scaleRoot, &scaleName, &commitGroove });
         // Launch (+ Follow Action)
         headerY[1] = y;
@@ -3084,6 +3299,23 @@ private:
         const auto n = juce::dontSendNotification;
         if (! name.hasKeyboardFocus (false))
             name.setText (slot != nullptr ? utf8 (slot->name) : juce::String(), false);
+        // round 190oj (CS-33): a clip without its own name shows the name the grid shows (its pattern's or its sample
+        // channel's) on the title band, as Live does, in the band's ink; typing gives the clip its own name
+        {
+            juce::String shownName;
+            if (slot == nullptr || ! slot->blankName)
+            {
+                if (c->kind == ClipKind::pattern && c->pattern >= 0 && c->pattern < (int) song.patterns.size())
+                    shownName = utf8 (song.patterns[(std::size_t) c->pattern].name);
+                else if (c->kind == ClipKind::audio && c->channel >= 0 && c->channel < (int) song.channels.size())
+                    shownName = utf8 (song.channels[(std::size_t) c->channel].name);
+            }
+            if (shownName != nameFallback)
+            {
+                nameFallback = shownName;
+                name.setTextToShowWhenEmpty (nameFallback, name.findColour (juce::TextEditor::textColourId));
+            }
+        }
         const auto secs = inSeconds (*c);
         const auto marker = slot != nullptr ? (std::int64_t) launcher::startLead (*slot, c->length) : 0;
         if (! start.hasKeyboardFocus (false))
@@ -3182,9 +3414,11 @@ private:
         {
             const juce::ScopedValueSetter<bool> guard (loading, true);
             const auto shown = slot != nullptr ? projectkey::clipScale (*slot, song) : projectkey::get (song);
-            scaleRoot.setSelectedId (shown ? shown->root + 1 : 0, n);
-            scaleName.setSelectedId (shown ? shown->flScale + 1 : 0, n);
-            scaleMode.setToggleState (slot == nullptr || slot->scaleOn, n);
+            // (round 190oj CS-34: with no key, Live's defaults "C" / "Major" with the switch off — before, the switch was lit
+            // over two empty choosers)
+            scaleRoot.setSelectedId (shown ? shown->root + 1 : 1, n);
+            scaleName.setSelectedId (shown ? shown->flScale + 1 : projectkey::commonFirst().front() + 1, n);
+            scaleMode.setToggleState (shown.has_value() && (slot == nullptr || slot->scaleOn), n);
             for (auto* box : { &scaleRoot, &scaleName })
                 box->setEnabled (pattern);
             scaleMode.setEnabled (pattern);
@@ -3342,6 +3576,37 @@ private:
         });
     }
 
+    // round gap190og (detail-019): Live's Duplicate Loop on this MIDI clip (core/ClipLoopOps.h; one undo step)
+    void duplicateClipLoop()
+    {
+        const int t = track, sc = scene;
+        engine.editSong ([t, sc] (Song& song) {
+            if (auto* c = gridClip (song, t, sc))
+                cliploop::duplicateLoop (song, *c);
+        });
+        load();
+    }
+    static Clip* gridClip (Song& song, int t, int sc)
+    {
+        if (! song.clipGrid)
+            return nullptr;
+        for (auto& c : song.clipGrid->clips)
+            if (c.track == t && c.length > 0 && c.gridSlot >= 0 && c.gridSlot < (int) song.clipGrid->slots.size()
+                && song.clipGrid->slots[(std::size_t) c.gridSlot].scene == sc)
+                return &c;
+        return nullptr;
+    }
+public:
+    bool duplicateLoopForCheck()
+    {
+        if (! ui::showingOrShot (duplicateLoop) || duplicateLoop.getBounds().isEmpty() || ! duplicateLoop.isEnabled())
+            return false;
+        duplicateClipLoop(); // (what its click does; triggerClick would post it)
+        return true;
+    }
+    juce::Rectangle<int> duplicateLoopBoundsForCheck() const { return duplicateLoop.getBounds(); }
+private:
+
     // a note tool on every note of the clip's pattern (one undo step)
     void notes (std::function<void (Pattern&, const std::vector<int>&, const Song&)> fn)
     {
@@ -3403,6 +3668,7 @@ private:
     int transposed = 0, interval = 0;
     juce::Label clipTitle, launchTitle, notesTitle, nameLabel, startLabel, endLabel, lengthLabel, signatureLabel, modeLabel, quantLabel, signature;
     juce::TextEditor name, start, end, position, length;
+    juce::String nameFallback; // (round 190oj CS-33: the name shown while the clip has none of its own)
     juce::TextButton setStart, setEnd, setPosition, setLength; // round 190dr
     juce::Label positionLabel, grooveLabel;
     juce::ComboBox groove;
@@ -3410,6 +3676,8 @@ private:
     bool loading = false;
     std::unique_ptr<ui::TimerWhileShowing> showingTimer;
     juce::ToggleButton loop, legato;
+    // round gap190og (detail-019): Live's Duplicate Loop button of the Clip panel (its Live column only; MIDI clips)
+    liveclip::PillButton duplicateLoop { "duplicateLoop" };
     // round 190hr: the Follow Action controls
     juce::Label followTitle;
     juce::TextButton followOn, linked;
@@ -3437,6 +3705,7 @@ private:
 class DetailView::ClipPage final : public juce::Component, private juce::ChangeListener
 {
 public:
+    bool duplicateLoopForCheck() { return column.isVisible() && column.duplicateLoopForCheck(); } // (round gap190og)
     ClipPage (AudioEngine& e, Hooks& h) : engine (e), hooks (h), column (e)
     {
         addChildComponent (column); // (slice 2b: shown while a grid clip is)
@@ -3464,6 +3733,8 @@ public:
                 takenBack = false;
                 update();
             }
+            else if (arrangement >= 0 && hooks.openArrangementClip != nullptr) // (round 190qu)
+                hooks.openArrangementClip (arrangement);
             else if (hooks.openClip != nullptr)
                 hooks.openClip (track, scene);
         };
@@ -3477,13 +3748,32 @@ public:
 
     void setSlot (int t, int s)
     {
-        if (t != track || s != scene)
+        if (t != track || s != scene || arrangement >= 0)
             takenBack = false; // (a new clip docks again)
         track = t;
         scene = s;
+        arrangement = -1;
         column.setSlot (t, s);
         update();
     }
+    // Round 190qu (Discord 11-24, kainproctor): an Arrangement clip selected in the Clip-launch layout shows here as in Live's
+    // Clip View — a pattern clip's notes (the docked Piano roll with Notes / Envelopes / MPE), an audio clip's name and its
+    // editor's button. −1: the clip grid's slot again. The Clip box column is the grid slot's (its launch settings), so an
+    // Arrangement clip shows the editor across the page.
+    void setArrangementClip (int index)
+    {
+        if (index == arrangement)
+            return;
+        takenBack = false;
+        arrangement = index;
+        const auto& song = engine.getSong();
+        if (index >= 0 && index < (int) song.playlist.size())
+            arrangementLike = song.playlist[(std::size_t) index];
+        column.setSlot (index >= 0 ? -1 : track, index >= 0 ? -1 : scene);
+        update();
+    }
+    int arrangementClip() const noexcept { return arrangement; }
+    bool editorDockedForCheck() const noexcept { return editor != nullptr && editor->getParentComponent() == this; }
     MidiToolsPanel& midiTools() noexcept { return column.midiTools(); }
     void sectionsForSnapshot (bool clipOpen, bool launchOpen, bool notesOpen, int scroll)
     {
@@ -3522,6 +3812,7 @@ public:
             if (roll->liveNoteColour != colour)
             {
                 roll->liveNoteColour = colour;
+                roll->liveFooterCheck(); // (round gap190og: Live's Velocity footer comes with the Live notes)
                 roll->repaint();
             }
         }
@@ -3558,7 +3849,10 @@ public:
         dropEvents();
         dockedTrack = dockedScene = -1;
         if (auto* roll = dynamic_cast<PianoRollComponent*> (editor)) // (round 190jn: its own colours again at home)
+        {
             roll->liveNoteColour = juce::Colours::transparentBlack;
+            roll->liveFooterCheck(); // (round gap190og: no Live footer outside the dock)
+        }
         if (editor != nullptr && hooks.undockPianoRoll != nullptr)
         {
             editor = nullptr;
@@ -3665,8 +3959,34 @@ private:
     const Clip* clipShown() const
     {
         const auto& song = engine.getSong();
+        if (arrangement >= 0) // (round 190qu: an Arrangement clip, found again after an edit moved it in the list)
+        {
+            const auto& like = arrangementLike;
+            const auto sameSource = [&like] (const Clip& c) {
+                return c.gridSlot < 0 && c.kind == like.kind && c.pattern == like.pattern && c.channel == like.channel && c.automation == like.automation;
+            };
+            const auto& list = song.playlist;
+            if (arrangement < (int) list.size() && sameSource (list[(std::size_t) arrangement]) && list[(std::size_t) arrangement].track == like.track
+                && list[(std::size_t) arrangement].start == like.start)
+                return &list[(std::size_t) arrangement];
+            for (int i = 0; i < (int) list.size(); ++i)
+                if (sameSource (list[(std::size_t) i]) && list[(std::size_t) i].track == like.track && list[(std::size_t) i].start == like.start)
+                {
+                    arrangement = i;
+                    return &list[(std::size_t) i];
+                }
+            if (arrangement < (int) list.size() && sameSource (list[(std::size_t) arrangement])) // (moved or resized in place)
+            {
+                arrangementLike = list[(std::size_t) arrangement];
+                return &list[(std::size_t) arrangement];
+            }
+            return nullptr;
+        }
         return song.clipGrid && track >= 0 && scene >= 0 ? launcher::clipAt (*song.clipGrid, track, scene) : nullptr;
     }
+    // what is docked: the grid slot, or (round 190qu) the Arrangement clip as track −2
+    int shownTrack() const noexcept { return arrangement >= 0 ? -2 : track; }
+    int shownScene() const noexcept { return arrangement >= 0 ? arrangement : scene; }
     bool dockable() const
     {
         const auto* clip = clipShown();
@@ -3677,7 +3997,7 @@ private:
     // the pattern's first event lane, else the volume of the track's channel (or of the pattern's first channel).
     void showEvents (const Clip& clip)
     {
-        if (events != nullptr && eventsTrack == track && eventsScene == scene)
+        if (events != nullptr && eventsTrack == shownTrack() && eventsScene == shownScene())
             return;
         dropEvents();
         const auto& song = engine.getSong();
@@ -3688,15 +4008,15 @@ private:
             target = song.patterns[(std::size_t) clip.pattern].events.front().target;
         else
         {
-            const auto chain = detailchain::forTrack (song, track);
+            const auto chain = detailchain::forTrack (song, arrangement >= 0 ? -1 : track);
             auto channel = chain.channel;
             if (channel < 0 && clip.pattern >= 0 && clip.pattern < (int) song.patterns.size() && ! song.patterns[(std::size_t) clip.pattern].notes.empty())
                 channel = song.patterns[(std::size_t) clip.pattern].notes.front().channel;
             target = AutomationTarget { AutomationTargetKind::channelVolume, std::max (0, channel) };
         }
         events = makeEventEditor (engine, target);
-        eventsTrack = track;
-        eventsScene = scene;
+        eventsTrack = shownTrack();
+        eventsScene = shownScene();
         addAndMakeVisible (*events);
         resized();
     }
@@ -3717,9 +4037,9 @@ private:
         }
         const auto& song = engine.getSong();
         const auto* clip = clipShown();
-        if (column.isVisible() != (clip != nullptr))
+        if (column.isVisible() != (clip != nullptr && arrangement < 0)) // (round 190qu: the grid slot's column only)
         {
-            column.setVisible (clip != nullptr);
+            column.setVisible (clip != nullptr && arrangement < 0);
             resized();
         }
         // a pattern clip, on screen: the Piano roll docks here (unless its panel took it back since this clip was picked)
@@ -3753,13 +4073,22 @@ private:
         dropEvents();
         if (clip != nullptr && clip->kind == ClipKind::pattern && onScreen() && ! takenBack && hooks.dockPianoRoll != nullptr)
         {
-            if (editor != nullptr && dockedTrack == track && dockedScene == scene)
+            if (editor != nullptr && dockedTrack == shownTrack() && dockedScene == shownScene())
             {
                 applyMpeView();
                 return; // (already showing this clip: the user may have picked another pattern in it meanwhile)
             }
-            dockedTrack = track;
-            dockedScene = scene;
+            dockedTrack = shownTrack();
+            dockedScene = shownScene();
+            // round 190uq (the Simple layout's empty Piano roll, checked here too): the docked Piano roll shows the selected
+            // channel's notes, so the clip's track's instrument (Live: a MIDI clip plays its track's instrument), or the
+            // channel that plays its notes when they are all another one's — not the channel of the track picked before
+            {
+                const auto ownTrack = arrangement >= 0 ? clip->track : track;
+                if (const auto edit = trackonly::notesChannelOf (song, clip->pattern, detailchain::forTrack (song, ownTrack).channel);
+                    edit >= 0 && edit != engine.getSelectedChannel())
+                    engine.setSelectedChannel (edit);
+            }
             auto* e = hooks.dockPianoRoll (clip->pattern);
             if (auto* roll = dynamic_cast<PianoRollComponent*> (e)) // (round 190im, R13: the launched clip's position)
                 roll->launchedPlayhead = [safe = juce::Component::SafePointer<ClipPage> (this), roll] {
@@ -3781,7 +4110,7 @@ private:
             release();
 
         // round 190cg: an audio clip shows its Audio panel and the audio editor (ui/ClipAudioPanel)
-        const auto audioKey = clip != nullptr && clip->kind == ClipKind::audio && onScreen() ? (track * 2000 + scene) * 4096 + (clip->channel & 4095) : -1;
+        const auto audioKey = clip != nullptr && clip->kind == ClipKind::audio && arrangement < 0 && onScreen() ? (track * 2000 + scene) * 4096 + (clip->channel & 4095) : -1;
         if (audioKey != audioPanelKey)
         {
             audioPanel.reset();
@@ -3802,7 +4131,7 @@ private:
 
         if (clip == nullptr)
         {
-            text = tr ("Select a clip in the clip grid to see it here");
+            text = tr ("Select a clip in the clip grid or the Arrangement to see it here"); // (round 190qu)
             open.setVisible (false);
         }
         else if (clip->kind == ClipKind::audio)
@@ -3810,6 +4139,13 @@ private:
             text = clip->channel >= 0 && clip->channel < (int) song.channels.size() ? utf8 (song.channels[(std::size_t) clip->channel].name) : tr ("Audio clip");
             open.setButtonText (tr ("Open in the audio editor"));
             open.setVisible (true);
+        }
+        else if (clip->kind == ClipKind::automation) // (round 190qu: an Arrangement automation clip, its points' editor)
+        {
+            text = clip->automation >= 0 && clip->automation < (int) song.automations.size() ? utf8 (song.automations[(std::size_t) clip->automation].name)
+                                                                                             : tr ("Automation clip");
+            open.setButtonText (tr ("Edit points..."));
+            open.setVisible (hooks.openArrangementClip != nullptr);
         }
         else
         {
@@ -3837,6 +4173,8 @@ private:
     int dockedTrack = -1, dockedScene = -1;
     bool takenBack = false;
     int track = -1, scene = -1;
+    mutable int arrangement = -1; // round 190qu: the Arrangement clip shown (an index into Song::playlist), −1: the grid slot
+    mutable Clip arrangementLike;  // (what it was, to find it again after an edit)
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -3859,8 +4197,9 @@ DetailView::DetailView (AudioEngine& e, Hooks h) : engine (e), hooks (std::move 
     }
     clipTab.setButtonText (tr ("Clip"));
     devicesTab.setButtonText (tr ("Devices"));
-    clipTab.setTooltip (tr ("The selected clip (Shift+Tab switches, Ctrl+Alt+3)"));
-    devicesTab.setTooltip (tr ("The selected track's devices: its instrument and its insert's effects (Shift+Tab switches, Ctrl+Alt+4)"));
+    clipTab.setTooltip (trKeys ("The selected clip ({0} switches, {1})", { ui::keytext::action ("view.detailSwitch"), ui::keytext::action ("view.detailClip") }));
+    devicesTab.setTooltip (trKeys ("The selected track's devices: its instrument and its insert's effects ({0} switches, {1})",
+                                  { ui::keytext::action ("view.detailSwitch"), ui::keytext::action ("view.detailDevices") }));
     clipTab.onClick = [this] { setPage (Page::clip); };
     devicesTab.onClick = [this] { setPage (Page::devices); };
     optionsButton.setButtonText (juce::String::fromUTF8 ("\xe2\x8b\xaf"));
@@ -3877,6 +4216,19 @@ void DetailView::showSelection (int t, int s)
     scene = s;
     chain->setTrack (t);
     clipPage->setSlot (t, s);
+}
+
+bool DetailView::clipEditorDockedForCheck() const { return clipPage->editorDockedForCheck(); }
+int DetailView::arrangementClipForCheck() const { return clipPage->arrangementClip(); }
+
+void DetailView::showArrangementClip (int index)
+{
+    if (index < 0 && clipPage->arrangementClip() < 0)
+        return;
+    if (index < 0)
+        clipPage->setSlot (track, scene); // (the grid's selection again)
+    else
+        clipPage->setArrangementClip (index);
 }
 
 void DetailView::setPage (Page page)
@@ -3898,6 +4250,7 @@ void DetailView::editorTakenBack() { clipPage->editorTakenBack(); }
 void DetailView::releaseEditor() { clipPage->release(); }
 void DetailView::setClipTab (bool envelopes) { clipPage->showTab (envelopes); }
 void DetailView::setMpeTab() { clipPage->showTab (false, true); }
+bool DetailView::duplicateLoopForCheck() { return clipPage != nullptr && clipPage->duplicateLoopForCheck(); } // (round gap190og)
 
 void DetailView::showPage()
 {
@@ -3927,6 +4280,7 @@ void DetailView::showOptionsMenu()
         if (hooks.layoutChanged != nullptr)
             hooks.layoutChanged();
     });
+    howto::addMenuItem (menu, devicesPage ? howto::Window::deviceView : howto::Window::clipGrid, this); // (round 190qx)
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&optionsButton));
 }
 
@@ -3961,7 +4315,7 @@ void DetailView::paint (juce::Graphics& g)
     }
     else
         what = tr ("Clip");
-    what << "   (" << tr ("Shift+Tab: {0}", { devicesPage ? tr ("Clip") : tr ("Devices") }) << ")";
+    what << "   (" << trKeys ("{1}: {0}", { devicesPage ? tr ("Clip") : tr ("Devices"), ui::keytext::action ("view.detailSwitch") }) << ")";
     g.drawText (what, strip.reduced (8, 0).withTrimmedRight (240), juce::Justification::centredLeft, true);
 }
 
@@ -4090,7 +4444,7 @@ void DetailView::paintLiveStrip (juce::Graphics& g)
     }
     else
         what = tr ("Clip");
-    what << "   (" << tr ("Shift+Tab: {0}", { devicesPage ? tr ("Clip") : tr ("Devices") }) << ")";
+    what << "   (" << trKeys ("{1}: {0}", { devicesPage ? tr ("Clip") : tr ("Devices"), ui::keytext::action ("view.detailSwitch") }) << ")";
     g.setColour (ll::text);
     textcache::drawText (g, what, field.reduced (6, 0), juce::Justification::centredLeft, true);
     if (nameWidth > 0)
@@ -4153,8 +4507,23 @@ void DetailView::clipSectionsForSnapshot (bool clipOpen, bool launchOpen, bool n
 hotswap::Target DetailView::selectedDeviceTarget() const { return devicesPage && isShowing() ? chain->selectedTarget() : hotswap::Target(); }
 void DetailView::hotSwapChanged() { chain->repaint(); }
 void DetailView::selectCardForCheck (int card) { chain->selectCard (card); }
+// round gap190og (deviceview-0012): the main window's Edit menu (Clip-launch layout) on the Device View
+bool DetailView::devicesHaveFocus (const juce::Component* focused) const
+{
+    return chain != nullptr && chain->isVisible() && ui::showingOrShot (*chain) && focused != nullptr && (focused == chain.get() || chain->isParentOf (focused));
+}
+bool DetailView::canEditDevice (EditCommand command) const
+{
+    return chain != nullptr && chain->isVisible() && ui::showingOrShot (*chain) && chain->canEdit ((DeviceChain::EditCommand) command);
+}
+bool DetailView::editDevice (EditCommand command)
+{
+    return chain != nullptr && chain->isVisible() && ui::showingOrShot (*chain) && chain->runEdit ((DeviceChain::EditCommand) command);
+}
 bool DetailView::duplicateCardForCheck (int card) { return chain->duplicateCard (card); }
 bool DetailView::groupCardForCheck (int card, bool ungroup) { return chain->groupCardForCheck (card, ungroup); }
+bool DetailView::keyOnChainForCheck (const juce::KeyPress& key) { return chain->keyPressed (key); }
+juce::TextEditor* DetailView::renameBoxForCheck() const { return chain->renameBoxForCheck(); }
 juce::PopupMenu DetailView::cardMenuForSnapshot (int card)
 {
     juce::PopupMenu menu;
@@ -4169,7 +4538,9 @@ juce::Rectangle<int> DetailView::windowButtonForCheck (int card) const
     const auto r = chain->windowButtonOf (card);
     return r.isEmpty() ? r : getLocalArea (chain.get(), r);
 }
+bool DetailView::pressWindowButtonForCheck (int card) { return chain->pressWindowButtonForCheck (card); }
 int DetailView::chainInsertForCheck() const { return chain->insertShown(); }
+double DetailView::knobValueForCheck (int card, int knob) const { return chain->knobValueForCheck (card, knob); }
 int DetailView::chainChannelForCheck() const { return chain->channelShown(); }
 bool DetailView::isFoldedForCheck (int card) const { return chain->isCardFolded (card); }
 void DetailView::toggleFoldForCheck (int card) { chain->toggleCardFold (card); }

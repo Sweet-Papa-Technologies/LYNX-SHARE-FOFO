@@ -5,6 +5,7 @@
 #include "core/ThemePalette.h"
 
 #include <cstdint>
+#include <optional>
 
 namespace lynx
 {
@@ -60,6 +61,12 @@ inline juce::Colour warning { 0xfff5b942 };                      // markers, mis
 inline juce::Colour meterLow { 0xff3ddc84 };
 inline juce::Colour meterMid { 0xfff5c542 };
 inline juce::Colour meterClip { 0xffff3b3f };
+// Round 190qh (D2-MX7, Options › Theme › "Own meter thresholds", a LYNX extra): where the track meters turn yellow and red
+// (dBFS). Off = each meter keeps its own (the Mixer's FL gradient: green to -18, yellow at -6, red from 0).
+inline bool meterZonesOwn = false;
+inline float meterYellowDb = -6.0f, meterRedDb = 0.0f;
+inline float meterYellowAt (float ownDb) noexcept { return meterZonesOwn ? meterYellowDb : ownDb; }
+inline float meterRedAt (float ownDb) noexcept { return meterZonesOwn ? meterRedDb : ownDb; }
 
 // step sequencer / editors
 inline juce::Colour knobArc { 0xffdce2ee };     // rotary value arcs at rest (accent while touched)
@@ -79,10 +86,29 @@ inline juce::Colour noteSoft { 0xffbf4b5c };     // note colour at velocity 0
 inline juce::Colour noteHard { 0xffff5c72 };     // note colour at velocity 1
 inline juce::Colour noteMuted { 0xff4c5569 };
 inline juce::Colour audioClip { 0xff5a87b8 };
+// issue #238 (round 190od): Playlist tracks, mixer tracks and channels without a colour of their own (FL's grey; Settings ›
+// Theme › Tracks)
+inline juce::Colour defaultTrack { 0xff485156 };
 } // namespace colour
 
 // Vivid accent colour per workspace window type (0=Playlist, 1=Channel Rack, 2=Piano Roll, 3=Mixer, 4=Browser).
 juce::Colour panelAccent (int panelIndex) noexcept;
+
+// --- Options › Theme › "Soft look" (round 190qw, queue item 67; Discord 11-23: the flatter 0.1.29 look as a switch) -------
+// A LYNX option, off by default (the FL-like look stays the default): flat steps and plates instead of FL's keycaps and
+// gradients, track / pattern / channel / mixer colours muted towards the panels, slimmer Channel rack rows and plugin
+// header. Saved in the theme (themes::Spec::soft, "look": "soft" in a .lynxtheme); set by ThemeSettings before the palette
+// (whose stamp keys the cached tiles), so every tile drawn in the other look is redrawn.
+inline bool softLook = false;
+inline bool soft() noexcept { return softLook; }
+// A user colour (a track's, a channel's, a pattern's) as the Soft look fills with it: its saturation down to 62 % and its
+// brightness held at or under 0.5, so the colour still tells the rows apart without shouting. Unchanged when Soft is off.
+inline juce::Colour softened (juce::Colour c)
+{
+    if (! softLook || c.getAlpha() == 0)
+        return c;
+    return c.withMultipliedSaturation (0.62f).withBrightness (juce::jmin (c.getBrightness(), 0.5f));
+}
 
 // User themes (round 162d): the tokens above hold LYNX's built-in look until a theme replaces them (ui/ThemeSettings.h
 // applies one live). Code reads the tokens when it paints, so never copy one into a member or a static.
@@ -146,6 +172,10 @@ void saveBoldText (int setting);
 // The cache empties when the interface font changes (clearFontCache) and with the image caches (ui/ImageCaches.h).
 // LYNX_PAINT_CACHE=0 (diagnostics) makes a new font on every call, as before.
 juce::Font font (float size, bool bold = false);
+// font (size, bold).withHorizontalScale (horizontalScale) from the same cache (round 190vf: the clip grid's and the session
+// mixer's Live text, 1.12 wide, made a new JUCE font object per call: a heap block each, and JUCE's glyph cache and LYNX's
+// text cache then compared the whole font options, as the objects differed). The same font, so the same pixels.
+juce::Font scaledFont (float size, bool bold, float horizontalScale);
 void clearFontCache();
 
 
@@ -168,8 +198,35 @@ juce::StringArray installedUiFonts();
 juce::String savedUiFont();
 void saveUiFont (const juce::String& family);
 
+// Round 190us (issue #388): a font list whose entries are drawn in their own family (core/FontPreview.h). A ComboBox
+// given `enable` draws, in its drop-down list, every item with an id >= firstItemId in the family the item's text names
+// (theme::LookAndFeel::drawPopupMenuItemWithOptions); the other items, its box and the type-ahead (the text) are as before.
+namespace fontpreview
+{
+inline constexpr const char* property = "lynxFontPreview"; // (the ComboBox's property: the first previewed item id)
+void enable (juce::ComboBox& box, int firstItemId);
+// The family's face at `height`, the style of `like`: loaded the first time its row is painted, then cached (the most
+// recently drawn faces). nullopt: draw the name in the UI font (the family is missing or can't draw its own name).
+std::optional<juce::Font> fontFor (const juce::String& family, const juce::Font& like);
+struct Stats
+{
+    int loads = 0;        // faces loaded since the cache was cleared
+    int ownName = 0;      // ... of which draw their own name
+    double loadMs = 0.0;  // the time those loads took
+    int cached = 0;       // faces in the cache now
+};
+Stats stats();
+void clearCache();
+} // namespace fontpreview
+
 // Same for a text button (its padding included).
 int buttonWidth (const juce::TextButton& button, int minWidth, int maxWidth);
+
+// Round 190oo (design review 2, WG-13 / WG-31): for boxes laid out for the English texts (fixed widths, not sized yet):
+// how much wider than its English text the translation of any of `english` is in `font` (the largest difference; 0 in
+// English and when no translation is longer). A fixed English width + this keeps the English layout to the pixel and
+// gives a long translation (de "Übernehmen", ru "Насыщенность") the room it needs.
+int translationExtra (const juce::Font& font, std::initializer_list<const char*> english);
 
 // --- menus -------------------------------------------------------------------------------------------
 // Options › General › Menu density (round 163): compact rows close to native Windows / FL menus (the default),
@@ -192,6 +249,14 @@ struct Colours
     juce::Colour background, border, text, shortcut, disabled, band, bandText, hover, hoverText, separator, check;
 };
 Colours colours(); // the palette in use, in the style in use
+// Issue #405 (round 190vm): a row's label and its key column. "Open...\tCtrl+O" splits at the tab (LYNX writes most menu
+// keys that way); a shortcutKeyDescription (JUCE's own column) wins over the text after the tab.
+struct KeyColumn
+{
+    juce::String label, keys;
+};
+KeyColumn splitKeyColumn (const juce::String& text, const juce::String& shortcutKeyDescription);
+juce::Font keyColumnFont(); // the key column's font: type::small, italic (FL's)
 } // namespace menus
 
 juce::Font monoFont (float size); // (cached as font() is)
@@ -211,6 +276,12 @@ inline constexpr float sm = 3.0f, md = 4.0f, lg = 6.0f;
 inline juce::Colour stepOff (int step)
 {
     return (step / 4) % 2 == 0 ? colour::stepOff : colour::stepOffAlt; // alternating groups of 4
+}
+// issue #279 (round 190qr): FL's Channel Rack alternates the colour every beat, `group` steps (16 / the time signature's
+// denominator: 4 in x/4, 2 in x/8; FL 2026 shots 279-fl-rack-*.png)
+inline juce::Colour stepOff (int step, int group)
+{
+    return (step / std::max (1, group)) % 2 == 0 ? colour::stepOff : colour::stepOffAlt;
 }
 
 inline juce::Colour muteLed (bool muted)
@@ -321,6 +392,11 @@ ClipLook clipBody (juce::Colour clipColour, juce::Colour trackColour, ClipKind k
 // WCAG contrast ratio of two colours (1 … 21).
 float contrast (juce::Colour a, juce::Colour b);
 
+// Live's marks on a clip or track colour (round 190oj, design190oj CS-4/5/6): the colour × k (Live: name ×0.24, waveform
+// ×0.15; 7–10:1 on Live's pastels) when that reaches `ratio` on the fill, else `light` — on LYNX's and FL's darker colours
+// Live's dark ink read 1.5–3:1. Cached per colour (message thread; paint calls it per clip).
+juce::Colour liveMarkOn (juce::Colour fill, float k, float ratio, juce::Colour light);
+
 // A user colour as FL fills a button or a header band with it: the colour itself (FL keeps its saturation: Synth Bass
 // #0E4498, Grv Kick #8A211A measured in fl-channelrack.png), its brightness held in [lo, hi] so white text on it keeps
 // its contrast (LYNX: FL's lighter fills such as Titey Tom #B65227 read 4.2:1 with white).
@@ -346,6 +422,9 @@ void fillPlate (juce::Graphics& g, juce::Rectangle<float> r, float corner, juce:
 // FL's middle ellipsis (core/MiddleEllipsis.h): `text` as it fits in `width` with `font`, start + ".." + end when it is
 // too long. Cached by text, font height and width, so a paint measures each name once.
 juce::String fitMiddle (const juce::String& text, const juce::Font& font, float width);
+
+// Round 190pb: the palette's change count (setPalette), for keys of pictures drawn in the theme's colours.
+std::uint64_t paletteStampNow() noexcept;
 
 // Upper case for small caption headers, including accented Latin letters (ã -> Ã), which the C
 // runtime's towupper leaves alone on Windows.
@@ -410,6 +489,18 @@ juce::String paintCacheSelfTest();
 juce::String softwareRendererSelfTest();
 
 // --- LookAndFeel ---------------------------------------------------------------------------------
+// Issue #299 (round 190ri, Linux AppImage): a knob's value bubble (juce::Slider's popup display) stayed on screen after the
+// page scrolled under a still mouse — JUCE closes it on the knob's mouse-exit or its hover timer, and a scroll sends neither.
+// Watched from its creation, the bubble closes once its knob is no longer under the pointer (moved away, scrolled out of
+// view or under another part), is hidden (the page or the window changed) or its window loses the focus; never while
+// the knob is being dragged. theme::LookAndFeel watches every slider's bubble; another look and feel calls this from its
+// getSliderPopupPlacement.
+void watchSliderPopup (juce::Slider& slider);
+// (tests) one pass of the watch now; returns how many bubbles it closed
+int checkSliderPopupsNow();
+// (tests) whether the pointer at `screen` is on the part of `c` that can be seen (its parents' bounds clip it)
+bool pointOnVisiblePart (const juce::Component& c, juce::Point<int> screen);
+
 class LookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
@@ -437,6 +528,8 @@ public:
     void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour& backgroundColour, bool highlighted, bool down) override;
     void drawButtonText (juce::Graphics&, juce::TextButton&, bool highlighted, bool down) override;
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
+    // issue #299 (round 190ri): every slider's value bubble is watched (watchSliderPopup) from its creation
+    int getSliderPopupPlacement (juce::Slider& slider) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
     void drawTickBox (juce::Graphics&, juce::Component&, float x, float y, float w, float h, bool ticked, bool enabled, bool highlighted, bool down) override;
 
@@ -451,12 +544,21 @@ public:
     void drawPopupMenuSectionHeader (juce::Graphics&, const juce::Rectangle<int>& area, const juce::String& sectionName) override;
     juce::Font getPopupMenuFont() override;
     void getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int standardMenuItemHeight, int& idealWidth, int& idealHeight) override;
+    // round 190us (issue #388): a font list's rows in their own family (fontpreview::enable)
+    void drawPopupMenuItemWithOptions (juce::Graphics&, const juce::Rectangle<int>& area, bool isHighlighted, const juce::PopupMenu::Item&,
+                                       const juce::PopupMenu::Options&) override;
+    void getIdealPopupMenuItemSizeWithOptions (const juce::String& text, bool isSeparator, int standardMenuItemHeight, int& idealWidth,
+                                               int& idealHeight, const juce::PopupMenu::Options&) override;
     int getPopupMenuBorderSize() override { return 2; } // (round 190je: 4 → 2, FL's rows reach the frame)
     void drawPopupMenuColumnSeparatorWithOptions (juce::Graphics&, const juce::Rectangle<int>&, const juce::PopupMenu::Options&) override;
     int getPopupMenuColumnSeparatorWidthWithOptions (const juce::PopupMenu::Options&) override;
     // keeps a submenu from opening over its own multi-column parent menu (round 162d: JUCE then misses the click on
     // the submenu's items — the mixer track menu's "Change color" did nothing, issue #9)
     void preparePopupMenuWindow (juce::Component& newWindow) override;
+    // Issue #415 (round 190vm): a menu's windows are made with no X background (JUCE's way): JUCE fix 58 (#337) gave every
+    // new opaque X window LYNX's dark background, which the X server shows the moment a menu window is mapped, before its
+    // first paint (a dark box for a moment on a compositor, every time a menu opens). Linux / BSD; elsewhere JUCE's.
+    juce::Component* getParentComponentForMenuOptions (const juce::PopupMenu::Options& options) override;
     void drawMenuBarBackground (juce::Graphics&, int width, int height, bool isMouseOverBar, juce::MenuBarComponent&) override;
     void drawMenuBarItem (juce::Graphics&, int width, int height, int itemIndex, const juce::String& itemText, bool isMouseOverItem,
                           bool isMenuOpen, bool isMouseOverBar, juce::MenuBarComponent&) override;
@@ -493,6 +595,10 @@ public:
     juce::Rectangle<int> getTooltipBounds (const juce::String& tipText, juce::Point<int> screenPos, juce::Rectangle<int> parentArea) override;
     void drawTooltip (juce::Graphics&, const juce::String& text, int width, int height) override;
     void drawAlertBox (juce::Graphics&, juce::AlertWindow&, const juce::Rectangle<int>& textArea, juce::TextLayout&) override;
+    // JUCE's message boxes (showMessageBoxAsync, showOkCancelBox, showAsync...) on LYNX's one dialog frame (round 190oo, WG-6)
+    juce::AlertWindow* createAlertWindow (const juce::String& title, const juce::String& message, const juce::String& button1,
+                                          const juce::String& button2, const juce::String& button3, juce::MessageBoxIconType iconType,
+                                          int numButtons, juce::Component* associatedComponent) override;
     int getAlertWindowButtonHeight() override { return 30; }
     juce::Font getAlertWindowTitleFont() override;
     juce::Font getAlertWindowMessageFont() override;
@@ -509,5 +615,8 @@ public:
                              const juce::String& fileSizeDescription, const juce::String& fileTimeDescription, bool isDirectory,
                              bool isItemSelected, int itemIndex, juce::DirectoryContentsDisplayComponent&) override;
     void drawTreeviewPlusMinusBox (juce::Graphics&, const juce::Rectangle<float>& area, juce::Colour backgroundColour, bool isOpen, bool isMouseOver) override;
+
+private:
+    juce::String previewFamily; // (round 190us: the font list row being drawn names this family; empty: any other row)
 };
 } // namespace lynx::theme

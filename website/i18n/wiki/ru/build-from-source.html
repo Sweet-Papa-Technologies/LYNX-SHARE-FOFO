@@ -1,6 +1,7 @@
 <p>LYNX SHARE написан на C++20 с JUCE 8 и собирается через CMake. Исходники лежат на <a href="https://github.com/Ka1-S/LYNX-SHARE">github.com/Ka1-S/LYNX-SHARE</a> под лицензией GNU Affero General Public License v3.0. Релизные файлы GitHub Actions собирает из помеченных тегами исходников, так что эта страница нужна только тем, кто хочет изменить код или собрать программу для себя.</p>
 <h2 id="build-on-linux">Сборка в Linux</h2>
 <ol><li>Установите зависимости из списка ниже.</li><li>Получите исходники командой <code>git clone https://github.com/Ka1-S/LYNX-SHARE.git lynx</code> и перейдите в папку <code>lynx</code>.</li><li>Настройте проект командой <code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release</code>.</li><li>Соберите командой <code>cmake --build build</code>.</li></ol>
+<p>Чтобы собрать только приложение, добавьте при настройке <code>-DLYNX_BUILD_TESTS=OFF -DLYNX_BUILD_TOOLS=OFF</code> и собирайте командой <code>cmake --build build --target LYNX</code>. Первый параметр пропускает тестовые программы, второй — инструменты разработчика. <code>-DLYNX_LTO=OFF</code> дополнительно сокращает линковку, но программа работает немного медленнее.</p>
 <p>Зависимости в Ubuntu 24.04:</p>
 <pre><code>sudo apt install build-essential cmake ninja-build pkg-config libasound2-dev libjack-jackd2-dev libx11-dev \
   libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl-dev</code></pre>

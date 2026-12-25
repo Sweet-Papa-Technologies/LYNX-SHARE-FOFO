@@ -71,9 +71,18 @@ enum class Icon
     // round 190lx (DL-61, capture190ji live-loop-punch-z3): Live's Punch-In, Loop and Punch-Out switch glyphs
     punchIn,           // a high run, a slope down, a low run
     liveLoop,          // an open box with an arrow head pointing left in its bottom gap
-    punchOut           // a low run, a slope up, a high run
+    punchOut,          // a low run, a slope up, a high run
+    // round 190oa (DL-58, capture 190oa L1 live-auto-arm / live-reenable-lit): Live's Automation Arm and Re-Enable
+    // Automation glyphs
+    automationArm,     // two small rings joined by a rising line
+    reEnableAutomation, // an arrow pointing left
+    search,            // round 190on (P2): the command palette, a magnifier (no plus: Icon::zoom is the zoom tool's)
+    overflow,          // round 190qg: the toolbar's overflow button, "»" (two chevrons pointing right; FL's is a ▸)
+    pin,               // round 190ss (#352): a push pin (pinned palette actions)
+    clock,             // round 190ss (#306): a clock face (the working time)
+    locate             // round 190tc: an arrow into a ring (an automation clip's target links: "Locate target link parameter")
 };
-constexpr int iconCount = (int) Icon::punchOut + 1;
+constexpr int iconCount = (int) Icon::locate + 1; // (round 190ss: + pin, clock; round 190tc: + locate)
 
 namespace icons
 {
@@ -117,6 +126,9 @@ public:
     // toggles on click, sits in a radio group or was given its own "on" colours.
     void setToggleLook (bool isSwitch);
     int getIdealWidth (int height) const;
+    // issue #416 (round 190vm): the whole-pixel box the text is drawn in: it starts where the text starts (rounded) and
+    // reaches its right end (never a fraction of a pixel short, which made drawFittedText cut "Song" to "So...")
+    static juce::Rectangle<int> textBox (juce::Rectangle<float> content) noexcept;
     // The icon's box: `fraction` of the button's height, at most `maxPx` (default 0.66 and 20 px). Icons are
     // drawn on whole pixels, so 16, 20 and 24 px boxes stay crisp.
     void setIconSizing (float fraction, float maxPx);
@@ -158,6 +170,8 @@ public:
     // Optional extra gestures: when set, a right-click calls onRightClick instead of clicking the button,
     // and a double-click calls onDoubleClick (after the two single clicks).
     std::function<void()> onRightClick, onDoubleClick;
+    // Round 190ss: a middle click calls onMiddleClick (when set) instead of clicking the button
+    std::function<void()> onMiddleClick;
 
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -166,8 +180,17 @@ public:
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
     void buttonStateChanged() override;
 
+    // Round 190pa (P21): a short tag in the button's top-right corner, e.g. the armed automation write mode ("L" for
+    // Latch) on the Record / Automation Arm button; empty = none (nothing is drawn, as before)
+    void setBadge (const juce::String& newBadge, juce::Colour colour);
+    const juce::String& getBadge() const noexcept { return badge; }
+
 private:
     void timerCallback() override;
+    void paintButtonBody (juce::Graphics&, bool highlighted, bool down);
+    void paintBadge (juce::Graphics&);
+    juce::String badge;
+    juce::Colour badgeColour;
     void paintLook (juce::Graphics&, bool highlighted, bool down);
     void paintFlTile (juce::Graphics&, bool highlighted, bool down);
     bool tileCacheUsable (juce::Graphics&, int& scale) const;

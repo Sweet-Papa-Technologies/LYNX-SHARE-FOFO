@@ -11,6 +11,8 @@
 #include "core/PluginSubstitutes.h"
 #include "core/ZipLite.h"
 
+#include "core/KiloheartsDsp.h" // round 190nh: the Trance Gate test reads the law
+
 namespace parity190lnkhs
 {
 inline std::vector<std::uint8_t> state (const std::string& modelFields)
@@ -90,22 +92,20 @@ TEST (parity190lnkhs_delay_time_and_synced_notes)
     auto d = load ("kHs Delay", state ("\"pan\": \"0\", \"delay_numerator\": \"3\", \"delay_time\": \"0.25\", \"delay_denominator\": \"denominator_16\", "
                                        "\"sync_mode\": \"ms\", \"ping_pong\": \"true\", \"duck\": \"0\", \"feedback\": \"0.4\", \"mix\": \"0.3\", "
                                        "\"tone\": \"0\", \"$type\": \"delay\""), n);
-    CHECK (d.kind == EffectKind::echoform);
-    CHECK (text (d, named (d, "Time L")) == "250.0 ms" && text (d, named (d, "Style")) == "Ping-pong");
-    CHECK (text (d, named (d, "Feedback")) == "40%" && text (d, named (d, "Mode")) == "Clean");
-    // (round 190nb: the measured linear mix — dry 1 − m through Echoform's equal-power Mix: cos (Mix × 90°) = 0.7)
-    CHECK (std::abs (std::cos (0.5 * M_PI * d.params[(std::size_t) named (d, "Mix")]) - 0.7) < 1e-5);
-    // synced 3/16 = a dotted eighth: Echoform's dotted 1/8
+    // (round 190qz: kHs Delay opens on Effector's Delay law — DelayDsp read in HeartCore; the Echoform map stays for slots
+    // saved with it): the time / 16 s exactly, bounce, feedback, the mix on Wet
+    namespace k = khsdsp;
+    CHECK (d.kind == EffectKind::effector && k::lawOf (d.params[(std::size_t) k::lawParam]) == k::Law::delay);
+    CHECK (d.params[(std::size_t) k::valueParam] * k::enc::ddSeconds == 0.25f && d.params[(std::size_t) k::valueParam + 6] == 1.0f);
+    CHECK (std::abs (d.params[(std::size_t) k::valueParam + 4] - 0.4f) < 1e-7f && std::abs (d.params[(std::size_t) named (d, "Wet")] - 0.3f) < 1e-7f);
+    // synced 3/16: steps / 64, the denominator's index / 6, sync on
     auto s = load ("kHs Delay", state ("\"delay_numerator\": \"3\", \"delay_time\": \"0.2\", \"delay_denominator\": \"denominator_16\", "
                                        "\"sync_mode\": \"sync\", \"feedback\": \"0\", \"mix\": \"0.5\", \"$type\": \"delay\""), n);
-    CHECK (text (s, named (s, "Sync L")) == "dotted" && text (s, named (s, "Note L")) == "1/8");
-    // 5/16 has no Echoform note: its time at 120 BPM (625 ms)
-    auto u = load ("kHs Delay", state ("\"delay_numerator\": \"5\", \"delay_time\": \"0.2\", \"delay_denominator\": \"denominator_16\", "
-                                       "\"sync_mode\": \"sync\", \"feedback\": \"0\", \"mix\": \"0.5\", \"$type\": \"delay\""), n);
-    CHECK (text (u, named (u, "Sync L")) == "ms" && text (u, named (u, "Time L")) == "625.0 ms");
+    CHECK (std::lround (64.0f * s.params[(std::size_t) k::valueParam + 1]) == 3 && std::lround (6.0f * s.params[(std::size_t) k::valueParam + 2]) == 4);
+    CHECK (s.params[(std::size_t) k::valueParam + 3] == 1.0f);
 }
 
-TEST (parity190lnkhs_trance_gate_pattern_on_volume_gate)
+TEST (parity190lnkhs_trance_gate_pattern_on_volume_gate) // (round 190nh: on Effector's Trance Gate law)
 {
     using namespace lynx;
     using namespace parity190lnkhs;
@@ -116,9 +116,11 @@ TEST (parity190lnkhs_trance_gate_pattern_on_volume_gate)
     auto t = load ("kHs Trance Gate", state ("\"attack\": \"0.005\", \"decay\": \"0.005\", \"sustain\": \"1\", \"depth\": \"1\", \"release\": \"0.02\", "
                                              "\"rate\": \"one_16th\", \"swing\": \"0.5\", \"pattern\": \"1\", \"$type\": \"trance_gate\", "
                                              "\"patterns\": [{\"length\": \"16\", \"steps\": [" + steps + "]}]"), n);
-    CHECK (t.kind == EffectKind::volumeGate && n > 32);
-    // 1/16 steps over Volume gate's 32 per bar: each plug-in step covers two; on / off alternate
-    CHECK (t.params[0] > 0.9f && t.params[1] > 0.9f && t.params[2] == 0.0f && t.params[3] == 0.0f && t.params[4] > 0.9f);
+    // round 190nh: the gate opens on Effector's hidden Trance Gate law (tests/Parity190nhKhsTests.inc), its steps as read
+    CHECK (t.kind == EffectKind::effector && n > 16);
+    namespace k = khsdsp;
+    CHECK (k::lawOf (t.params[(std::size_t) k::lawParam]) == k::Law::tranceGate);
+    CHECK (t.params[(std::size_t) k::gateStepParam] > 0.3f && t.params[(std::size_t) k::gateStepParam + 1] == 0.0f);
 }
 
 TEST (parity190lnkhs_disperser_is_an_all_pass_cascade_on_facet_and_off_by_default)

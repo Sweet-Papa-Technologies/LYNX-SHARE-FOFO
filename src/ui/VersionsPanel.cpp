@@ -1,5 +1,7 @@
 #include "ui/VersionsPanel.h"
+#include "engine/SafeWrite.h"
 
+#include "ui/DemoMode.h"
 #include "ui/I18n.h"
 #include "ui/Theme.h"
 
@@ -49,6 +51,7 @@ juce::String kindText (const Entry& e)
 }
 
 class VersionsPanel final : public juce::Component,
+                            public demo::CellSource,
                             private juce::ListBoxModel,
                             private juce::Timer
 {
@@ -59,7 +62,7 @@ public:
         addAndMakeVisible (title);
         status.setFont (theme::font (theme::type::small));
         status.setColour (juce::Label::textColourId, theme::colour::textSecondary);
-        status.setMinimumHorizontalScale (0.7f);
+        status.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (status);
         empty.setFont (theme::font (theme::type::body));
         empty.setColour (juce::Label::textColourId, theme::colour::textSecondary);
@@ -92,9 +95,24 @@ public:
             refresh();
         };
 
+        // round 190pl: by component ID for --demo (docs/DEMO_MODE.md); the list's rows are its cells (row = the list's row)
+        setComponentID ("versions");
+        openButton.setComponentID ("versions.open");
+        showButton.setComponentID ("versions.show");
+        labelButton.setComponentID ("versions.label");
+        newVersionButton.setComponentID ("versions.newVersion");
+        list.setComponentID ("versions.list");
+
         refresh();
         setSize (620, 440);
         startTimer (3000);
+    }
+
+    juce::Rectangle<int> demoCellBounds (int row, int) const override
+    {
+        if (row < 0 || row >= (int) entries.size())
+            return {};
+        return getLocalArea (&list, list.getRowPosition (row, true));
     }
 
     void paint (juce::Graphics& g) override { g.fillAll (theme::colour::bg2); }
@@ -364,7 +382,7 @@ bool setVersionLabel (const VersionsContext& c, const safety::versions::Entry& e
     const auto text = safety::versions::labelsToText (labels);
     if (text.empty())
         return ! file.existsAsFile() || file.deleteFile();
-    return file.replaceWithText (juce::String::fromUTF8 (text.c_str()), false, false, "\n");
+    return safewrite::replaceWithText (file, juce::String::fromUTF8 (text.c_str()), false, false, "\n");
 }
 
 safety::versions::Labels backupLabels (const juce::File& backupFolder, const juce::String& projectStem)
@@ -397,7 +415,7 @@ juce::String versionsSelfTest()
     std::map<juce::String, juce::String> contents;
     const auto write = [&contents] (const juce::File& f, const juce::String& text) {
         contents[f.getFullPathName()] = text;
-        return f.replaceWithText (text);
+        return safewrite::replaceWithText (f, text);
     };
     auto ok = write (project.getChildFile ("Song.lynx"), "one") && write (project.getChildFile ("Song_2.lynx"), "two two")
               && write (project.getChildFile ("Song_3.lynx"), "three") && write (project.getChildFile ("Other.lynx"), "other")

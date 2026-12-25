@@ -3,6 +3,7 @@
 #include "engine/ProjectFile.h"
 
 #include "core/ApexLimiter.h"
+#include "core/ChordLane.h"
 #include "core/DirectWaveState.h"
 #include "core/DynamicsSuite.h"
 #include "core/EchoSuite.h"
@@ -14,18 +15,31 @@
 #include "core/LimiterLaw.h"
 #include "core/LowLifterFl.h"
 #include "core/LuxeVerb.h"
+#include "core/LynxDrums.h"
 #include "core/LynxTune.h"
 #include "core/LynxVerbs.h"
 #include "core/MixSuite.h"
+#include "core/Ogun.h"
+#include "core/SytrusEngine.h"
+#include "core/ThreeOsc.h"
+#include "core/NativeData.h"
 #include "core/NewtoneFx.h"
+#include "core/NoteRepeat.h"
 #include "core/PeakShapes.h"
 #include "core/RackRenderer.h"
+#include "core/TrackVersions.h"
 #include "core/Reeverb2.h"
 #include "core/VoiceShift.h"
 #include "core/VoiceTools.h"
+#include "core/WavetableSynth.h"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <vector>
 
 // TR_NOOP marks the loss texts for translation (tools/i18n_keys.py); the UI translates them
 #ifndef TR_NOOP
@@ -173,7 +187,7 @@ void toRelease0128FromRollup030 (juce::var& root, Losses& lost)
         juce::StringArray tetra, helix, braid;
         forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
             const auto instrument = c.getProperty ("instrument").toString();
-            if (instrument == "tetra" || instrument == "helix" || instrument == "braid") // (rollup step 3: Helix, round 190ja, as Tetra; Braid, 190ko)
+            if (instrument == "tetra" || instrument == "helix" || instrument == "braid") // (rollup step 3: Helix, round 190ja, as Tetra; Braid, 190ko; LYNX Model, 190ni: the 0.1.30 step)
             {
                 (instrument == "tetra" ? tetra : instrument == "helix" ? helix : braid).add (channelName (juce::var (&c), i));
                 c.setProperty ("instrument", "sampler");
@@ -645,6 +659,10 @@ void toRelease0128FromRollup030 (juce::var& root, Losses& lost)
     // which gave the same samples on every Maximus state measured): dropped, nothing to report
     forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String&) { drop (e, "engineRev"); });
 
+    // round 190ok: ChannelDef::smartDisable (FL's generator smart disable for a hosted instrument): an older LYNX runs the
+    // plugin all the time, the same sound (dropped, nothing to report)
+    forEachChannel (root, [&] (juce::DynamicObject& c, int) { drop (c, "smartDisable"); });
+
     // rollup step 6, round natives190kj: ChannelDef::engineRev (Harmor 1 = a part with a sample in its IMG section plays
     // FL's resynthesis; 0.1.28 plays such a part's timbres) and Newtone's state version 3 (+ the key, each note's voiced
     // end and velocity): 0.1.28 reads up to version 2 and would load no notes at all, so the state is written as version
@@ -1073,6 +1091,11 @@ void toRelease0128FromRollup030 (juce::var& root, Losses& lost)
             if (drop (c, "ara"))
                 edited.add (channelName (juce::var (&c), i));
         });
+        // round 190oq (issue #243): an ARA plugin on a mixer insert is a plain insert effect there
+        forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& where) {
+            if (drop (e, "ara"))
+                edited.add (where);
+        });
         drop (o, "araDocuments");
         if (! edited.isEmpty())
             lost.push_back ({ TR_NOOP ("Audio clips edited in an ARA plugin (Melodyne...) play without those edits: {0}"), listOf (edited), false });
@@ -1381,14 +1404,1565 @@ void toRelease0127 (juce::var& root, Losses& lost)
         lost.push_back ({ TR_NOOP ("The Playlist's row height"), {}, false });
 }
 
+// --- 0.1.31 → 0.1.30 ------------------------------------------------------------------------------------------------------
+// Round 190nu (core/KeyRegions.h): the Piano roll's key markers keep their keys in "markerKeys" beside each pattern's
+// marker list. 0.1.30 keeps such markers as named Key/Scale markers with no effect: their keys go, the names stay.
+// Rollup 0.1.31 step 3 calls it from toRelease0130 below.
+void keyMarkersFor0130 (juce::var& root, Losses& lost)
+{
+    int keyMarkers = 0;
+    if (auto* patterns = arrayOf (root["patterns"]))
+        for (auto& p : *patterns)
+            if (auto* po = objectOf (p))
+            {
+                if (auto* keys = arrayOf (po->getProperty ("markerKeys")))
+                    keyMarkers += keys->size();
+                drop (*po, "markerKeys");
+            }
+    if (keyMarkers > 0)
+        lost.push_back ({ TR_NOOP ("{0} key marker(s) in the Piano roll keep their names but not their keys (the rows show the Piano roll's own scale)"),
+                          juce::String (keyMarkers), false });
+}
+
+// Round 190pm (research190oe P19): a note's ratchets and Condition (note array [21 … 25]). 0.1.31 and 0.1.30 read up to
+// [20], FL's repeat (rollup 0.1.32 step 1: called from toRelease0131). Ratchets become their strikes as notes of their own (the same sound: even parts of the note, each at its
+// velocity bend; FL's repeat, when set, wins as in this release, so those notes just lose the extra fields); a Condition
+// can't be kept: the note plays on every pass there.
+void noteRepeatsFor0131 (juce::var& root, Losses& lost)
+{
+    int ratcheted = 0, conditioned = 0;
+    if (auto* patterns = arrayOf (root["patterns"]))
+        for (auto& p : *patterns)
+        {
+            auto* notes = arrayOf (p["notes"]);
+            if (notes == nullptr)
+                continue;
+            bool split = false;
+            juce::Array<juce::var> out;
+            for (auto& n : *notes)
+            {
+                auto* fields = arrayOf (n);
+                if (fields == nullptr || fields->size() <= 21)
+                {
+                    out.add (n);
+                    continue;
+                }
+                const auto ratchets = juce::jlimit (0, noterepeat::maxRatchets, (int) (*fields)[21]);
+                const auto bend = fields->size() > 22 ? (float) (double) (*fields)[22] : 0.0f;
+                const auto condition = fields->size() > 23 ? (int) (*fields)[23] : 0;
+                const auto cycle = fields->size() > 24 ? (int) (*fields)[24] : 0;
+                if (condition != 0 || cycle > 1)
+                    ++conditioned;
+                fields->removeRange (21, fields->size() - 21);
+                const auto start = (juce::int64) (*fields)[0], length = (juce::int64) (*fields)[1];
+                if (ratchets <= 1 || (int) (*fields)[20] != 0 || length < ratchets)
+                {
+                    out.add (n);
+                    continue;
+                }
+                ++ratcheted;
+                split = true;
+                Note shape; // (the strikes as the scheduler plays them: core/NoteRepeat.h)
+                shape.ratchets = ratchets;
+                shape.ratchetVelocity = bend;
+                const auto velocity = (float) (double) (*fields)[4];
+                noterepeat::forEachStrike (shape, start, length, [&] (std::int64_t at, std::int64_t strikeLength, int k) {
+                    juce::Array<juce::var> strike (*fields);
+                    strike.set (0, (juce::int64) at);
+                    strike.set (1, (juce::int64) strikeLength);
+                    const auto v = noterepeat::strikeVelocity (velocity, noterepeat::strikeGain (shape, k, ratchets));
+                    strike.set (4, v == velocity ? (*fields)[4] : juce::var (juce::roundToInt (v * 1000.0f) / 1000.0));
+                    out.add (strike);
+                });
+            }
+            if (split)
+            {
+                std::stable_sort (out.begin(), out.end(), [] (const juce::var& a, const juce::var& b) {
+                    return (juce::int64) a[0] < (juce::int64) b[0];
+                });
+                *notes = out;
+            }
+        }
+    if (ratcheted > 0)
+        lost.push_back ({ TR_NOOP ("{0} note(s) with ratchets become their strikes as notes of their own (the sound is the same)"),
+                          juce::String (ratcheted), false });
+    if (conditioned > 0)
+        lost.push_back ({ TR_NOOP ("{0} note(s) with a Condition (first pass, fill, cycle) play on every pass in this release"),
+                          juce::String (conditioned), true });
+}
+
+// Rollup 0.1.31 (round 190no): what the 0.1.31 rounds save that 0.1.30 cannot hold, each loss reported only when the
+// project has it. A copy for an older release runs this step first, so the later steps never see these. Round 190nc's
+// Macro Map writes ordinary macro mappings (targets 0.1.30 has): nothing to change for it.
+// Round 190pj (issue #241): JSFX scripts (hosted plugins of the "JSFX" format, which 0.1.30 and older do not have; their
+// slot would stay "plugin not installed" there). Every JSFX slot becomes empty: a mixer insert (or a Patcher / rack node)
+// becomes a switched-off Utility in its place (the later slots keep theirs; its automation is detached), a generator
+// channel an empty Sampler that plays nothing. One line says so. Called from toRelease0130 below.
+void jsfxFor0130 (juce::var& root, Losses& lost)
+{
+    auto& o = *objectOf (root);
+    const auto isJsfx = [] (const juce::var& plugin) { return plugin["id"].toString().startsWith ("JSFX-"); };
+    juce::StringArray where;
+    const auto empty = [] (juce::DynamicObject& e) {
+        juce::Array<juce::var> none;
+        e.setProperty ("kind", "utility");
+        e.setProperty ("on", false);
+        e.setProperty ("params", none);
+        for (const auto* gone : { "plugin", "mix", "engineRev", "displayView", "abOther", "abB", "ara" })
+            drop (e, gone);
+    };
+    if (auto* mixer = arrayOf (root["mixer"]))
+        for (int t = 0; t < mixer->size(); ++t)
+            if (auto* fx = arrayOf ((*mixer)[t]["effects"]))
+                for (int s = 0; s < fx->size(); ++s)
+                    if (auto* e = objectOf ((*fx)[s]); e != nullptr && e->getProperty ("kind").toString() == "plugin" && isJsfx (e->getProperty ("plugin")))
+                    {
+                        addOnce (where, insertName (o.getProperty ("mixer"), t) + juce::String::fromUTF8 (" \u203a ") + juce::String (s + 1));
+                        empty (*e);
+                        detachTargets (root, t, s);
+                    }
+    // inside Patchers and racks (the mixer's own slots are done above)
+    forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& in) {
+        if (e.getProperty ("kind").toString() == "plugin" && isJsfx (e.getProperty ("plugin")))
+        {
+            addOnce (where, in);
+            empty (e);
+        }
+    });
+    forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+        if (c.getProperty ("instrument").toString() != "plugin" || ! isJsfx (c.getProperty ("plugin")))
+            return;
+        addOnce (where, channelName (juce::var (&c), i));
+        c.setProperty ("instrument", "sampler");
+        drop (c, "plugin");
+        drop (c, "pluginState");
+        drop (c, "samplePath");
+    });
+    if (! where.isEmpty())
+        lost.push_back ({ TR_NOOP ("JSFX scripts are not in this release: their slots become empty (a switched-off Utility on an insert, an empty Sampler on a channel): {0}"),
+                          listOf (where), true });
+}
+
+// PR #260 / round 190qf (0.1.32; FL 2026.2's 25 slots): an insert may show more than 10 effect slots ("slotRows") and
+// hold effects in slots 11 .. 25. 0.1.31 and older hold 10 per insert (they keep the first 10 effects and squeeze their
+// rows into the 10 places): the effects in the slots past 10 are left out (their automation is detached; the slots before
+// them keep their places) and "slotRows" goes. One line names them. Rollup 0.1.32 step 1: called from toRelease0131 (the
+// copy for 0.1.31; the older copies run that step first).
+void slotsFor0131 (juce::var& root, Losses& lost)
+{
+    constexpr int oldSlots = 10;
+    auto& o = *objectOf (root);
+    juce::StringArray where;
+    if (auto* mixer = arrayOf (root["mixer"]))
+        for (int t = 0; t < mixer->size(); ++t)
+        {
+            auto* track = objectOf ((*mixer)[t]);
+            if (track == nullptr)
+                continue;
+            drop (*track, "slotRows");
+            auto* fx = arrayOf (track->getProperty ("effects"));
+            if (fx == nullptr)
+                continue;
+            // the rows as LYNX places them (core/MixerOps.cpp effectRows): rising, an effect without a row follows the
+            // one before; never past the last slot
+            const auto n = fx->size();
+            std::vector<int> rows ((std::size_t) n);
+            int previous = -1;
+            for (int i = 0; i < n; ++i)
+            {
+                const auto wanted = objectOf ((*fx)[i]) != nullptr ? (int) (*fx)[i].getProperty ("row", -1) : -1;
+                previous = wanted > previous ? wanted : previous + 1;
+                rows[(std::size_t) i] = previous;
+            }
+            for (int i = n - 1; i >= 0; --i)
+                rows[(std::size_t) i] = std::min (rows[(std::size_t) i], i == n - 1 ? maxEffectSlots - 1 : rows[(std::size_t) i + 1] - 1);
+            int keep = n;
+            for (int i = 0; i < n; ++i)
+                if (rows[(std::size_t) i] >= oldSlots)
+                {
+                    keep = i;
+                    break;
+                }
+            for (int i = keep; i < n; ++i)
+            {
+                where.add (insertName (o.getProperty ("mixer"), t) + juce::String::fromUTF8 (" \u203a ") + juce::String (rows[(std::size_t) i] + 1));
+                detachTargets (root, t, i);
+            }
+            fx->removeRange (keep, n - keep);
+        }
+    if (! where.isEmpty())
+        lost.push_back ({ TR_NOOP ("This release holds 10 effect slots per insert: the effects in the slots past 10 are left out: {0}"), listOf (where), true });
+}
+
+void toRelease0130 (juce::var& root, Losses& lost)
+{
+    auto& o = *objectOf (root);
+    // (rollup 0.1.32 step 1: PR #260's slots past 10 and round 190pm's ratchets / Conditions are the 0.1.31 step's now,
+    // toRelease0131 below, which every copy for 0.1.30 and older runs first)
+
+    jsfxFor0130 (root, lost); // (round 190pj)
+
+    // round 190ni: LYNX Model. 0.1.30 would play an unknown instrument as its basic synth: an empty Sampler (silent) keeps
+    // the channel, its notes and its routing, as Tetra / Helix / Braid in the copy for 0.1.28
+    {
+        juce::StringArray lynxModel;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (c.getProperty ("instrument").toString() != "lynxmodel")
+                return;
+            lynxModel.add (channelName (juce::var (&c), i));
+            c.setProperty ("instrument", "sampler");
+            drop (c, "modelParams");
+            drop (c, "pluginState");
+            drop (c, "samplePath");
+        });
+        if (! lynxModel.isEmpty())
+            lost.push_back ({ TR_NOOP ("LYNX Model is not in this release: its channels become empty Samplers and play nothing: {0}"), listOf (lynxModel), true });
+    }
+
+    // round 190ov: FL automation clips linked to several controls (target links on an FL import). 0.1.30 plays target links
+    // 1:1 (no sixth element: a control's own scale, set where LYNX counts the control differently from FL), and a link's
+    // control always follows the linked clip, even where another clip of that control plays. The scales go (the copy opened
+    // again in a newer LYNX plays what 0.1.30 plays); a line for the clips with a scale or a control shared with another
+    // clip in the Playlist
+    {
+        std::set<int> withClips;
+        forEachClip (root, [&] (juce::Array<juce::var>& c) {
+            if (c.size() >= 7 && (int) c[5] == 2)
+                withClips.insert ((int) c[6]);
+        });
+        const auto key = [] (const juce::var& t) {
+            return t.isArray() && t.size() >= 4 ? t[0].toString() + "/" + t[1].toString() + "/" + t[2].toString() + "/" + t[3].toString() : juce::String();
+        };
+        std::map<juce::String, int> drivers; // control → how many automations with clips drive it
+        if (auto* automations = arrayOf (root["automations"]))
+            for (int i = 0; i < automations->size(); ++i)
+                if (withClips.count (i) != 0)
+                {
+                    const auto& a = (*automations)[i];
+                    if (auto* links = arrayOf (a["links"]); links != nullptr && ! links->isEmpty())
+                    {
+                        std::set<juce::String> own;
+                        for (const auto& l : *links)
+                            own.insert (key (l));
+                        for (const auto& k : own)
+                            ++drivers[k];
+                    }
+                    else if (! a.hasProperty ("source"))
+                        ++drivers[key (a["target"])];
+                }
+        juce::StringArray changed;
+        if (auto* automations = arrayOf (root["automations"]))
+            for (int i = 0; i < automations->size(); ++i)
+                if (auto* links = arrayOf ((*automations)[i]["links"]))
+                {
+                    bool scaled = false, shared = false;
+                    for (auto& l : *links)
+                        if (auto* fields = arrayOf (l))
+                        {
+                            if (fields->size() > 5)
+                            {
+                                fields->resize (5);
+                                scaled = true;
+                            }
+                            shared = shared || (withClips.count (i) != 0 && drivers[key (l)] > 1);
+                        }
+                    if ((scaled && withClips.count (i) != 0) || shared)
+                        changed.add ("\"" + (*automations)[i].getProperty ("name", {}).toString() + "\"");
+                }
+        if (! changed.isEmpty())
+            lost.push_back ({ TR_NOOP ("Automation clips linked to several controls move them 1:1 and win over the other clips of those controls: {0}"), listOf (changed), true });
+    }
+
+    // round 190nh: the Kilohearts part-2 laws on Effector (hidden [12] codes 41 … 48; round 190oc: 49, the Nonlinear
+    // Filter; round 190py: 50 Flanger, 51 Dual Delay, 52 Ensemble; set only by the Kilohearts translator). 0.1.30 reads
+    // [12] in eighths (round 190nb's five laws, codes 8 … 40, which stay), so codes 41 … 43 would play its Shaper law on
+    // these values: [12 …] are cut and Effector plays the algorithm its visible Type names (the Nonlinear Filter: Filter;
+    // the Flanger: Flanger; the Dual Delay: Delay)
+    {
+        juce::StringArray laws, nonlinear, flangerDelay;
+        forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& where) {
+            auto* params = arrayOf (e.getProperty ("params"));
+            if (params == nullptr || e.getProperty ("kind").toString() != "effector" || params->size() <= khsdsp::lawParam)
+                return;
+            const auto law = khsdsp::lawOf ((float) (double) (*params)[khsdsp::lawParam]);
+            if (khsdsp::lawCode (law) < 41)
+                return;
+            addOnce (law == khsdsp::Law::nonlinearFilter ? nonlinear
+                     : law == khsdsp::Law::flanger || law == khsdsp::Law::dualDelay ? flangerDelay : laws, where);
+            params->removeRange (khsdsp::lawParam, params->size() - khsdsp::lawParam);
+        });
+        if (! laws.isEmpty())
+            lost.push_back ({ TR_NOOP ("Effector's newer Kilohearts laws (the Comb Filter, Chorus, Trance Gate, Phaser, Distortion, Bitcrush, Frequency Shifter and Ensemble stand-ins) play Effector's own algorithm: {0}"),
+                              listOf (laws), true });
+        if (! nonlinear.isEmpty())
+            lost.push_back ({ TR_NOOP ("Effector's Kilohearts Nonlinear Filter law (the kHs Nonlinear Filter stand-in) plays Effector's own Filter: {0}"),
+                              listOf (nonlinear), true });
+        if (! flangerDelay.isEmpty())
+            lost.push_back ({ TR_NOOP ("Effector's Kilohearts Flanger and Dual Delay laws (the kHs Flanger and kHs Dual Delay stand-ins) play Effector's own Flanger and Delay: {0}"),
+                              listOf (flangerDelay), true });
+    }
+
+    // round 190oc: Helix round 4 (a fourth state block after 0.1.30's, revision 4): unison on the granular and spectral
+    // oscillators and reverse grains. 0.1.30 reads the first wt::ext4Base values (revision 3 at most); the block is cut and
+    // the revision taken back to 3, so the channel plays as there (one voice, forwards). A loss only when the block plays
+    // something (a unison of more than one voice, or reverse grains); its automation then names values 0.1.30 has not
+    {
+        juce::StringArray helix4;
+        const auto& d = wt::defaults();
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (c.getProperty ("instrument").toString() != "helix")
+                return;
+            auto values = juce::StringArray::fromTokens (c.getProperty ("modelParams").toString(), " ", "");
+            values.removeEmptyStrings();
+            if (values.size() <= wt::ext4Base)
+                return;
+            const auto at = [&] (int k) { return k < values.size() ? values[k].getFloatValue() : (float) d[(std::size_t) k]; };
+            const auto revision = wt::extBase + wt::ext::revision;
+            if (at (revision) >= 3.5f
+                && (std::lround (at (wt::ext4Base + wt::ext4::grainUnison)) > 1 || std::lround (at (wt::ext4Base + wt::ext4::specUnison)) > 1
+                    || at (wt::ext4Base + wt::ext4::grainReverse) > 0.0f))
+                addOnce (helix4, channelName (juce::var (&c), i));
+            values.removeRange (wt::ext4Base, values.size() - wt::ext4Base);
+            if (at (revision) > (float) wt::revision190mt)
+                values.set (revision, juce::String (wt::revision190mt));
+            c.setProperty ("modelParams", values.joinIntoString (" "));
+        });
+        if (! helix4.isEmpty())
+            lost.push_back ({ TR_NOOP ("Helix's unison on the granular and spectral oscillators and its reverse grains play one voice, forwards (their automation does nothing): {0}"),
+                              listOf (helix4), true });
+    }
+
+    // round 190pr: an export of the song follows its Start and Marker skip markers ("exportMarkers", FL 2026's renders);
+    // 0.1.30 exports the song straight through. The key goes; a line only when an arrangement has such a marker (markers:
+    // [tick, name, numerator, denominator, action]; action 2 skip, 5 Start after bar 1)
+    if (drop (o, "exportMarkers"))
+    {
+        bool followed = false;
+        if (auto* arrangements = arrayOf (root["arrangements"]))
+            for (const auto& a : *arrangements)
+                if (auto* markers = arrayOf (a["markers"]))
+                    for (const auto& m : *markers)
+                        if (m.isArray() && m.size() >= 5)
+                            followed = followed || (int) m[4] == 2 || ((int) m[4] == 5 && (juce::int64) m[0] > 0);
+        if (followed)
+            lost.push_back ({ TR_NOOP ("The export plays the song straight through in this release (from bar 1, past the skip markers)"), {}, true });
+    }
+
+    // round 190od (issue #236): FL's slide of the note properties ("slideNoteProps": a slide note moves the sounding notes'
+    // velocity, pan and Mod X / Y to its own, as it moves their pitch). 0.1.30 slides the pitch only. The key goes; a loss
+    // line only when it plays: a slide note whose velocity, pan or Mod X / Y differs from another note of its channel in
+    // the same pattern (slide notes like the notes they slide sound the same in 0.1.30). Rollup 0.1.31 step 4
+    if (drop (o, "slideNoteProps"))
+    {
+        int moving = 0, chords = 0;
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (auto& p : *patterns)
+            {
+                auto* notes = arrayOf (p["notes"]);
+                if (notes == nullptr)
+                    continue;
+                // a note array: [start, length, channel, key, velocity (, pan, fine pitch, muted, slide, porta, release, mod X, mod Y ...)]
+                struct Props { int channel; double velocity, pan, modX, modY; bool slide; };
+                std::vector<Props> props;
+                for (const auto& n : *notes)
+                    if (n.isArray() && n.size() >= 5)
+                        props.push_back ({ (int) n[2], (double) n[4], n.size() >= 8 ? (double) n[5] : 0.0,
+                                           n.size() >= 13 ? (double) n[11] : 0.5, n.size() >= 13 ? (double) n[12] : 0.5,
+                                           n.size() >= 9 && (bool) n[8] });
+                for (const auto& s : props)
+                    if (s.slide
+                        && std::any_of (props.begin(), props.end(), [&s] (const Props& n) {
+                               return ! n.slide && n.channel == s.channel
+                                      && (n.velocity != s.velocity || n.pan != s.pan || n.modX != s.modX || n.modY != s.modY);
+                           }))
+                        ++moving;
+                // round 190pi: a slide note over a chord (two keys or more of its channel sounding at its start) or over
+                // notes of another colour moves only its colour's held notes, by one interval; 0.1.30 slides every one of
+                // them to the slide note's key
+                struct Span { double start, end; int channel, key, colour; bool slide; };
+                std::vector<Span> spans;
+                for (const auto& n : *notes)
+                    if (n.isArray() && n.size() >= 5)
+                        spans.push_back ({ (double) n[0], (double) n[0] + (double) n[1], (int) n[2], (int) n[3],
+                                           n.size() >= 14 ? (int) n[13] : 0, n.size() >= 9 && (bool) n[8] });
+                for (const auto& s : spans)
+                {
+                    if (! s.slide)
+                        continue;
+                    int first = -1;
+                    for (const auto& n : spans)
+                        if (! n.slide && n.channel == s.channel && n.start <= s.start && n.end > s.start)
+                        {
+                            if (n.colour != s.colour || (first >= 0 && n.key != first))
+                            {
+                                ++chords;
+                                break;
+                            }
+                            first = n.key;
+                        }
+                }
+            }
+        if (moving > 0)
+            lost.push_back ({ TR_NOOP ("{0} slide note(s) move only the pitch: the sounding notes keep their velocity, pan and Mod X / Y (FL's slide of the note properties)"),
+                              juce::String (moving), true });
+        if (chords > 0)
+            lost.push_back ({ TR_NOOP ("{0} slide note(s) over chords or notes of other colours take every held note to the slide note's key (FL moves only its colour's notes, all by one interval)"),
+                              juce::String (chords), true });
+        // round 190pi: a Slide arpeggio's voice takes the first held note's velocity and expression; 0.1.30 the note it starts on
+        int slideArps = 0;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int) {
+            if (const auto& fl = c.getProperty ("arpFl"); fl.isObject() && (bool) fl.getProperty ("slide", false))
+                ++slideArps;
+        });
+        if (slideArps > 0)
+            lost.push_back ({ TR_NOOP ("{0} channel(s) with a Slide arpeggio start it at the velocity of the note it plays first, not of the first note held"),
+                              juce::String (slideArps), true });
+    }
+
+    // round 190oa (DF-21): the toolbar's main volume is FL's monitor volume, on what the audio device plays only (never in
+    // an export). 0.1.30 has no such value: the key goes; the mix and every export are the same, so a view line, only when
+    // it isn't 0 dB. Rollup 0.1.31 step 4
+    if (const auto main = o.getProperty ("mainVolume"); drop (o, "mainVolume") && std::abs ((double) main - (double) unityFader) > 1.0e-6)
+        lost.push_back ({ TR_NOOP ("The main (monitor) volume of the toolbar; exports and the mix are the same"), {}, false });
+
+    // round 190oa (DP-8): Gross Beat's ninth parameter, the scratch dial's "Time offset (scratching)" (0 = no offset). 0.1.30
+    // knows eight: [8 …] are cut; a loss only for slots where it is set (it springs back to 0 when the dial is let go, so
+    // that is a saved or automated offset). Rollup 0.1.31 step 4
+    {
+        juce::StringArray scratched;
+        forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& where) {
+            auto* params = arrayOf (e.getProperty ("params"));
+            if (params == nullptr || e.getProperty ("kind").toString() != "grossBeat" || params->size() <= 8)
+                return;
+            if ((double) (*params)[8] != 0.0)
+                addOnce (scratched, where);
+            params->removeRange (8, params->size() - 8);
+        });
+        if (! scratched.isEmpty())
+            lost.push_back ({ TR_NOOP ("Gross Beat's scratch offset (Time offset (scratching)) plays without the offset: {0}"), listOf (scratched), true });
+    }
+
+    // round 190om: SimSynth's velocity law (ChannelDef::engineRev 2). 0.1.30 plays every SimSynth note at full level
+    {
+        juce::StringArray simsynth;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (c.getProperty ("instrument").toString() == "simsynth" && (int) c.getProperty ("engineRev") >= 2)
+            {
+                c.setProperty ("engineRev", 1);
+                addOnce (simsynth, channelName (juce::var (&c), i));
+            }
+        });
+        if (! simsynth.isEmpty())
+            lost.push_back ({ TR_NOOP ("SimSynth plays every note at full level in this release (the note velocity is left out): {0}"), listOf (simsynth), true });
+    }
+
+    // round 190nw: the tracker editor's view settings (rows per beat, columns, track groups). A view: the notes are the
+    // patterns' own, so 0.1.30 plays and shows them in its Piano roll as they are
+    if (drop (o, "tracker"))
+        lost.push_back ({ TR_NOOP ("The tracker's view settings (rows per beat, columns, track groups) are left out; the notes are unchanged"), {}, false });
+
+    // round 190ne (core/TrackClips.h): track clips and "Clips own their notes". Nothing they play changes: the clips are
+    // patterns; 0.1.30 lists them with the others and its pencil places the track's pattern, as FL does
+    {
+        int trackClips = 0;
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (auto& p : *patterns)
+                if (auto* po = objectOf (p))
+                    trackClips += drop (*po, "trackClip") ? 1 : 0;
+        const auto ownTracks = drop (o, "playlistOwnClips");
+        if (trackClips > 0 || ownTracks)
+            lost.push_back ({ TR_NOOP ("{0} track clip(s) show as ordinary patterns, and instrument tracks lose \"Clips own their notes\""),
+                              juce::String (trackClips), false });
+    }
+
+    // round 190nc (DL-110): Live's Solo / Cue: the Main strip's Solo/Cue switch, Cue Out and Cue Volume (the clip grid's
+    // "cue") and the tracks' Cue switches. A monitoring path: the Main mix is the same without them
+    {
+        bool cue = false;
+        if (auto* grid = objectOf (root["clipGrid"]))
+            cue = drop (*grid, "cue");
+        if (auto* mixer = arrayOf (root["mixer"]))
+            for (auto& t : *mixer)
+                if (auto* track = objectOf (t))
+                    cue = drop (*track, "cue") || cue;
+        if (cue)
+            lost.push_back ({ TR_NOOP ("Live's Solo/Cue settings (Cue mode, Cue Out, Cue Volume and the tracks' Cue switches); the Main mix plays the same"), {}, false });
+    }
+
+    // round 190nu (chord2_190nu): the Piano roll's key markers
+    keyMarkersFor0130 (root, lost);
+
+    // round 190oz: FL's step notes on generators, held (a pattern's "heldNotes"); 0.1.30 plays them one step long
+    {
+        int held = 0;
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (auto& p : *patterns)
+                if (auto* po = objectOf (p))
+                {
+                    if (auto* h = arrayOf (po->getProperty ("heldNotes")))
+                    {
+                        // (a slide note of no length, issue #272, is kept as one tick, which 0.1.30 plays as one: not counted)
+                        const auto* notes = arrayOf (po->getProperty ("notes"));
+                        for (const auto& at : *h)
+                        {
+                            const auto* note = notes != nullptr && juce::isPositiveAndBelow ((int) at, notes->size()) ? notes->getReference ((int) at).getArray() : nullptr;
+                            held += note == nullptr || note->size() < 9 || ! (bool) (*note)[8] ? 1 : 0;
+                        }
+                    }
+                    drop (*po, "heldNotes");
+                }
+        if (held > 0)
+            lost.push_back ({ TR_NOOP ("{0} FL step note(s) on generators end after one step (FL lets them sound on)"), juce::String (held), true });
+    }
+
+    // round 190ol (P1): the Sections lane. 0.1.30 has no sections: each becomes a plain Playlist marker at its start, named
+    // after it (unless a plain marker of that name is already there), so the song's parts stay visible and "Sections from
+    // markers" brings them back. Nothing plays differently: a view line, only when the project has sections
+    {
+        int converted = 0;
+        if (auto* arrangements = arrayOf (root["arrangements"]))
+            for (auto& a : *arrangements)
+            {
+                auto* ao = objectOf (a);
+                if (ao == nullptr)
+                    continue;
+                const auto list = ao->getProperty ("sections");
+                if (! drop (*ao, "sections") || ! list.isArray())
+                    continue;
+                juce::Array<juce::var> markers;
+                if (auto* old = arrayOf (ao->getProperty ("markers")))
+                    markers = *old;
+                for (const auto& sec : *list.getArray())
+                {
+                    if (! sec.isArray() || sec.size() < 3)
+                        continue;
+                    const auto tick = (juce::int64) sec[0];
+                    const auto name = sec[2].toString();
+                    const auto there = std::any_of (markers.begin(), markers.end(), [&] (const juce::var& m) {
+                        return m.isArray() && m.size() >= 4 && (juce::int64) m[0] == tick && m[1].toString() == name && (int) m[2] == 0
+                               && (m.size() < 5 || (int) m[4] == 0);
+                    });
+                    if (! there)
+                        markers.add (juce::Array<juce::var> { tick, name, 0, 4 });
+                    ++converted;
+                }
+                std::stable_sort (markers.begin(), markers.end(), [] (const juce::var& x, const juce::var& y) { return (juce::int64) x[0] < (juce::int64) y[0]; });
+                ao->setProperty ("markers", markers);
+            }
+        if (converted > 0)
+            lost.push_back ({ TR_NOOP ("{0} song section(s) of the Sections lane become plain Playlist markers at their starts"), juce::String (converted), false });
+    }
+
+    // round 190pf (P13): the Chord lane. 0.1.30 has none: each chord becomes a plain Playlist marker at its start, named
+    // after it ("Am7"), as the .flp export writes them; the channels that follow the lane play their own notes there
+    {
+        int converted = 0;
+        if (auto* arrangements = arrayOf (root["arrangements"]))
+            for (auto& a : *arrangements)
+            {
+                auto* ao = objectOf (a);
+                if (ao == nullptr)
+                    continue;
+                const auto list = ao->getProperty ("chords");
+                if (! drop (*ao, "chords") || ! list.isArray())
+                    continue;
+                juce::Array<juce::var> markers;
+                if (auto* old = arrayOf (ao->getProperty ("markers")))
+                    markers = *old;
+                for (const auto& v : *list.getArray())
+                {
+                    if (! v.isArray() || v.size() < 4)
+                        continue;
+                    SongChord c;
+                    c.root = (int) v[2];
+                    c.quality = juce::jlimit (0, 6, (int) v[3]);
+                    if (v.size() >= 5)
+                        if (auto* ext = v[4].getArray())
+                            for (const auto& e : *ext)
+                                c.extensions.push_back ((int) e);
+                    c.bass = v.size() >= 6 ? (int) v[5] : -1;
+                    const auto tick = (juce::int64) v[0];
+                    const auto name = juce::String (chordlane::name (c));
+                    const auto there = std::any_of (markers.begin(), markers.end(), [&] (const juce::var& m) {
+                        return m.isArray() && m.size() >= 4 && (juce::int64) m[0] == tick && m[1].toString() == name && (int) m[2] == 0;
+                    });
+                    if (! there)
+                        markers.add (juce::Array<juce::var> { tick, name, 0, 4 });
+                    ++converted;
+                }
+                std::stable_sort (markers.begin(), markers.end(), [] (const juce::var& x, const juce::var& y) { return (juce::int64) x[0] < (juce::int64) y[0]; });
+                ao->setProperty ("markers", markers);
+            }
+        if (converted > 0)
+            lost.push_back ({ TR_NOOP ("{0} chord(s) of the Chord lane become plain Playlist markers at their starts"), juce::String (converted), false });
+        int following = 0;
+        if (auto* channels = arrayOf (root["channels"]))
+            for (auto& ch : *channels)
+                if (auto* co = objectOf (ch); co != nullptr && drop (*co, "followChords"))
+                    ++following;
+        if (following > 0)
+            lost.push_back ({ TR_NOOP ("{0} channel(s) followed the Chord lane; they play their patterns' own notes"), juce::String (following), true });
+    }
+
+    // round 190oh (P3): FL's wrapper Settings › GUI, "DPI aware" (saved only when off) and "Scale editor dimensions" (saved
+    // only when on), on every plugin reference (a channel's plugin, an insert slot's plugin and what it stands in for).
+    // 0.1.30 opens every editor DPI aware at the size it reports: the keys go; a window only, so a view line naming the
+    // plugins, only when one of them was set. Rollup 0.1.31 step 5
+    {
+        juce::StringArray editors;
+        std::function<void (const juce::var&)> walk = [&] (const juce::var& v) {
+            if (auto* a = arrayOf (v))
+            {
+                for (auto& item : *a)
+                    walk (item);
+                return;
+            }
+            auto* obj = objectOf (v);
+            if (obj == nullptr)
+                return;
+            const auto name = obj->getProperty ("name").toString();
+            const auto dpi = drop (*obj, "dpiAware");
+            const auto dims = drop (*obj, "scaleEditorDimensions");
+            if (dpi || dims)
+                addOnce (editors, name.isNotEmpty() ? name : juce::String ("?"));
+            for (auto& p : obj->getProperties())
+                walk (p.value);
+        };
+        walk (juce::var (&o));
+        if (! editors.isEmpty())
+            lost.push_back ({ TR_NOOP ("FL's wrapper GUI settings (DPI aware off, Scale editor dimensions) are left out: these plugin windows open with the default ones: {0}"),
+                              listOf (editors), false });
+    }
+
+    // round 190ot (research190oe P5): the Simple layout's "Duck under..." is a Fruity Limiter whose one-knob goal is 9
+    // (goals::duck), keyed by the trigger through a level-0 send. 0.1.30 knows goals 1 … 8 only: the slot plays exactly
+    // the same (ordinary parameters, side input and send) but its card shows the Limiter's Mix instead of the Amount
+    // knob. The goal stays in the copy (opened again here it is a duck again); a view line, only when there is one.
+    // The shared Echo bus is an ordinary insert with Echoform and ordinary sends: nothing to change
+    {
+        int ducks = 0;
+        forEachEffect (root, [&ducks] (juce::DynamicObject& e, const juce::String&) {
+            if (e.getProperty ("kind").toString() == "fruityLimiter" && (int) e.getProperty ("goal") == 9)
+                ++ducks;
+        });
+        if (ducks > 0)
+            lost.push_back ({ TR_NOOP ("{0} \"Duck under...\" effect(s) of the Simple layout show as an ordinary Fruity Limiter with its side input (the sound is the same)"),
+                              juce::String (ducks), false });
+    }
+
+    // round 190ok (D3): EffectSlot::engineRev 2 = LYNX's own devices (Ember, Prism, Crest, Echoform...) compute their
+    // per-sample tanh / exp / log / pow / sin with core/FastMath.h. 0.1.30 knows revisions 0 and 1 (Maximus: ">= 1"), so it
+    // plays a slot at 2 as at 1, with the C library's maths (190ok's nulls: at most -135 dBFS apart). The copy says 1, so
+    // the copy opened again in a newer LYNX plays what 0.1.30 plays, bit for bit; nothing audible to report.
+    // Round 190ok (D2): ChannelDef::smartDisable (FL's generator smart disable of a hosted instrument): 0.1.30 runs the
+    // plugin all the time, the same sound: dropped without a line (as 190ok's own 0.1.28 step). Rollup 0.1.31 step 5
+    forEachEffect (root, [] (juce::DynamicObject& e, const juce::String&) {
+        if ((int) e.getProperty ("engineRev") > 1)
+            e.setProperty ("engineRev", 1);
+    });
+    forEachChannel (root, [] (juce::DynamicObject& c, int) { drop (c, "smartDisable"); });
+
+    // round gap190og (coverage live4:mapping-0028): key and MIDI mappings of Live's Arrangement Overdub, Loop switch,
+    // Punch-In and Punch-Out (RemoteAction values after launchSelectedClip). 0.1.30 skips an action it does not know when
+    // it reads the project, so they go here with a line instead of vanishing silently. Rollup 0.1.31 step 5
+    if (auto* mappings = arrayOf (root["remoteMappings"]))
+    {
+        int newer = 0;
+        for (int i = mappings->size(); --i >= 0;)
+            if ((int) (*mappings)[i].getProperty ("action", -1) > (int) RemoteAction::launchSelectedClip)
+            {
+                mappings->remove (i);
+                ++newer;
+            }
+        if (mappings->isEmpty())
+            drop (o, "remoteMappings");
+        if (newer > 0)
+            lost.push_back ({ TR_NOOP ("{0} key / MIDI mapping(s) of Overdub, the Loop switch, Punch-in or Punch-out are left out"), juce::String (newer), false });
+    }
+
+    // round 190oo (PAT-7, core/RackAutomation.h): the automation clips' rows in the Channel rack. 0.1.30's rack has no
+    // automation rows and the clips play the same: dropped without a loss line
+    if (auto* automations = arrayOf (root["automations"]))
+        for (auto& a : *automations)
+            if (auto* ao = objectOf (a))
+                drop (*ao, "rackSlot");
+    // round 190op (P4): hidden Playlist tracks (a view: they show again, nothing they play changes)
+    if (auto* hidden = arrayOf (root["playlistTracksHidden"]))
+    {
+        const auto count = hidden->size();
+        drop (o, "playlistTracksHidden");
+        lost.push_back ({ TR_NOOP ("{0} hidden Playlist track(s) show again"), juce::String (count), false });
+    }
+
+    // round 190op (P4): deactivated channels and inserts. 0.1.30 has no such state: they come back muted, so the mix sounds
+    // the same, and their plugins load again
+    {
+        juce::StringArray units;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (drop (c, "deactivated"))
+            {
+                units.add (channelName (juce::var (&c), i));
+                c.setProperty ("muted", true);
+            }
+        });
+        if (auto* mixer = arrayOf (root["mixer"]))
+            for (int t = 0; t < mixer->size(); ++t)
+                if (auto* m = objectOf ((*mixer)[t]); m != nullptr && drop (*m, "deactivated"))
+                {
+                    units.add (insertName (root["mixer"], t));
+                    m->setProperty ("muted", true);
+                }
+        if (! units.isEmpty())
+            lost.push_back ({ TR_NOOP ("Deactivated channels and inserts load their plugins again and come back muted: {0}"), listOf (units), false });
+    }
+
+    // round 190ow (DE-123, core/RackAutomation.h): what the automation clip rows play
+    {
+        // the steps / notes on the rows: 0.1.30 starts no clip from a pattern
+        int triggers = 0;
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (auto& p : *patterns)
+                if (auto* po = objectOf (p))
+                {
+                    if (auto* notes = arrayOf (po->getProperty ("autoNotes")))
+                        triggers += notes->size();
+                    drop (*po, "autoNotes");
+                }
+        if (triggers > 0)
+            lost.push_back ({ TR_NOOP ("{0} step(s) or note(s) on automation clip rows start no clip (the clips in the Playlist play as before)"),
+                              juce::String (triggers), true });
+
+        // the MIN / MAX knobs: written into the points, so the clips play the same values (an LFO keeps its own range)
+        // and a muted clip: no target, so it drives nothing, as here
+        juce::StringArray muted;
+        bool lfoRange = false;
+        if (auto* automations = arrayOf (root["automations"]))
+            for (auto& a : *automations)
+                if (auto* ao = objectOf (a))
+                {
+                    if (const auto range = ao->getProperty ("range"); range.isArray() && range.size() >= 4)
+                    {
+                        const auto rMin = (double) range[0], rMax = (double) range[1], pMin = (double) range[2], pMax = (double) range[3];
+                        if (rMin != pMin || rMax != pMax)
+                        {
+                            if (auto* points = arrayOf (ao->getProperty ("points")))
+                                for (auto& pt : *points)
+                                    if (auto* fields = arrayOf (pt); fields != nullptr && fields->size() >= 2)
+                                    {
+                                        const auto span = pMax - pMin;
+                                        const auto x = std::abs (span) > 1.0e-9 ? ((double) (*fields)[1] - pMin) / span : 0.0;
+                                        fields->set (1, juce::roundToInt (juce::jlimit (0.0, 1.0, rMin + (rMax - rMin) * x) * 10000.0) / 10000.0);
+                                    }
+                            if (auto* lfo = arrayOf (ao->getProperty ("lfo")); lfo != nullptr && ! lfo->isEmpty() && (bool) (*lfo)[0])
+                                lfoRange = true;
+                        }
+                        drop (*ao, "range");
+                    }
+                    if (drop (*ao, "muted"))
+                    {
+                        muted.add (ao->getProperty ("name").toString());
+                        ao->setProperty ("target", juce::Array<juce::var> { "none", 0, 0, 0 });
+                    }
+                }
+        if (lfoRange)
+            lost.push_back ({ TR_NOOP ("An automation clip's LFO keeps the clip's first range (its MIN / MAX knobs are written into the points)"), {}, true });
+        if (! muted.isEmpty())
+            lost.push_back ({ TR_NOOP ("Muted automation clips lose their target, so they stay silent: {0}"), listOf (muted), false });
+    }
+
+    // round 190ox (modulators stage 2): 0.1.30 has LFO modulators on LYNX's own controls only. The other kinds (they sit
+    // in "modulators190ox", which 0.1.30 does not read) go with a line naming them; an LFO's routes to a hosted
+    // plugin's parameters (which 0.1.30 would refuse) and the stage 2 fields go too; an automation of a Macro's knob
+    // stays as an unlinked clip
+    {
+        juce::StringArray kinds, hosted;
+        if (auto* more = arrayOf (root["modulators190ox"]))
+            for (const auto& m : *more)
+            {
+                const auto kind = (int) m.getProperty ("kind", 0);
+                const auto kindText = juce::String (Modulator::kindName ((ModKind) juce::jlimit (0, modKindCount - 1, kind)));
+                addOnce (kinds, m["name"].toString() + " (" + kindText + ")");
+            }
+        drop (o, "modulators190ox");
+        if (auto* mods = arrayOf (root["modulators"]))
+            for (auto& m : *mods)
+                if (auto* mo = objectOf (m))
+                {
+                    drop (*mo, "at");
+                    drop (*mo, "host");
+                    if (auto* routes = arrayOf (mo->getProperty ("routes")))
+                        for (int i = routes->size(); --i >= 0;)
+                            if ((*routes)[i].size() >= 6) // (a hosted plugin's parameter: its base as the sixth value)
+                            {
+                                routes->remove (i);
+                                addOnce (hosted, mo->getProperty ("name").toString());
+                            }
+                }
+        int macroClips = 0;
+        if (auto* automations = arrayOf (root["automations"]))
+            for (auto& a : *automations)
+                if (auto* ao = objectOf (a))
+                    if (const auto t = ao->getProperty ("target"); t.isArray() && t.size() >= 1 && t[0].toString() == "modulatorMacro")
+                    {
+                        ao->setProperty ("target", juce::Array<juce::var> { "none", 0, 0, 0 });
+                        ++macroClips;
+                    }
+        if (! kinds.isEmpty())
+            lost.push_back ({ TR_NOOP ("These modulators are not in this release (it has LFO modulators only): their targets keep their own values: {0}"),
+                              listOf (kinds), true });
+        if (! hosted.isEmpty())
+            lost.push_back ({ TR_NOOP ("Modulation of hosted plugins' parameters is not in this release: these modulators move LYNX's own controls only: {0}"),
+                              listOf (hosted), true });
+        if (macroClips > 0)
+            lost.push_back ({ TR_NOOP ("{0} automation clip(s) of a Macro modulator's knob stay as unlinked clips"), juce::String (macroClips), true });
+    }
+
+    // rollup 0.1.31 step 6 (round 190oq, issue #243): an ARA plugin on a mixer insert. 0.1.30 hosts ARA on an audio clip
+    // channel only and does not read the slot's "ara": the plugin there is an ordinary insert effect and the routed clips
+    // play without its edits. The key goes with a line (the 0.1.28 step then finds nothing left to drop)
+    {
+        juce::StringArray inserts;
+        forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& where) {
+            if (drop (e, "ara"))
+                addOnce (inserts, where);
+        });
+        if (! inserts.isEmpty())
+            lost.push_back ({ TR_NOOP ("ARA plugins on mixer inserts play as ordinary insert effects in this release (the audio clips routed there play without their edits): {0}"),
+                              listOf (inserts), true });
+    }
+
+    // rollup 0.1.31 step 6 (round 190om, decisions 4 and 5): what 0.1.30 plays differently although nothing is dropped.
+    // (a) A control that event lanes of several patterns drive: 0.1.30 binds it to the last pattern's lane only (the other
+    // patterns' events do nothing there); this release plays the lane of the pattern whose clip started last, as FL.
+    // (b) Notes' own curves (MPE, a module's slides) in Playlist clips: 0.1.30 sends them in Pattern mode only, so in Song
+    // mode those notes play their key. Lines only; the copy keeps every event and curve.
+    {
+        std::map<juce::String, juce::StringArray> lanePatterns; // a lane's target (as JSON) -> the patterns with a lane on it
+        juce::StringArray curvedInClips;
+        std::set<int> placed;
+        if (auto* clips = arrayOf (root["playlist"]))
+            for (const auto& c : *clips)
+                if (c.isArray() && c.size() >= 6 && (int) c[5] == 0)
+                    placed.insert ((int) c[0]);
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (int pi = 0; pi < patterns->size(); ++pi)
+            {
+                const auto& p = (*patterns)[pi];
+                const auto name = p["name"].toString().isNotEmpty() ? p["name"].toString() : "Pattern " + juce::String (pi + 1);
+                if (auto* lanes = arrayOf (p["events"]))
+                    for (const auto& l : *lanes)
+                        if (auto* events = arrayOf (l["events"]); events != nullptr && ! events->isEmpty())
+                            addOnce (lanePatterns[juce::JSON::toString (l["target"], true)], name);
+                if (placed.count (pi) != 0)
+                    if (auto* notes = arrayOf (p["notes"]))
+                        if (std::any_of (notes->begin(), notes->end(), [] (const juce::var& n) {
+                                return n.isArray() && n.size() > 19 && ! n[19].isVoid() && ! n[19].isUndefined();
+                            }))
+                            addOnce (curvedInClips, name);
+            }
+        juce::StringArray shared;
+        for (const auto& [target, names] : lanePatterns)
+            if (names.size() > 1)
+                for (const auto& n : names)
+                    addOnce (shared, n);
+        if (! shared.isEmpty())
+            lost.push_back ({ TR_NOOP ("Controls that several patterns' event lanes drive follow only the last pattern's lane in this release: {0}"),
+                              listOf (shared), true });
+        if (! curvedInClips.isEmpty())
+            lost.push_back ({ TR_NOOP ("In Song mode these patterns' notes play without their own pitch / timbre / pressure curves in this release: {0}"),
+                              listOf (curvedInClips), true });
+    }
+    // round 190pa (P21): the automation write mode. 0.1.30 records automation FL's way (Read): a line naming the mode
+    if (const auto mode = root["automationWriteMode"].toString(); mode.isNotEmpty())
+    {
+        drop (o, "automationWriteMode");
+        if (mode != "read")
+            lost.push_back ({ TR_NOOP ("The automation write mode ({0}) goes back to FL's Record automation (Read)"), mode.substring (0, 1).toUpperCase() + mode.substring (1), false });
+    }
+    // round 190pa (P14): the range on chosen tracks (a selection: nothing plays differently)
+    if (drop (o, "trackRange"))
+        lost.push_back ({ TR_NOOP ("The range selected on some Playlist tracks is left out"), juce::String(), false });
+
+    // rollup 0.1.31 step 7 (round 190pi): (a) Ogun / Autogun with FL's link velocity (ChannelDef::engineRev 2, a patch that
+    // leaves it on): 0.1.30 plays every note of them at the channel's level; written at revision 1, so the copy plays the
+    // same in newer LYNX. (b) Sytrus' main page (master level, LFO, pitch, Mod X / Y) takes automation from 0.1.31 on: in
+    // 0.1.30 such a clip moves nothing. Lines; the data stays
+    {
+        juce::StringArray oguns, sytrusClips;
+        std::set<int> sytrusChannels;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            const auto kind = c.getProperty ("instrument").toString();
+            if (kind == "sytrus")
+                sytrusChannels.insert (i);
+            if ((kind != "ogun" && kind != "autogun") || (int) c.getProperty ("engineRev") < 2)
+                return;
+            c.setProperty ("engineRev", 1);
+            juce::MemoryOutputStream decoded;
+            if (juce::Base64::convertFromBase64 (decoded, c.getProperty ("pluginState").toString()))
+            {
+                const auto* bytes = static_cast<const std::uint8_t*> (decoded.getData());
+                if (ogunLinksVelocity (std::vector<std::uint8_t> (bytes, bytes + decoded.getDataSize()), kind == "autogun"))
+                    addOnce (oguns, channelName (juce::var (&c), i));
+            }
+        });
+        if (auto* automations = arrayOf (root["automations"]))
+            for (const auto& a : *automations)
+                if (const auto t = a["target"]; t.isArray() && t.size() >= 4 && t[0].toString() == "channelParam"  // ([kind, index,
+                                                && sytrusChannels.count ((int) t[1]) != 0 && sytrus::automatable ((int) t[3])) // slot, param]; round 190pr: was t[2])
+                    addOnce (sytrusClips, a["name"].toString());
+        if (! oguns.isEmpty())
+            lost.push_back ({ TR_NOOP ("Ogun and Autogun play every note at the channel's level in this release (FL's link velocity is left out): {0}"),
+                              listOf (oguns), true });
+        if (! sytrusClips.isEmpty())
+            lost.push_back ({ TR_NOOP ("Automation of Sytrus' main knobs (master level, LFO, pitch, Mod X / Y) does nothing in this release: {0}"),
+                              listOf (sytrusClips), true });
+    }
+
+    // round 190pr: Harmor's filter 1 / 2 frequencies and Mod X / Y / Z follow their automation from ChannelDef::engineRev 3
+    // on; 0.1.30 ignores it. Written at revision 2, so the copy plays the same in newer LYNX. Lines; the data stays
+    {
+        juce::StringArray harmorClips;
+        std::set<int> harmorChannels;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (c.getProperty ("instrument").toString() != "harmor" || (int) c.getProperty ("engineRev") < 3)
+                return;
+            c.setProperty ("engineRev", 2);
+            harmorChannels.insert (i);
+        });
+        const auto drives = [&] (const juce::var& t) {
+            return t.isArray() && t.size() >= 4 && t[0].toString() == "channelParam" && harmorChannels.count ((int) t[1]) != 0
+                   && harmor::automatable ((int) t[3]); // ([kind, index, slot, param])
+        };
+        if (auto* automations = arrayOf (root["automations"]))
+            for (const auto& a : *automations)
+                if (drives (a["target"]))
+                    addOnce (harmorClips, a["name"].toString());
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (const auto& p : *patterns)
+                if (auto* lanes = arrayOf (p["events"]))
+                    for (const auto& l : *lanes)
+                        if (drives (l["target"]))
+                            addOnce (harmorClips, p["name"].toString());
+        if (! harmorClips.isEmpty())
+            lost.push_back ({ TR_NOOP ("Automation of Harmor's filter frequencies and Mod X / Y / Z does nothing in this release: {0}"),
+                              listOf (harmorClips), true });
+    }
+
+    // round 190pr: Sytrus hands the notes' Mod X / Y to its voices (FL's Final.FCut / FRes) from ChannelDef::engineRev 3 on;
+    // 0.1.30 plays every Sytrus note at the default. Written at revision 2; a line naming the Sytrus channels with notes
+    // off the default (notes: [start, length, channel, key, velocity, pan, fine, muted, slide, porta, release, mod X, mod Y…])
+    {
+        juce::StringArray sytrusNotes;
+        std::map<int, juce::String> sytrusChannels;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (c.getProperty ("instrument").toString() != "sytrus" || (int) c.getProperty ("engineRev") < 3)
+                return;
+            c.setProperty ("engineRev", 2);
+            sytrusChannels[i] = channelName (juce::var (&c), i);
+        });
+        if (! sytrusChannels.empty())
+            if (auto* patterns = arrayOf (root["patterns"]))
+                for (const auto& p : *patterns)
+                    if (auto* notes = arrayOf (p["notes"]))
+                        for (const auto& n : *notes)
+                            if (n.isArray() && n.size() >= 13)
+                                if (const auto found = sytrusChannels.find ((int) n[2]); found != sytrusChannels.end()
+                                    && (std::abs ((double) n[11] - 0.5) > 1.0e-3 || std::abs ((double) n[12] - 0.5) > 1.0e-3))
+                                    addOnce (sytrusNotes, found->second);
+        if (! sytrusNotes.isEmpty())
+            lost.push_back ({ TR_NOOP ("Sytrus plays every note at the default Mod X / Y in this release: {0}"), listOf (sytrusNotes), true });
+    }
+
+    // rollup 0.1.31 step 8: every other channel at engine revision 3 (FL imports and new channels since round 190pr) is
+    // written at 2. Revision 3 changes only Harmor and Sytrus (both written at 2 above) and revision 2 only SimSynth and
+    // Ogun / Autogun (written at 1 above), so the copy plays the same here and in newer LYNX, and a channel 0.1.30 later
+    // turns into a Harmor or Sytrus cannot carry revision 3's laws back into a newer LYNX. 0.1.28 drops the key.
+    // (Round 190py's revision 4 is written at 3 by the 0.1.31 step, toRelease0131, which runs first.)
+    forEachChannel (root, [&] (juce::DynamicObject& c, int) {
+        if (c.hasProperty ("engineRev") && (int) c.getProperty ("engineRev") > 2)
+            c.setProperty ("engineRev", 2);
+    });
+}
+
+// --- 0.1.32 → 0.1.31 ------------------------------------------------------------------------------------------------------
+// Rollup 0.1.32 step 1 (round 190qn): what the 0.1.32 rounds save that 0.1.31 cannot hold, each loss reported only when the
+// project has it. A copy for an older release runs this step first, so the later steps never see these.
+// - PR #260 / round 190qf: effects in the slots past 10 and "slotRows" (slotsFor0131);
+// - round 190pm: a note's ratchets and Condition (noteRepeatsFor0131);
+// - round 190py: the channel PITCH target and a desktop 3x Osc's live automation (lines), ChannelDef::engineRev 4 written at
+//   3 (revision 4 changes only that 3x Osc automation, so every channel plays the same in 0.1.31);
+// - round 190py-khs: Effector's hidden Kilohearts laws 50 Flanger, 51 Dual Delay, 52 Ensemble (0.1.31 reads codes 41 … 49
+//   only: a newer code plays Effector's visible Type there): [12 …] are cut with 0.1.30's lines for them;
+// - round 190qz-khs: Effector's hidden Kilohearts laws 53 Ring Mod (the plug-in's 2× path), 54 Formant Filter, 55 Delay,
+//   56 Clipper: a Ring Mod slot goes back to round 190nb's law 8 (its frequency re-encoded; the oversampling and the
+//   15 Hz high pass go), the other three are cut (Effector plays its visible Type: Vowel, Delay, Distort), one line.
+// - round 190qz: Peak / Envelope Controller links before the controller's first value (a line), EffectSlot::engineRev 3
+//   written at 2 (revision 3 changes only the Peak Controller's first value).
+// Not in projects, so nothing to change here: round 190px's caches (a stretched copy with identical channels has header
+// channels −2, which 0.1.31 refuses and stretches again; the stream cache's .R.same marker leaves no .R.pcm, which 0.1.31
+// takes for a missing cache and decodes again), 190qh's views (ui-options), Touch mode (ui-options), the new-track slot
+// count (ui-options), 190pz's recording sync.
+// Kept as it is, without a line (rollup 0.1.32 step 3): round 190qt's "flTrialSaved" (a project from an FL trial save;
+// 0.1.31 ignores the key, so only the trial mark of a later Export to FL Studio from 0.1.31 is lost, as with 0.1.31.1's
+// FlOrigin "trial"; a copy opened again here keeps it). Not in projects: round 190qx's settings index and tips (settings
+// folder, ui-options), round 190qw's Soft look (.lynxtheme "look", which 0.1.31 ignores), the extras' new ui-options keys,
+// round 190rc's and round 190rb's fixes, round 190rd's caches of the paint (in memory).
+// Round 190rh (rollup 0.1.33 step 2; called from the 0.1.32 step, toRelease0132, since round 190tf): channels that play
+// LYNX's own data set ("sample": "lynxdata:...", core/NativeData.h). Releases before it read FL's file only: the channel
+// keeps its settings and is silent there until it names one.
+void ownDataSets (juce::var& root, Losses& lost)
+{
+    juce::StringArray names;
+    std::function<void (const juce::var&, int)> walk = [&] (const juce::var& v, int depth) {
+        if (depth > 64)
+            return;
+        if (auto* list = arrayOf (v))
+            for (const auto& item : *list)
+                walk (item, depth + 1);
+        else if (auto* o = objectOf (v))
+        {
+            if (o->hasProperty ("instrument") && nativedata::isOwn (o->getProperty ("sample").toString().toStdString()))
+                addOnce (names, o->getProperty ("name").toString());
+            for (const auto& p : o->getProperties())
+                if (p.value.isObject() || p.value.isArray())
+                    walk (p.value, depth + 1);
+        }
+    };
+    walk (root["channels"], 0);
+    walk (root["mixer"], 0);
+    if (! names.isEmpty())
+        lost.push_back ({ TR_NOOP ("These channels play LYNX SHARE's own data set; this release needs FL Studio's files for their engine and plays them silent: {0}"),
+                          listOf (names), true });
+}
+
+void toRelease0131 (juce::var& root, Losses& lost)
+{
+    slotsFor0131 (root, lost); // (first, so the later steps see 10 slots at most)
+    noteRepeatsFor0131 (root, lost);
+
+    // round 190py: (a) FL's channel PITCH knob as an automation target (channelParam channelPitchParam) — 0.1.31 has no such
+    // target: the clip plays nothing there; (b) a desktop 3x Osc follows FL's automation of its parameters from
+    // ChannelDef::engineRev 4 on, 0.1.31 ignores it (written at 3 below). Lines; the data stays
+    {
+        juce::StringArray pitchClips, oscClips;
+        std::set<int> oscChannels;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (c.getProperty ("instrument").toString() == "threeosc" && (int) c.getProperty ("engineRev") >= 4)
+                oscChannels.insert (i);
+        });
+        const auto pitch = [] (const juce::var& t) {
+            return t.isArray() && t.size() >= 4 && t[0].toString() == "channelParam" && (int) t[3] == channelPitchParam;
+        };
+        const auto osc = [&] (const juce::var& t) {
+            return t.isArray() && t.size() >= 4 && t[0].toString() == "channelParam" && oscChannels.count ((int) t[1]) != 0
+                   && threeosc::isFlTarget ((int) t[3]);
+        };
+        if (auto* automations = arrayOf (root["automations"]))
+            for (const auto& a : *automations)
+            {
+                if (pitch (a["target"]))
+                    addOnce (pitchClips, a["name"].toString());
+                if (osc (a["target"]))
+                    addOnce (oscClips, a["name"].toString());
+            }
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (const auto& p : *patterns)
+                if (auto* lanes = arrayOf (p["events"]))
+                    for (const auto& l : *lanes)
+                    {
+                        if (pitch (l["target"]))
+                            addOnce (pitchClips, p["name"].toString());
+                        if (osc (l["target"]))
+                            addOnce (oscClips, p["name"].toString());
+                    }
+        if (! pitchClips.isEmpty())
+            lost.push_back ({ TR_NOOP ("Automation of a channel's Pitch knob does nothing in this release: {0}"), listOf (pitchClips), true });
+        if (! oscClips.isEmpty())
+            lost.push_back ({ TR_NOOP ("Automation of 3x Osc's parameters does nothing in this release: {0}"), listOf (oscClips), true });
+    }
+
+    {
+        juce::StringArray ensemble, flangerDelay;
+        forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& where) {
+            auto* params = arrayOf (e.getProperty ("params"));
+            if (params == nullptr || e.getProperty ("kind").toString() != "effector" || params->size() <= khsdsp::lawParam)
+                return;
+            const auto law = khsdsp::lawOf ((float) (double) (*params)[khsdsp::lawParam]);
+            if (law != khsdsp::Law::flanger && law != khsdsp::Law::dualDelay && law != khsdsp::Law::ensemble2)
+                return;
+            addOnce (law == khsdsp::Law::ensemble2 ? ensemble : flangerDelay, where);
+            params->removeRange (khsdsp::lawParam, params->size() - khsdsp::lawParam);
+        });
+        if (! ensemble.isEmpty())
+            lost.push_back ({ TR_NOOP ("Effector's newer Kilohearts laws (the Comb Filter, Chorus, Trance Gate, Phaser, Distortion, Bitcrush, Frequency Shifter and Ensemble stand-ins) play Effector's own algorithm: {0}"),
+                              listOf (ensemble), true });
+        if (! flangerDelay.isEmpty())
+            lost.push_back ({ TR_NOOP ("Effector's Kilohearts Flanger and Dual Delay laws (the kHs Flanger and kHs Dual Delay stand-ins) play Effector's own Flanger and Delay: {0}"),
+                              listOf (flangerDelay), true });
+    }
+
+    // round 190qo (issue #271), ChannelDef::engineRev 5: (a) slide notes move the sounding notes' velocity and pan on the
+    // SoundFont, DX10, BeepMap, Granulizer, Fruit Kick, Wave Traveller, BooBass and Patcher channels (0.1.31: the pitch
+    // only); (b) the SoundFont plays FL's velocity curve (0.1.31: the SF2 curve, low velocities much quieter); (c) BooBass
+    // plays the note's velocity (0.1.31: every note at full level). One line each, naming the channels that have such notes
+    {
+        static const juce::StringArray sliding { "soundfont", "dx10", "beepmap", "granulizer", "fruitkick", "wavetraveller", "boobass", "patcher" };
+        std::map<int, std::pair<juce::String, juce::String>> rev5; // channel -> (kind, name)
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            const auto kind = c.getProperty ("instrument").toString();
+            if (sliding.contains (kind) && (int) c.getProperty ("engineRev") >= 5)
+                rev5[i] = { kind, c.getProperty ("name").toString() };
+        });
+        juce::StringArray slides, fonts, boobass;
+        if (! rev5.empty())
+            if (auto* patterns = arrayOf (root["patterns"]))
+                for (const auto& p : *patterns)
+                    if (auto* notes = arrayOf (p["notes"]))
+                        for (const auto& n : *notes)
+                            if (auto* f = arrayOf (n); f != nullptr && f->size() > 4)
+                                if (const auto it = rev5.find ((int) (*f)[2]); it != rev5.end())
+                                {
+                                    const auto velocity = (double) (*f)[4];
+                                    const auto otherVelocity = std::abs (velocity - 0.78125) > 0.001; // (FL's 100)
+                                    if (f->size() > 8 && (bool) (*f)[8])
+                                        addOnce (slides, it->second.second);
+                                    if (otherVelocity && it->second.first == "soundfont")
+                                        addOnce (fonts, it->second.second);
+                                    if (otherVelocity && it->second.first == "boobass")
+                                        addOnce (boobass, it->second.second);
+                                }
+        if (! slides.isEmpty())
+            lost.push_back ({ TR_NOOP ("Slide notes move only the pitch on these channels in this release, not the velocity and pan: {0}"), listOf (slides), true });
+        if (! fonts.isEmpty())
+            lost.push_back ({ TR_NOOP ("SoundFont channels play low velocities much quieter in this release (the older velocity curve): {0}"), listOf (fonts), true });
+        if (! boobass.isEmpty())
+            lost.push_back ({ TR_NOOP ("BooBass plays every note at full level in this release, whatever its velocity: {0}"), listOf (boobass), true });
+    }
+
+    // round 190qz: a Peak Controller (EffectSlot::engineRev 3) or an Envelope Controller (ChannelDef::engineRev 6) leaves its
+    // links' targets at their own values until it sends its first value, as FL's do; 0.1.31 sends 0 / the output's base from
+    // the start. A line naming the controllers that have links; the slots are written at revision 2 (the channels at 3
+    // below), so the copy plays the same in newer LYNX.
+    {
+        juce::StringArray controllers;
+        if (auto* automations = arrayOf (root["automations"]))
+            for (const auto& a : *automations)
+            {
+                const auto& src = a["source"];
+                if (! src.isArray() || src.size() < 4)
+                    continue;
+                const int track = src[0], slot = src[1], channel = src[3];
+                if (channel >= 0)
+                {
+                    const auto& c = root["channels"][channel];
+                    if (c.isObject() && c["instrument"].toString() == "controller" && (int) c["engineRev"] >= 6)
+                        addOnce (controllers, channelName (c, channel));
+                }
+                else if (track >= 0 && slot >= 0)
+                {
+                    const auto& e = root["mixer"][track]["effects"][slot];
+                    if (e.isObject() && e["kind"].toString() == "peakController" && (int) e["engineRev"] >= 3)
+                        addOnce (controllers, insertName (root["mixer"], track));
+                }
+            }
+        if (! controllers.isEmpty())
+            lost.push_back ({ TR_NOOP ("Peak and Envelope Controller links set their targets from the start in this release, before the controller has sent a value: {0}"),
+                              listOf (controllers), true });
+        forEachEffect (root, [] (juce::DynamicObject& e, const juce::String&) {
+            if ((int) e.getProperty ("engineRev") > 2)
+                e.setProperty ("engineRev", 2);
+        });
+    }
+
+    // round 190qz-khs: laws 53 … 56 (0.1.31 reads codes up to 49; 50 … 52 are cut above)
+    {
+        juce::StringArray khs;
+        forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& where) {
+            auto* params = arrayOf (e.getProperty ("params"));
+            if (params == nullptr || e.getProperty ("kind").toString() != "effector" || params->size() <= khsdsp::lawParam)
+                return;
+            const auto law = khsdsp::lawOf ((float) (double) (*params)[khsdsp::lawParam]);
+            if (law != khsdsp::Law::ringMod2 && law != khsdsp::Law::formant && law != khsdsp::Law::delay && law != khsdsp::Law::clipper)
+                return;
+            addOnce (khs, where);
+            if (law == khsdsp::Law::ringMod2 && params->size() > khsdsp::valueParam)
+            {
+                const double hz = std::clamp ((double) (*params)[khsdsp::valueParam], 0.0, 1.0) * 32768.0;
+                params->set (khsdsp::lawParam, (double) khsdsp::lawValue (khsdsp::Law::ringMod));
+                params->set (khsdsp::valueParam, (double) khsdsp::enc::ringHzValue (hz));
+                return;
+            }
+            params->removeRange (khsdsp::lawParam, params->size() - khsdsp::lawParam);
+        });
+        if (! khs.isEmpty())
+            lost.push_back ({ TR_NOOP ("Effector's newer Kilohearts laws (the kHs Ring Mod's oversampled path; the kHs Formant Filter, kHs Delay and kHs Clipper stand-ins) play the earlier Ring Mod law and Effector's own Vowel, Delay and Distort: {0}"),
+                              listOf (khs), true });
+    }
+
+    forEachChannel (root, [&] (juce::DynamicObject& c, int) {
+        if (c.hasProperty ("engineRev") && (int) c.getProperty ("engineRev") > 3)
+            c.setProperty ("engineRev", 3);
+    });
+}
+
+// --- 0.1.34 → 0.1.33 ------------------------------------------------------------------------------------------------------
+// Rollup 0.1.34 (round 190vo): what the 0.1.34 rounds save that 0.1.33 cannot hold, each loss reported only when the project
+// has it (the running list: rollup034/MERGES.md; checked against `git diff v0.1.33-alpha..wip/rollup034` on the project
+// writer, the effect registry and the data model: the only new project key or id is Diptych's effect id).
+// - round 190vk (issue #398): the effect "diptych": 0.1.33 does not know it and would drop the slot (every later slot of the
+//   insert moves up one, and automation, links and side-chains point at slots by position), so it becomes a switched-off
+//   Utility in its slot with one line naming it (flattenEffects, as the older steps do for the effects they lack);
+// Not in projects, so nothing to change here: Morphine's Polyphony and Glide mode lists (#399, round 190vd: its existing raw
+// engine values 3 and 2, FL's own; only the window shows them), LMMS and Live imports (190tx, 190ug: they write what the
+// project already holds, pattern event lanes, follow actions, warp, effect and channel kinds 0.1.33 has), Create Follow
+// Action Chain (the clip's existing follow fields), the Analyse sample panel and Recent downloads (nothing is stored in a
+// project), the mixer's row options, auto-warp on drop, the Tools guide and the 0.1.34 extras (settings and the profile).
+void toRelease0133 (juce::var& root, Losses& lost)
+{
+    flattenEffects (root, { "diptych" },
+                    TR_NOOP ("Diptych (the dimension chorus) is not in this release: it becomes a switched-off Utility in its slot, and its automation does nothing ({0})"),
+                    lost);
+}
+
+// --- 0.1.33 → 0.1.32 ------------------------------------------------------------------------------------------------------
+// Rollup 0.1.33 (round 190tf): what the 0.1.33 rounds save that 0.1.32 cannot hold, each loss reported only when the
+// project has it. A copy for an older release runs this step first, so the later steps never see these (the running list
+// of 0.1.33's file additions: rollup033/MERGES.md).
+// - round 190rh (step 2): LYNX's own data sets of the FL natives ("sample": "lynxdata:..."): kept, a line (ownDataSets);
+// - round 190so (step 4, issue #293): "playlistTracksPinned": dropped, a view line (0.1.32 ignores the key: the tracks
+//   scroll as before; dropped so a copy opened again here shows what 0.1.32 shows);
+// - round 190sx (step 11, issue #149): LYNX's DirectWave zone record 0x4C59 (release samples, key switches): dropped from
+//   every zone of the channel's DirectWave state, a line. 0.1.32 keeps unknown zone chunks and plays such a zone as a
+//   plain one (a release sample on note-on); without the record a newer LYNX plays the copy as 0.1.32 does, and FL's
+//   DirectWave never sees it;
+// - round 190sy (step 13): "modelParams" on LYNX's Kick, Snare, Clap and Hat (core/LynxDrums.h): kept (0.1.32 reads and
+//   saves "modelParams" for every channel kind, but its drums have no parameters: they play their defaults); a line for
+//   the drums with a knob off its default, one for automation / links / Smart Controls on those knobs (kept: 0.1.32 does
+//   nothing with them);
+// - round 190tc (step 19): (a) index 26 of a Playlist clip's array (FL's "Show ghost notes" off, "noGhosts"): dropped,
+//   a view line (0.1.32 reads up to index 25); (b) an effect's "title" (FL's own name for the slot, its "Plugin name"
+//   box): dropped, a view line naming the inserts (0.1.32 shows the plugin's name); (c) "heldNotes" now also marks notes
+//   of no length on Sampler / audio clip channels (FL's: no note-off; core/NoLength.h's Rule::noOff) and on Layer
+//   channels (one step to the children, Rule::oneStep). 0.1.32 plays every held note by the generator rule (its "off" at
+//   the channel's next note), so those indices go: 0.1.32 plays them one step long, as its own .flp import does. A line
+//   for the Sampler / audio clip ones; a Layer's step plays one step in both releases, so no line for those.
+// - round 190to (item 96): a mixer insert's "effectsOn": false (FL's per-insert effects switch): written as every slot of
+//   the insert switched off (0.1.32's way to say it: the same sound), the key dropped, a view line (the slots' own
+//   switches are lost there);
+// - round 190uf: a pattern's "draftLength" (a clip drawn to write into, core/Song.h Pattern::draftLength): dropped, no
+//   line. A draft with notes (or automation clip steps) plays as the automatic length, so its "length" goes too and
+//   0.1.32 plays the same; an empty one keeps its drawn length as a set one, as 0.1.32 made it;
+// - round 190tk: root "flAutomationPpq" (an imported FL project's PPQ: FL's automation timing): kept, no line. 0.1.32 reads
+//   root keys by name and ignores it, so a copy plays LYNX's own automation timing there (timing only, nothing is lost).
+// Not in projects, so nothing to change here: every other 0.1.33 step's settings (ui-options, toolbar presets, the
+// extras), the export presets, undo names, the stretch markers (the existing warp data), command markers (marker names),
+// WAV cue markers (ordinary Playlist markers) and Ctrl+S on a worker (the same file).
+// core/NoLength.h's ruleFor (round 190tc) on a saved channel: 1 = no "off" (a LYNX Sampler / audio clip channel that is
+// no FL plugin stand-in: no "flOrigin", no FL Init.Vol velocity law), 2 = one step (a Layer), 0 = the generator rule
+int noLengthRuleOf (const juce::var& channel)
+{
+    const auto kind = channel["instrument"].toString();
+    if (kind == "layer")
+        return 2;
+    if ((kind == "sampler" || kind == "audioClip") && ! channel.hasProperty ("flOrigin")
+        && ! (bool) channel["samplerSettings"].getProperty ("flVelocityLaw", false))
+        return 1;
+    return 0;
+}
+
+std::optional<InstrumentKind> lynxDrumKind (const juce::String& kind)
+{
+    if (kind == "kick") return InstrumentKind::kick;
+    if (kind == "snare") return InstrumentKind::snare;
+    if (kind == "clap") return InstrumentKind::clap;
+    if (kind == "hat") return InstrumentKind::hat;
+    return std::nullopt;
+}
+
+void toRelease0132 (juce::var& root, Losses& lost)
+{
+    auto& top = *objectOf (root);
+    ownDataSets (root, lost);
+
+    // round 190uf: draft lengths (no line: the same sound). Written: the automatic length it plays as; empty: the drawn
+    // length, as 0.1.32 made it
+    if (auto* patterns = arrayOf (root["patterns"]))
+        for (auto& p : *patterns)
+            if (auto* po = objectOf (p))
+                if (drop (*po, "draftLength"))
+                {
+                    const auto* notes = arrayOf (po->getProperty ("notes"));
+                    const auto* steps = arrayOf (po->getProperty ("autoNotes"));
+                    if ((notes != nullptr && ! notes->isEmpty()) || (steps != nullptr && ! steps->isEmpty()))
+                        po->removeProperty ("length");
+                }
+
+    // round 190so: pinned Playlist tracks
+    if (drop (top, "playlistTracksPinned"))
+        lost.push_back ({ TR_NOOP ("Pinned Playlist tracks scroll with the other tracks in this release"), {}, false });
+
+    // round 190tc: index 26 of a clip (FL's "Show ghost notes" off)
+    {
+        bool ghosts = false;
+        forEachClip (root, [&] (juce::Array<juce::var>& fields) {
+            if (fields.size() > 26)
+            {
+                ghosts = ghosts || (bool) fields[26];
+                fields.removeRange (26, fields.size() - 26);
+            }
+        });
+        if (ghosts)
+            lost.push_back ({ TR_NOOP ("\"Show ghost notes\" is on again for every Playlist track in this release"), {}, false });
+    }
+
+    // round 190tc: the slots' own names
+    {
+        juce::StringArray named;
+        forEachEffect (root, [&] (juce::DynamicObject& e, const juce::String& where) {
+            if (e.getProperty ("title").toString().isNotEmpty())
+                addOnce (named, where);
+            drop (e, "title");
+        });
+        if (! named.isEmpty())
+            lost.push_back ({ TR_NOOP ("Effect slots show their plugin's name, not the name given to the slot: {0}"), listOf (named), false });
+    }
+
+    // round 190tc: notes of no length on Sampler / audio clip / Layer channels
+    {
+        int sampled = 0;
+        if (auto* patterns = arrayOf (root["patterns"]))
+            for (auto& p : *patterns)
+                if (auto* po = objectOf (p))
+                    if (auto* held = arrayOf (po->getProperty ("heldNotes")))
+                    {
+                        const auto* notes = arrayOf (po->getProperty ("notes"));
+                        juce::Array<juce::var> kept;
+                        for (const auto& at : *held)
+                        {
+                            const auto* note = notes != nullptr && juce::isPositiveAndBelow ((int) at, notes->size()) ? notes->getReference ((int) at).getArray() : nullptr;
+                            const auto rule = note != nullptr && note->size() > 2 ? noLengthRuleOf (root["channels"][(int) (*note)[2]]) : 0;
+                            if (rule == 0)
+                                kept.add (at);
+                            else if (rule == 1 && (note->size() < 9 || ! (bool) (*note)[8])) // (a slide note of no length is one tick either way)
+                                ++sampled;
+                        }
+                        if (kept.size() == held->size())
+                            continue;
+                        if (kept.isEmpty())
+                            po->removeProperty ("heldNotes");
+                        else
+                            po->setProperty ("heldNotes", kept);
+                    }
+        if (sampled > 0)
+            lost.push_back ({ TR_NOOP ("{0} FL step note(s) on Sampler and audio clip channels end after one step (FL lets them sound on)"), juce::String (sampled), true });
+    }
+
+    // round 190sx: LYNX's DirectWave zone record, in any DirectWave state of the project (channels, a Patcher's or a
+    // Layer's instruments)
+    {
+        juce::StringArray zoned;
+        std::function<void (const juce::var&, int)> walk = [&] (const juce::var& v, int depth) {
+            if (depth > 64)
+                return;
+            if (auto* list = arrayOf (v))
+            {
+                for (const auto& item : *list)
+                    walk (item, depth + 1);
+                return;
+            }
+            auto* o = objectOf (v);
+            if (o == nullptr)
+                return;
+            if (o->getProperty ("instrument").toString() == "directwave" && o->hasProperty ("pluginState"))
+            {
+                juce::MemoryOutputStream decoded;
+                if (juce::Base64::convertFromBase64 (decoded, o->getProperty ("pluginState").toString()))
+                {
+                    const auto* bytes = static_cast<const std::uint8_t*> (decoded.getData());
+                    if (auto doc = dw::readDoc (std::vector<std::uint8_t> (bytes, bytes + decoded.getDataSize())))
+                    {
+                        int removed = 0;
+                        std::function<void (std::vector<dw::Node>&)> strip = [&] (std::vector<dw::Node>& nodes) {
+                            for (auto& n : nodes)
+                                if (n.container)
+                                {
+                                    const auto before = n.kids.size();
+                                    if (n.id == 3) // a zone
+                                        n.kids.erase (std::remove_if (n.kids.begin(), n.kids.end(), [] (const dw::Node& k) { return ! k.container && k.id == dw::kLynxZoneRecord; }),
+                                                      n.kids.end());
+                                    removed += (int) (before - n.kids.size());
+                                    strip (n.kids);
+                                }
+                        };
+                        strip (doc->top);
+                        if (removed > 0)
+                        {
+                            const auto state = dw::writeDoc (*doc);
+                            o->setProperty ("pluginState", juce::Base64::toBase64 (state.data(), state.size()));
+                            addOnce (zoned, o->getProperty ("name").toString());
+                        }
+                    }
+                }
+            }
+            for (const auto& p : o->getProperties())
+                if (p.value.isObject() || p.value.isArray())
+                    walk (p.value, depth + 1);
+        };
+        walk (root["channels"], 0);
+        walk (root["mixer"], 0);
+        if (! zoned.isEmpty())
+            lost.push_back ({ TR_NOOP ("DirectWave zones imported as release samples or key switches play as plain zones on note-on: {0}"), listOf (zoned), true });
+    }
+
+    // round 190sy: LYNX's Kick, Snare, Clap and Hat knobs (kept)
+    {
+        juce::StringArray tuned, targeted;
+        std::map<int, juce::String> drums; // channel -> name
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            const auto kind = lynxDrumKind (c.getProperty ("instrument").toString());
+            if (! kind)
+                return;
+            drums[i] = channelName (juce::var (&c), i);
+            ChannelDef def;
+            def.instrument = *kind;
+            for (const auto& v : juce::StringArray::fromTokens (c.getProperty ("modelParams").toString(), " ", ""))
+                def.modelParams.push_back (v.getFloatValue());
+            for (const auto& p : lynxdrums::params (*kind))
+                if (lynxdrums::value (def, p.index) != lynxdrums::defaultValue (*kind, p.index))
+                {
+                    addOnce (tuned, drums[i]);
+                    break;
+                }
+        });
+        if (! drums.empty())
+        {
+            // every target of the project (automation clips, event lanes, MIDI / note links, Remote Control and Smart
+            // Controls mappings): ["channelParam", channel, slot, parameter]
+            std::function<void (const juce::var&, int)> walk = [&] (const juce::var& v, int depth) {
+                if (depth > 64)
+                    return;
+                if (auto* list = arrayOf (v))
+                {
+                    if (list->size() == 4 && (*list)[0].toString() == "channelParam")
+                        if (const auto it = drums.find ((int) (*list)[1]); it != drums.end() && juce::isPositiveAndBelow ((int) (*list)[3], lynxdrums::paramCount))
+                            addOnce (targeted, it->second);
+                    for (const auto& item : *list)
+                        if (item.isObject() || item.isArray())
+                            walk (item, depth + 1);
+                }
+                else if (auto* o = objectOf (v))
+                    for (const auto& p : o->getProperties())
+                        if (p.value.isObject() || p.value.isArray())
+                            walk (p.value, depth + 1);
+            };
+            walk (root, 0);
+        }
+        if (! tuned.isEmpty())
+            lost.push_back ({ TR_NOOP ("LYNX's Kick, Snare, Clap and Hat play their default sound in this release (the knob settings are kept for a newer LYNX): {0}"),
+                              listOf (tuned), true });
+        if (! targeted.isEmpty())
+            lost.push_back ({ TR_NOOP ("Automation and links on the Kick, Snare, Clap and Hat knobs do nothing in this release: {0}"), listOf (targeted), true });
+    }
+
+    // round 190ti (QUEUE item 88): automation of Slicex's masters (FL's plugin parameters 2..7: level, randomness, LFO,
+    // pitch, Mod X / Y; channelParam 2..7 on a Slicex channel) does nothing in 0.1.32: its rack binds no Slicex parameter;
+    // nor does automation of a Slicex channel's PITCH knob (channelPitchParam): 0.1.32's Slicex reads the channel pitch only
+    // when the channel is set up (coordinator, rollup step 25)
+    {
+        std::set<int> slicexChannels;
+        forEachChannel (root, [&] (juce::DynamicObject& c, int i) {
+            if (c.getProperty ("instrument").toString() == "slicex")
+                slicexChannels.insert (i);
+        });
+        juce::StringArray clips;
+        if (auto* automations = arrayOf (root["automations"]))
+            for (const auto& a : *automations)
+                if (const auto t = a["target"]; t.isArray() && t.size() >= 4 && t[0].toString() == "channelParam"
+                                                && slicexChannels.count ((int) t[1]) != 0
+                                                && (((int) t[3] >= 2 && (int) t[3] <= 7) || (int) t[3] == channelPitchParam))
+                    addOnce (clips, a["name"].toString());
+        if (! clips.isEmpty())
+            lost.push_back ({ TR_NOOP ("Automation of Slicex's master knobs (level, randomness, LFO, pitch, Mod X / Y) and of a Slicex channel's PITCH knob does nothing in this release: {0}"),
+                              listOf (clips), true });
+    }
+
+    // round 190tj (issue #358): the Notes window's notes on Playlist tracks, Mixer inserts, markers and clips (one line;
+    // the project notes, FL's Comments, stay)
+    itemNotesFor0132 (root, lost);
+
+    // round 190to (item 96): FL's per-insert effects switch ("effectsOn": false). 0.1.32 has no such switch (it would play
+    // the effects again), so it is written the way 0.1.32 can say it: every slot of the insert switched off (the same
+    // sound there) and the key dropped. A view line names the inserts: switching the effects on again there turns every
+    // slot on (each slot's own switch is not kept).
+    {
+        juce::StringArray off;
+        if (auto* mixer = arrayOf (root["mixer"]))
+            for (int t = 0; t < mixer->size(); ++t)
+                if (auto* m = objectOf ((*mixer)[t]); m != nullptr && m->hasProperty ("effectsOn"))
+                {
+                    if (! (bool) m->getProperty ("effectsOn"))
+                    {
+                        if (auto* fx = arrayOf (m->getProperty ("effects")))
+                            for (auto& e : *fx)
+                                if (auto* eo = objectOf (e))
+                                    eo->setProperty ("on", false);
+                        addOnce (off, insertName (root["mixer"], t));
+                    }
+                    drop (*m, "effectsOn");
+                }
+        if (! off.isEmpty())
+            lost.push_back ({ TR_NOOP ("Inserts with their effects switched off have every effect slot switched off instead (each slot's own switch is not kept): {0}"),
+                              listOf (off), false });
+    }
+}
+
 struct Step
 {
     const char* release;                    // the release this step's output is for
     void (*apply) (juce::var&, Losses&);
 };
 // newest first: a copy for release R runs every step down to R's
-constexpr Step steps[] = { { "0.1.28", toRelease0128 }, { "0.1.27", toRelease0127 } };
+constexpr Step steps[] = { { "0.1.33", toRelease0133 }, { "0.1.32", toRelease0132 }, { "0.1.31", toRelease0131 }, { "0.1.30", toRelease0130 }, { "0.1.28", toRelease0128 }, { "0.1.27", toRelease0127 } };
 } // namespace
+
+// Round 190tj (issue #358, core/ItemNotes.h): the Notes window's notes on Playlist tracks, Mixer inserts, markers and
+// clips ("playlistTrackNotes", mixer "notes", arrangement "markerNotes", "playlistClipNotes" next to each clip list).
+// 0.1.32 skips them, so they are dropped (a copy opened again here shows what 0.1.32 shows) with one view line. The
+// project notes are FL's Comments ("info" "comments"), which every release keeps.
+void itemNotesFor0132 (juce::var& root, std::vector<Loss>& lost)
+{
+    int count = 0;
+    const auto dropRows = [&count] (juce::DynamicObject& o, const char* key) {
+        if (auto* rows = arrayOf (o.getProperty (key)))
+            count += rows->size();
+        drop (o, key);
+    };
+    auto* o = objectOf (root);
+    if (o == nullptr)
+        return;
+    dropRows (*o, "playlistTrackNotes");
+    dropRows (*o, "playlistClipNotes");
+    if (auto* mixer = arrayOf (root["mixer"]))
+        for (auto& m : *mixer)
+            if (auto* t = objectOf (m); t != nullptr && drop (*t, "notes"))
+                ++count;
+    if (auto* arrangements = arrayOf (root["arrangements"]))
+        for (auto& a : *arrangements)
+            if (auto* ao = objectOf (a))
+            {
+                dropRows (*ao, "markerNotes");
+                dropRows (*ao, "playlistClipNotes");
+            }
+    if (auto* rows = arrayOf (root["playlistTrackVersions"]))
+        for (auto& r : *rows)
+            if (auto* versions = arrayOf (r["versions"]))
+                for (auto& v : *versions)
+                    if (auto* vo = objectOf (v))
+                        dropRows (*vo, "playlistClipNotes");
+    if (count > 0)
+        lost.push_back ({ TR_NOOP ("{0} note(s) of the Notes window on Playlist tracks, Mixer inserts, markers and clips are left out (the project notes are kept)"),
+                          juce::String (count), false });
+}
 
 juce::StringArray releases()
 {
@@ -1413,6 +2987,26 @@ Copy forRelease (const juce::String& projectJson, const juce::String& release)
         return copy;
     }
     const auto from = root["savedBy"].toString();
+    // round 190pe (P20): track versions are newer than every release a copy is for. Each track keeps the version it
+    // plays (the copy sounds the same); the others are left out, with the automation curves only their lanes used
+    if (root.hasProperty ("playlistTrackVersions"))
+    {
+        juce::String error;
+        if (auto song = ProjectFile::fromJson (projectJson, error))
+        {
+            if (const auto dropped = trackversions::keepActiveOnly (*song); dropped > 0)
+                copy.lost.push_back ({ TR_NOOP ("{0} track version(s) that are not active are left out: each track keeps the version it plays"),
+                                       juce::String (dropped), false });
+            auto again = juce::JSON::parse (ProjectFile::toJson (*song, false));
+            // (what the song does not hold, e.g. the window layout, stays as it was)
+            for (const auto& p : objectOf (root)->getProperties())
+                if (p.name.toString() != "playlistTrackVersions" && ! objectOf (again)->hasProperty (p.name))
+                    objectOf (again)->setProperty (p.name, p.value);
+            root = again;
+        }
+        else
+            drop (*objectOf (root), "playlistTrackVersions");
+    }
     for (const auto& s : steps)
     {
         s.apply (root, copy.lost);

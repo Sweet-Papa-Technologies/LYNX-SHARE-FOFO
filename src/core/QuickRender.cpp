@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "core/CopyName.h"
 #include "core/Effects.h"
 #include "core/NoteEdit.h"
 
@@ -122,12 +123,7 @@ std::string uniqueChannelName (const Song& song, const std::string& name)
     };
     if (name.empty() || ! taken (name))
         return name;
-    for (int k = 2;; ++k)
-    {
-        auto candidate = name + " #" + std::to_string (k);
-        if (! taken (candidate))
-            return candidate;
-    }
+    return copyname::next (name, taken);
 }
 
 Song makePatternRenderSong (const Song& song, int pattern)
@@ -202,6 +198,31 @@ Result planTrack (const Song& song, int track, bool withGroup, Start start, Plan
     const auto r = finish (song, plan, start == Start::songStart, Result::empty);
     plan.topTrack = track;
     return r;
+}
+
+Result planRange (const Song& song, const std::vector<int>& clips, int topTrack, std::int64_t from, std::int64_t to, Plan& plan)
+{
+    plan = {};
+    if (to <= from)
+        return Result::nothingSelected;
+    for (auto i : clips)
+        if (i >= 0 && i < (int) song.playlist.size())
+        {
+            const auto& c = song.playlist[(std::size_t) i];
+            if (plays (song, c) && ! isAutomation (c) && c.start < to && c.end() > from)
+                plan.clips.push_back (i);
+        }
+    std::sort (plan.clips.begin(), plan.clips.end());
+    plan.clips.erase (std::unique (plan.clips.begin(), plan.clips.end()), plan.clips.end());
+    plan.name = trackName (song, std::max (0, topTrack)) + " (consolidated)";
+    const auto r = finish (song, plan, false, Result::nothingSelected);
+    if (r != Result::ok)
+        return r;
+    plan.timeSelection = true;
+    plan.start = from;
+    plan.end = to;
+    plan.topTrack = std::max (0, topTrack);
+    return Result::ok;
 }
 
 Song makePlanRenderSong (const Song& song, const Plan& plan)

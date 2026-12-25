@@ -1,7 +1,10 @@
 #include "ui/ValueControl.h"
+#include "ui/FlMods.h" // (issue #393: FL's Ctrl role, ⌘ on a Mac, as the texts say)
 
 #include <cmath>
 
+#include "core/KnobWheel.h" // (issue #302, round 190sr)
+#include "core/LayoutStyle.h" // (round 190td)
 #include "core/ValueMath.h"
 #include "ui/AutomationUi.h"
 #include "ui/I18n.h"
@@ -92,6 +95,8 @@ ValueSpec panSpec (const juce::String& name)
     s.minimum = -1.0;
     s.maximum = 1.0;
     s.defaultValue = 0.0;
+    s.flWheelStep = 0.06; // (round 190td: FL's pan knobs, 6 % a notch: captures 190tb C2 / D2; Ctrl as a channel knob's)
+    s.flWheelFine = 2.0 / 3.0;
     s.toText = [] (double v) {
         const auto percent = juce::roundToInt (std::abs (v) * 100.0);
         return percent == 0 ? tr ("Centered") : (v < 0 ? tr ("{0}% left", { juce::String (percent) }) : tr ("{0}% right", { juce::String (percent) }));
@@ -126,6 +131,10 @@ ValueSpec faderSpec (const juce::String& name, double defaultValue)
     s.name = name;
     s.defaultValue = defaultValue;
     s.pixelsForRange = 200.0;
+    // round 190td (item 77, capture 190td F3): FL's mixer fader, 1 % of its 0-125 % a notch, Ctrl about a third of it
+    s.flWheelStep = 1.0 / 125.0;
+    s.flWheelFine = 1.0 / 3.0;
+    s.flWheelStop = (double) unityFader; // (Alt+wheel: 0 %, 100 % = 0 dB, 125 %)
     s.toText = [] (double v) {
         const auto gain = faderGain ((float) v);
         return gain <= 1.0e-5f ? juce::String ("-inf dB") : juce::String (juce::Decibels::gainToDecibels (gain), 1) + " dB";
@@ -183,6 +192,7 @@ ValueSpec digitWheel (ValueSpec spec)
 {
     spec.interval = juce::jmax (1.0, spec.interval);
     spec.wheelPerNotch = 1.0; // (PR #39's field: one insert per notch)
+    spec.digitWheel = true;   // (round 190tv: FL's drag law, Shift and Alt)
     spec.pixelsForRange = digitWheelPixelsPerStep * juce::jmax (1.0, (spec.maximum - spec.minimum) / spec.interval);
     return spec;
 }
@@ -193,11 +203,13 @@ void ValueDrag::begin (const juce::MouseEvent& e, double value)
 {
     startValue = value;
     anchorY = e.position.y;
-    scale = controls::fineScale (e.mods.isCtrlDown(), e.mods.isShiftDown());
+    scale = controls::fineScale (flmods::ctrl (e.mods), e.mods.isShiftDown());
+    digitCtrl = flmods::ctrl (e.mods);
     active = true;
 }
 
 std::function<void (const AutomationTarget&)> onTweak;
+std::function<void (const juce::String&)> onWheelStep;
 
 void reportTweak (const ValueSpec& spec)
 {
@@ -208,7 +220,18 @@ void reportTweak (const ValueSpec& spec)
 double ValueDrag::update (const juce::MouseEvent& e, const ValueSpec& spec)
 {
     reportTweak (spec);
-    const auto nowScale = controls::fineScale (e.mods.isCtrlDown(), e.mods.isShiftDown());
+    if (spec.digitWheel) // round 190tv (FL 2026 live check): a step every 8 px (Ctrl 32), the value rounded half to even
+    {
+        const auto ctrl = flmods::ctrl (e.mods);
+        if (ctrl != digitCtrl) // switching mid-drag: continue from the value shown now
+        {
+            startValue = controls::digitWheelDrag (startValue, anchorY - e.position.y, digitCtrl, spec.minimum, spec.maximum);
+            anchorY = e.position.y;
+            digitCtrl = ctrl;
+        }
+        return controls::digitWheelDrag (startValue, anchorY - e.position.y, ctrl, spec.minimum, spec.maximum);
+    }
+    const auto nowScale = controls::fineScale (flmods::ctrl (e.mods), e.mods.isShiftDown());
 
     if (nowScale != scale) // switching mid-drag: continue from where the value is now
     {
@@ -223,7 +246,7 @@ double ValueDrag::update (const juce::MouseEvent& e, const ValueSpec& spec)
 
 bool isResetClick (const juce::MouseEvent& e) noexcept
 {
-    return e.mods.isMiddleButtonDown() || (e.mods.isLeftButtonDown() && e.mods.isAltDown() && ! e.mods.isCtrlDown());
+    return e.mods.isMiddleButtonDown() || (e.mods.isLeftButtonDown() && e.mods.isAltDown() && ! flmods::ctrl (e.mods));
 }
 
 namespace
@@ -249,26 +272,123 @@ double wheelNotchSize() noexcept
    #endif
 }
 
+namespace
+{
+struct WheelGesture
+{
+    controls::WheelGestureLatch latch;
+    juce::Component::SafePointer<juce::Component> owner; // what the running gesture started on
+    juce::Time lastEvent;
+    juce::Component* lastEventComponent = nullptr;
+};
+
+WheelGesture& wheelGesture() noexcept
+{
+    static WheelGesture g;
+    return g;
+}
+
+// Every wheel event is seen here once (the knob's own handler and the global listener both call it; the second sees the
+// same event time and does nothing).
+void observeWheelGesture (const juce::MouseEvent& e) noexcept
+{
+    auto& g = wheelGesture();
+
+    if (g.lastEvent == e.eventTime && g.lastEventComponent == e.originalComponent)
+        return;
+
+    g.lastEvent = e.eventTime;
+    g.lastEventComponent = e.originalComponent;
+
+    if (g.latch.begins ((double) e.eventTime.toMilliseconds()))
+        g.owner = e.originalComponent;
+}
+
+// The nearest ancestor view that scrolls (the Viewport of a Settings page, the mixer, a plugin editor...).
+juce::Viewport* scrollingViewOf (juce::Component* c)
+{
+    for (auto* vp = c != nullptr ? c->findParentComponentOfClass<juce::Viewport>() : nullptr; vp != nullptr;
+         vp = vp->findParentComponentOfClass<juce::Viewport>())
+        if (vp->canScrollVertically() || vp->canScrollHorizontally())
+            return vp;
+
+    return nullptr;
+}
+
+// A control inside a scrolling view takes the wheel only when the gesture started on it; otherwise the view keeps
+// scrolling (forward: hand the event to the view, for a control that does not bubble it up itself, as a juce::Slider does).
+bool wheelGestureAllows (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel, bool forward)
+{
+    observeWheelGesture (e);
+    auto* c = e.eventComponent;
+    auto* view = scrollingViewOf (c);
+
+    if (view == nullptr)
+        return true; // (not in a scrolling view: the wheel on a knob changes it, as in FL)
+
+    const auto* owner = wheelGesture().owner.getComponent();
+
+    if (owner != nullptr && (owner == c || c->isParentOf (owner)))
+        return true;
+
+    if (forward)
+        view->mouseWheelMove (e.getEventRelativeTo (view), wheel);
+
+    return false;
+}
+
+std::optional<double> wheelValueImpl (double value, const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel, const ValueSpec& spec, bool forward);
+}
+
+bool wheelGestureTakes (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) { return wheelGestureAllows (e, wheel, true); }
+
 std::optional<double> wheelValue (double value, const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel, const ValueSpec& spec)
 {
+    return wheelValueImpl (value, e, wheel, spec, true);
+}
+
+namespace
+{
+std::optional<double> wheelValueImpl (double value, const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel, const ValueSpec& spec, bool forward)
+{
+    if (! wheelGestureAllows (e, wheel, forward))
+        return std::nullopt;
+
     const auto delta = std::abs (wheel.deltaY) >= std::abs (wheel.deltaX) ? wheel.deltaY : -wheel.deltaX;
 
-    if (delta == 0.0f || wheelScrolling())
+    if (delta == 0.0f || wheelScrolling() || ! wheelTurnsKnobs (e))
         return std::nullopt;
 
     const auto notches = (wheel.isReversed ? -1.0 : 1.0) * controls::wheelNotches (delta, wheelNotchSize());
     reportTweak (spec);
+    const auto fineCtrl = flmods::ctrl (e.mods) && knobwheel::ctrlIsFine (knobwheel::mode()); // (#302: Ctrl turns it in "Only with Ctrl")
+    const auto pattern = layoutstyle::current() == layoutstyle::Style::pattern;
+    if (pattern && onWheelStep && notches != 0.0) // round 190tv: FL merges a spin's notches into one undo step
+        onWheelStep (spec.name);
+
+    // round 190tv (FL 2026 live check): FL's number wheel in the Pattern layout: Shift two steps, Ctrl one, Alt the next stop
+    if (spec.digitWheel && pattern)
+        return controls::flDigitWheelValue (value, notches, spec.minimum, spec.maximum, spec.flWheelStop, e.mods.isShiftDown(), e.mods.isAltDown());
+
+    // round 190td (item 77): FL's steps and modifiers in the Pattern layout (Shift x2, Ctrl a fine share, Alt the next stop)
+    if (spec.wheelPerNotch <= 0.0 && layoutstyle::current() == layoutstyle::Style::pattern)
+        return controls::flWheelValue (value, notches, spec.minimum, spec.maximum, spec.flWheelStop,
+                                       spec.flWheelStep > 0.0 ? spec.flWheelStep : 0.05 * (spec.maximum - spec.minimum), spec.flWheelFine,
+                                       controls::flWheelMods (fineCtrl, e.mods.isShiftDown(), e.mods.isAltDown()));
 
     if (spec.wheelPerNotch > 0.0)
     {
-        const auto step = juce::jmax (spec.wheelPerNotch * controls::fineScale (e.mods.isCtrlDown(), e.mods.isShiftDown()), spec.interval);
+        const auto step = juce::jmax (spec.wheelPerNotch * controls::fineScale (fineCtrl, e.mods.isShiftDown()), spec.interval);
         // one step per wheel notch (round 168s: `notches` now counts a click as one notch on every platform; a fast
         // spin that the system sends as one event of several notches moves that many steps)
         return juce::jlimit (spec.minimum, spec.maximum, value + notches * step);
     }
 
-    return controls::wheelValueScaled (value, notches, spec.minimum, spec.maximum, controls::fineScale (e.mods.isCtrlDown(), e.mods.isShiftDown()), spec.interval);
+    return controls::wheelValueScaled (value, notches, spec.minimum, spec.maximum, controls::fineScale (fineCtrl, e.mods.isShiftDown()), spec.interval);
 }
+} // namespace
+
+bool wheelTurnsKnobs (const juce::MouseEvent& e) noexcept { return knobwheel::turns (knobwheel::mode(), flmods::ctrl (e.mods)); }
 
 // --- menu --------------------------------------------------------------------------------------
 
@@ -322,10 +442,10 @@ public:
         g.drawLine ({ base, tip }, 2.5f);
         g.setColour (colour::textPrimary);
         g.setFont (font (type::body, true));
-        g.drawFittedText (spec.text (value), cap.reduced (8.0f).toNearestInt(), juce::Justification::centred, 2, 0.7f);
+        g.drawFittedText (spec.text (value), cap.reduced (8.0f).toNearestInt(), juce::Justification::centred, 2, 1.0f);
         g.setColour (colour::textSecondary);
         g.setFont (font (type::small));
-        g.drawFittedText (spec.name, caption.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+        g.drawFittedText (spec.name, caption.toNearestInt(), juce::Justification::centred, 1, 1.0f);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -476,16 +596,43 @@ public:
         setVisible (true);
         repaint();
 
-        if (transient)
-            startTimer (900);
-        else
-            stopTimer();
+        // issue #299 (round 190ri): the tip is the window's, not the control's — it stays where it was put. It is watched
+        // while it shows: it goes once its control moves (the page scrolled), is hidden (the page or window changed), its
+        // window loses the focus, or — no button held — the pointer is no longer on the control (a drag whose release was
+        // missed left it on screen for good)
+        owner = &over;
+        controlArea = control;
+        shownAt = over.localAreaToGlobal (control);
+        focused = over.getPeer() != nullptr && over.getPeer()->isFocused();
+        hideAt = transient ? juce::Time::getMillisecondCounterHiRes() + 900.0 : 0.0;
+        startTimer (60);
     }
 
     void hide()
     {
         stopTimer();
+        owner = nullptr;
         setVisible (false);
+    }
+
+    // one pass of the watch (the timer's; tests call it); true when it hid the tip
+    bool check()
+    {
+        if (! isVisible())
+            return false;
+        auto* over = owner.getComponent();
+        const auto pointerOff = [over] {
+            const auto pointer = juce::Desktop::getInstance().getMainMouseSource().getScreenPosition().roundToInt();
+            return ! juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown() && ! theme::pointOnVisiblePart (*over, pointer);
+        };
+        if ((hideAt > 0.0 && juce::Time::getMillisecondCounterHiRes() >= hideAt) || over == nullptr || ! over->isShowing()
+            || over->localAreaToGlobal (controlArea) != shownAt || (focused && (over->getPeer() == nullptr || ! over->getPeer()->isFocused()))
+            || (hideAt == 0.0 && pointerOff()))
+        {
+            hide();
+            return true;
+        }
+        return false;
     }
 
     void paint (juce::Graphics& g) override
@@ -508,9 +655,13 @@ public:
     }
 
 private:
-    void timerCallback() override { hide(); }
+    void timerCallback() override { check(); }
 
     juce::String text;
+    juce::Component::SafePointer<juce::Component> owner;
+    juce::Rectangle<int> controlArea, shownAt;
+    bool focused = false;
+    double hideAt = 0.0; // (a flash: when it goes)
 };
 
 // Owns the tip; deleted by JUCE before the message loop goes away.
@@ -544,6 +695,18 @@ void flashValueTip (juce::Component& over, juce::Rectangle<int> control, const j
     valueTip().show (over, control, text, true);
 }
 
+bool checkValueTipNow()
+{
+    auto* holder = ValueTipHolder::instance();
+    return holder != nullptr && holder->tip.check();
+}
+
+bool valueTipShown()
+{
+    auto* holder = ValueTipHolder::instance();
+    return holder != nullptr && holder->tip.isVisible();
+}
+
 void hideValueTip()
 {
     if (auto* holder = ValueTipHolder::instance())
@@ -553,7 +716,7 @@ void hideValueTip()
 // --- hints -------------------------------------------------------------------------------------
 
 void drawFittingText (juce::Graphics& g, const juce::String& text, juce::Rectangle<float> area, juce::Justification just, juce::Font font,
-                      float minHeight, float room, float minScale)
+                      float minHeight, float room)
 {
     room = juce::jmax (area.getWidth(), room);
     auto width = juce::GlyphArrangement::getStringWidth (font, text);
@@ -572,7 +735,7 @@ void drawFittingText (juce::Graphics& g, const juce::String& text, juce::Rectang
               : just.testFlags (juce::Justification::right) ? area.withLeft (area.getRight() - w)
                                                             : area.withSizeKeepingCentre (w, area.getHeight());
     }
-    g.drawFittedText (text, box.toNearestInt(), just, 1, minScale);
+    g.drawFittedText (text, box.toNearestInt(), just, 1, 1.0f);
 }
 
 void setHint (juce::Component& c, const juce::String& text, bool hasMenu, bool automatable)
@@ -675,7 +838,8 @@ void configure (juce::Slider& s)
 // sliders that show no value of their own get the floating read-out
 bool wantsValueTip (juce::Slider& s)
 {
-    return s.getTextBoxPosition() == juce::Slider::NoTextBox;
+    // (issue #299, round 190ri: a slider showing JUCE's own value bubble — setPopupDisplayEnabled — gets no second one)
+    return s.getTextBoxPosition() == juce::Slider::NoTextBox && s.getCurrentPopupDisplay() == nullptr;
 }
 
 // `scale` = controls::fineScale: 1 plain, fineFactor with Ctrl, ultraFineFactor with Ctrl+Shift
@@ -704,7 +868,7 @@ struct SliderContract final : juce::MouseListener
             return;
 
         configure (*s);
-        setFine (*s, controls::fineScale (e.mods.isCtrlDown(), e.mods.isShiftDown()));
+        setFine (*s, controls::fineScale (flmods::ctrl (e.mods), e.mods.isShiftDown()));
         juce::Component::SafePointer<juce::Slider> safe (s);
         auto set = [safe] (double v) {
             if (safe != nullptr)
@@ -724,7 +888,7 @@ struct SliderContract final : juce::MouseListener
     {
         if (auto* s = sliderOf (e.eventComponent); takesContract (s))
         {
-            setFine (*s, controls::fineScale (e.mods.isCtrlDown(), e.mods.isShiftDown()));
+            setFine (*s, controls::fineScale (flmods::ctrl (e.mods), e.mods.isShiftDown()));
             if (wantsValueTip (*s) && ! e.mods.isPopupMenu())
                 showValueTip (*s, s->getLocalBounds(), s->getTextFromValue (s->getValue()));
         }
@@ -742,12 +906,13 @@ struct SliderContract final : juce::MouseListener
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
     {
+        observeWheelGesture (e); // (every wheel event, over a control or not: where the gesture started)
         auto* s = sliderOf (e.eventComponent);
 
         if (! takesContract (s) || ! s->isEnabled() || ! s->getProperties().contains (configuredProperty))
             return;
 
-        if (const auto v = wheelValue (s->getValue(), e, wheel, sliderSpec (*s)))
+        if (const auto v = wheelValueImpl (s->getValue(), e, wheel, sliderSpec (*s), false)) // (a juce::Slider bubbles the wheel to its view itself)
         {
             s->setValue (*v, juce::sendNotificationSync);
             if (wantsValueTip (*s))
@@ -822,6 +987,21 @@ Hint hintFor (juce::Component* component, juce::Point<int> position)
     }
 
     return {};
+}
+
+void sendWheelForTests (juce::Component& target, juce::Point<float> position, juce::int64 ms, const juce::MouseWheelDetails& wheel)
+{
+    const auto time = juce::Time (ms);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const juce::MouseEvent e (source, position, juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &target, &target, time, position, time, 0, false);
+
+    if (contract() != nullptr)
+    {
+        contract()->mouseMove (e);
+        contract()->mouseWheelMove (e, wheel);
+    }
+
+    target.mouseWheelMove (e, wheel);
 }
 
 void installSliderContract()

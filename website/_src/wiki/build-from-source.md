@@ -12,6 +12,8 @@ LYNX SHARE is written in C++20 with JUCE 8 and built with CMake. The source is a
 3. Configure with `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`.
 4. Build with `cmake --build build`.
 
+To build only the app, add `-DLYNX_BUILD_TESTS=OFF -DLYNX_BUILD_TOOLS=OFF` when you configure and build with `cmake --build build --target LYNX`. The first skips the test programs, the second the developer tools. `-DLYNX_LTO=OFF` also shortens the link, but the program is a little slower.
+
 The dependencies on Ubuntu 24.04:
 
 ```
@@ -99,7 +101,7 @@ The report ends with `result=OK`. More options are on the [Command line](/wiki/c
 - Run only one `build-windows-zig.sh` at a time. Two Zig builds at once can hang. For parallel builds in separate worktrees, give each its own cache with `ZIG_GLOBAL_CACHE_DIR` and `ZIG_LOCAL_CACHE_DIR`.
 - Some engines read built-in sounds and tables from your own FL Studio installation. Nothing from FL Studio is in the repository.
 - Part of the documentation in `docs/` is still in Portuguese. It is being translated.
-- If you distribute a modified version, including as a network service, the licence requires you to publish its source under the same licence.
+- If you distribute a modified version, including as a network service, the license requires you to publish its source under the same license.
 
 ## Related
 

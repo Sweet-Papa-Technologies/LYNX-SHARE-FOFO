@@ -1,4 +1,9 @@
 #include "ui/AudioEditor.h"
+#include "ui/KeyText.h" // round 190uv (issue #393)
+#include "core/EditorGestures.h" // (issue #290, round 190sv: gesture::pinchZoomFactor)
+#include "engine/SafeWrite.h"
+
+#include "core/TransientNav.h" // round 190on (P8)
 #include "ui/AudioEditorTools.h"
 #include "ui/AudioToMidi.h"
 #include "ui/PolyEditor.h"
@@ -15,6 +20,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include "core/ClipEnvelope.h"
+#include "core/CopyName.h"
 #include "core/AudioCapture.h"
 #include "core/AudioEditTools.h"
 #include "core/AutoWarp.h"
@@ -49,6 +55,7 @@
 #include "ui/Icons.h"
 #include "ui/Theme.h"
 #include "ui/ToolWindow.h"
+#include "core/KeyMap.h"
 #include "ui/NativeChild.h"
 #include "ui/WindowOwner.h"
 
@@ -68,11 +75,7 @@ bool& clickFreeEditing()
 
 // round 190ld (DP-58, owner decision PL2): FL Edison's wheel (zoom; Shift+wheel scrolls) by default; View › "Wheel
 // scrolls (LYNX)" switches every audio editor of the session to LYNX's earlier mapping (wheel scrolls, Ctrl+wheel zooms)
-bool& wheelScrollsLynx()
-{
-    static bool on = false;
-    return on;
-}
+bool& wheelScrollsLynx() { return audioEditorWheelScrollsLynx(); }
 
 // one clipboard for every editor window (copy in one, paste in another); Tools › Clipboard saves it (round 181b)
 ae::Audio& clipboard()
@@ -302,14 +305,15 @@ class AudioEditor final : public juce::Component,
 public:
     AudioEditor (AudioEngine& e, Source s) : engine (e), source (std::move (s))
     {
+        lastActive = this; // (round 190on, P8: the editor the transient keys go to when none has the focus)
         auto setupIcon = [this] (IconButton& b, const juce::String& tip) {
             b.setFlat (true);
             b.setTooltip (tip);
             addAndMakeVisible (b);
         };
         setupIcon (menuButton, tr ("Menu: file, edit, tools, regions, view"));
-        setupIcon (undoButton, tr ("Undo") + " (Ctrl+Z)");
-        setupIcon (redoButton, tr ("Redo") + " (Ctrl+Y)");
+        setupIcon (undoButton, tr ("Undo") + " (" + ui::keytext::chordText ("Ctrl+Z") + ")"); // (issue #393: ⌘Z on a Mac)
+        setupIcon (redoButton, tr ("Redo") + " (" + ui::keytext::chordText ("Ctrl+Y") + ")");
         setupIcon (historyButton, tr ("Undo history"));
         setupIcon (recordButton, tr ("Record") + " (R)");
         setupIcon (recordMenuButton, tr ("What and when to record"));
@@ -515,6 +519,9 @@ public:
 
     ~AudioEditor() override
     {
+        if (lastActive == this)
+            lastActive = nullptr;
+        subscribeStripLevel (false); // (round 190oa)
         if (slotMode())
         {
             // the plugin goes on without its window: a recording continues (AudioEngine::pumpEdisonRecordings), the audio stays in the slot
@@ -957,6 +964,57 @@ public:
         syncAxis();
         repaint();
     }
+    // --- round 190on (research190oe P8): Tab to transient (core/TransientNav.h) ---------------------------------------------
+    static inline AudioEditor* lastActive = nullptr;
+
+    // The cursor (or, with `extend`, the selection's edge) to the next / previous attack — the transient ticks the warp
+    // lane shows; a file with none stops at its markers', regions' and own ends. False: no audio.
+    bool moveToTransient (int direction, bool extend)
+    {
+        const auto frames = doc.audio.frames();
+        if (frames <= 0 || ! (doc.audio.sampleRate > 0.0))
+            return false;
+        findWarpAttacks();
+        std::vector<std::int64_t> attacks, fallback { 0, frames };
+        for (const auto a : warpAttacks)
+            attacks.push_back ((std::int64_t) std::llround (a * doc.audio.sampleRate));
+        for (const auto& m : doc.markers)
+        {
+            fallback.push_back (m.start);
+            if (m.isRegion())
+                fallback.push_back (m.end);
+        }
+        const auto stops = transientnav::frameStops (std::move (attacks), std::move (fallback));
+        std::int64_t shown = cursor;
+        if (extend)
+        {
+            const transientnav::Range now { selection.start, selection.end };
+            const auto next = transientnav::extend (now, cursor, stops, direction);
+            if (next == now)
+                return true;
+            selection = { next.from, next.to };
+            shown = direction > 0 ? next.to : next.from;
+        }
+        else
+        {
+            const auto from = selection.empty() ? cursor : (direction > 0 ? selection.end : selection.start);
+            const auto to = transientnav::step (stops, from, direction);
+            if (! to)
+                return true;
+            setCursor (*to);
+            shown = *to;
+        }
+        if (frameToX ((double) shown) < (float) waveArea.getX() || frameToX ((double) shown) > (float) waveArea.getRight())
+        {
+            viewStart = unitOfFrame ((double) shown) - (double) waveArea.getWidth() * fpp * 0.5;
+            clampView();
+        }
+        repaint();
+        return true;
+    }
+    std::int64_t cursorForTests() const noexcept { return cursor; }
+    ae::Range selectionForTests() const noexcept { return selection; }
+
     void findWarpAttacks()
     {
         if (warpAttacksOf == doc.audio.channels.data() && ! warpAttacks.empty())
@@ -1571,9 +1629,17 @@ public:
             }
         };
 
+        thresholdStrip = {};
         if (full)
         {
             auto panel = area.removeFromTop (panelHeight).reduced (8, 6);
+            // round 190oa (DP-59, capture 190oa C10): FL's narrow input meter at the top panel's far right, "Click to set
+            // noise threshold" (an Edison slot: the level the On input / Input recording waits for)
+            if (slotMode())
+            {
+                thresholdStrip = panel.removeFromRight (14);
+                panel.removeFromRight (8);
+            }
             // the tool grid at the right: 2 rows x 9, 36 x 28, 4 px apart (the edit tools sit in the small row)
             const auto gridTools = n - editTools;
             const auto rows = 2, columns = juce::jmax (toolColumns, (gridTools + rows - 1) / rows);
@@ -1714,6 +1780,7 @@ public:
             g.drawEllipse (ring, 1.0f);
         }
         paintStrip (g);
+        paintThresholdStrip (g);
 
         paintRuler (g);
         paintClipLane (g);
@@ -1742,12 +1809,87 @@ public:
         paintInfo (g);
     }
 
+    // --- round 190oa (DP-59): the input meter that sets the noise threshold -------------------------------------
+    juce::Rectangle<int> thresholdStrip;
+    float stripLevel = 0.0f; // the slot's input peak (falling), linear
+    int stripKey = -1;       // the slot's level subscription (ProcessTimes::levelWanted)
+    static constexpr float stripFloorDb = -60.0f;
+    float stripGainAt (int y) const
+    {
+        const auto r = thresholdStrip.toFloat().reduced (0.0f, 2.0f);
+        const auto db = stripFloorDb * juce::jlimit (0.0f, 1.0f, ((float) y - r.getY()) / juce::jmax (1.0f, r.getHeight()));
+        return juce::Decibels::decibelsToGain (db, stripFloorDb - 1.0f);
+    }
+    float stripY (float gain) const
+    {
+        const auto r = thresholdStrip.toFloat().reduced (0.0f, 2.0f);
+        const auto db = juce::jlimit (stripFloorDb, 0.0f, juce::Decibels::gainToDecibels (gain, stripFloorDb));
+        return r.getY() + r.getHeight() * db / stripFloorDb;
+    }
+    void paintThresholdStrip (juce::Graphics& g) const
+    {
+        if (thresholdStrip.isEmpty())
+            return;
+        const auto r = thresholdStrip.toFloat();
+        g.setColour (theme::colour::bg0);
+        g.fillRect (r);
+        if (stripLevel > 1.0e-4f)
+        {
+            g.setColour (theme::colour::meterLow);
+            g.fillRect (r.reduced (3.0f, 0.0f).withTop (stripY (stripLevel)).withBottom (r.getBottom() - 2.0f));
+        }
+        g.setColour (theme::colour::warning);
+        g.fillRect (juce::Rectangle<float> (r.getX(), stripY (shownNoiseThreshold()) - 1.0f, r.getWidth(), 2.0f));
+        g.setColour (theme::colour::border);
+        g.drawRect (r, 1.0f);
+    }
+    void subscribeStripLevel (bool on)
+    {
+        auto* times = engine.getProcessTimes();
+        if (times == nullptr)
+            return;
+        if (on && stripKey < 0)
+            if (const auto [t, i] = slotPlace(); t >= 0)
+                if (const auto key = t * maxEffectSlots + i; key >= 0 && (std::size_t) key < times->levelWanted.size())
+                {
+                    stripKey = key;
+                    times->levelWanted[(std::size_t) key].fetch_add (1, std::memory_order_relaxed);
+                }
+        if (! on && stripKey >= 0)
+        {
+            times->levelWanted[(std::size_t) stripKey].fetch_sub (1, std::memory_order_relaxed);
+            stripKey = -1;
+        }
+    }
+    void stripTick()
+    {
+        if (thresholdStrip.isEmpty())
+            return;
+        subscribeStripLevel (true);
+        auto* times = engine.getProcessTimes();
+        if (times == nullptr || stripKey < 0)
+            return;
+        const auto peak = times->slotLevels[(std::size_t) stripKey * 2].exchange (0.0f, std::memory_order_relaxed);
+        const auto next = juce::jmax (peak, stripLevel * 0.85f);
+        if (std::abs (stripY (next) - stripY (stripLevel)) >= 1.0f || (next < 1.0e-4f) != (stripLevel < 1.0e-4f))
+            repaint (thresholdStrip);
+        stripLevel = next < 1.0e-4f ? 0.0f : next;
+    }
+
     // --- mouse ----------------------------------------------------------------------------------------------
     void mouseDown (const juce::MouseEvent& e) override
     {
         if (e.eventComponent == &sendButton)
         {
             sendDragged = false;
+            return;
+        }
+        lastActive = this;
+        if (e.eventComponent == this && thresholdStrip.contains (e.getPosition()) && e.mods.isLeftButtonDown()) // round 190oa (DP-59)
+        {
+            noiseThreshold = -1.0f; // (the slot's own threshold, as FL's one noise threshold)
+            setSlotParam (edisonfx::noiseThreshold, juce::jlimit (0.0f, 1.0f, stripGainAt (e.y)));
+            repaint();
             return;
         }
         if (e.eventComponent == &scrubButton)
@@ -2076,7 +2218,15 @@ public:
 
     // round 190ld (DP-59): FL's hint bar over the waveform (capture 190ld F30, fl-edison-hint-F30/F30b): the time under the
     // mouse as "s:ms" ("0:500") and the level at the mouse's height in dB and linear ("-18.34dB 0.12")
-    ui::Hint hintAt (juce::Point<int>) override { return waveHintAt (getMouseXYRelative()); }
+    ui::Hint hintAt (juce::Point<int>) override
+    {
+        if (const auto at = getMouseXYRelative(); thresholdStrip.contains (at)) // round 190oa (DP-59): FL's hint
+        {
+            const auto gain = stripGainAt (at.y);
+            return { tr ("Click to set noise threshold"), juce::String (juce::Decibels::gainToDecibels (gain, -100.0f), 1) + "dB " + juce::String (gain, 2), false, false };
+        }
+        return waveHintAt (getMouseXYRelative());
+    }
 
     // (--details190ldshot: the hint at a point given as fractions of the waveform area)
     ui::Hint waveHintForSnapshot (float fx, float fy) const
@@ -2121,13 +2271,24 @@ public:
         }
     }
 
+    // issue #290 (round 190sv): a touchpad pinch zooms around the pointer (fingers apart: closer)
+    void mouseMagnify (const juce::MouseEvent& e, float scale) override
+    {
+        if (! doc.audio.empty())
+            zoomAround ((float) e.x, 1.0 / gesture::pinchZoomFactor (scale));
+    }
+
     // --- keys -----------------------------------------------------------------------------------------------
     bool keyPressed (const juce::KeyPress& k) override
     {
         const auto ctrl = k.getModifiers().isCtrlDown() || k.getModifiers().isCommandDown();
         const auto shift = k.getModifiers().isShiftDown();
         const auto c = juce::CharacterFunctions::toLowerCase (k.getTextCharacter());
-        const auto code = k.getKeyCode();
+        // round 190rz: X11 hands JUCE a Ctrl+letter as the lower-case key ('z') with a control character as its text
+        // (0x1A), so on Linux none of the Ctrl+letter keys below matched: Ctrl+Z went on to the main window and undid the
+        // PROJECT's last step (it removed the channel being edited), Ctrl+A / C / X / V / S did the main window's. The
+        // letter is read upper-case, as the key map reads it (Windows already sends it so).
+        const auto code = keys::letterOfKeyCode (k.getKeyCode()) != 0 ? keys::letterOfKeyCode (k.getKeyCode()) : k.getKeyCode();
 
         if (warpMode && warpSelected > 0 && (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey))
         {
@@ -2265,7 +2426,7 @@ public:
         const auto whole = range.start == 0 && range.end == doc.audio.frames();
         const auto file = folder.getNonexistentChildFile (safeTitle() + (whole ? " (edit)" : " (part)"), ".wav");
         const auto bytes = ae::encodeWav (part, bits);
-        if (! file.replaceWithData (bytes.data(), bytes.size()))
+        if (! safewrite::replaceWithData (file, bytes.data(), bytes.size()))
         {
             setStatus (tr ("Could not write {0}", { file.getFullPathName() }), true);
             return {};
@@ -3237,7 +3398,7 @@ private:
             }
             g.setFont (valueFont);
             g.setColour (colour::textPrimary);
-            g.drawFittedText (value, r.withTrimmedTop (11), j, 1, 0.8f);
+            g.drawFittedText (value, r.withTrimmedTop (11), j, 1, 1.0f);
         };
         const auto has = ! doc.audio.empty();
         const auto bitsText = juce::String (fileBits > 0 ? fileBits : bits == ae::WavFormat::int16 ? 16 : bits == ae::WavFormat::int24 ? 24 : 32);
@@ -3965,7 +4126,7 @@ private:
             if (! file.existsAsFile())
             {
                 file.getParentDirectory().createDirectory();
-                file.replaceWithText (juce::String::fromUTF8 (lastScript.source.c_str()), false, false, "\n");
+                safewrite::replaceWithText (file, juce::String::fromUTF8 (lastScript.source.c_str()), false, false, "\n");
             }
             lastScript.file = file;
             lastScript.key = file.getFullPathName();
@@ -4741,7 +4902,7 @@ private:
     bool writeWav (const juce::File& file, ae::WavFormat format)
     {
         const auto bytes = ae::encodeWav (doc, format);
-        if (! file.replaceWithData (bytes.data(), bytes.size()))
+        if (! safewrite::replaceWithData (file, bytes.data(), bytes.size()))
         {
             setStatus (tr ("Could not write {0}", { file.getFullPathName() }), true);
             return false;
@@ -4843,7 +5004,7 @@ private:
                                       const auto name = names[i].empty() ? self->safeTitle() + " " + juce::String (i + 1).paddedLeft ('0', 2)
                                                                          : juce::File::createLegalFileName (juce::String::fromUTF8 (names[i].c_str()));
                                       const auto bytes = ae::encodeWav (part, self->bits);
-                                      written += fc.getResult().getNonexistentChildFile (name, ".wav").replaceWithData (bytes.data(), bytes.size()) ? 1 : 0;
+                                      written += safewrite::replaceWithData (fc.getResult().getNonexistentChildFile (name, ".wav"), bytes.data(), bytes.size()) ? 1 : 0;
                                   }
                                   self->setStatus (tr ("{0} files written", { juce::String (written) }), false);
                               });
@@ -4932,7 +5093,7 @@ private:
         folder.createDirectory();
         const auto file = folder.getNonexistentChildFile (safeTitle() + " (part)", ".wav");
         const auto bytes = ae::encodeWav (part, bits);
-        if (! file.replaceWithData (bytes.data(), bytes.size()))
+        if (! safewrite::replaceWithData (file, bytes.data(), bytes.size()))
         {
             setStatus (tr ("Could not write {0}", { file.getFullPathName() }), true);
             return;
@@ -5337,6 +5498,7 @@ private:
                 placeNextTake (doc.audio.frames());
             }
         }
+        stripTick(); // (round 190oa, DP-59)
         if (slotMode() && session != nullptr)
         {
             const auto* fx = slotDef();
@@ -6090,7 +6252,9 @@ private:
         auto copy = doc.markers[(std::size_t) index];
         if (copy.name.empty())
             copy.name = (copy.isRegion() ? tr ("Region") : tr ("Marker")).toStdString();
-        copy.name += " #2";
+        copy.name = copyname::next (copy.name, [this] (const std::string& name) {
+            return std::any_of (doc.markers.begin(), doc.markers.end(), [&name] (const auto& m) { return m.name == name; });
+        });
         copy.keyNum = -1;
         if (! copy.isRegion()) // (a marker cloned "as region": to the next marker, else to the end)
         {
@@ -6744,7 +6908,9 @@ juce::PopupMenu AudioEditor::mainMenu()
         repaint();
     });
     juce::PopupMenu precision;
-    for (int size : { 512, 1024, 2048, 4096, 8192 })
+    // round 190ta (the 0.1.33 REA gap-hunt): FL's eight sizes, 64 to 8192 bands (rea190bk/areas/sampleeditor.tsv
+    // sampleeditor-0252..0259); a view setting, nothing saved
+    for (int size : { 128, 256, 512, 1024, 2048, 4096, 8192, 16384 })
         precision.addItem (tr ("{0} bands", { juce::String (size / 2) }), true, fftSize == size, [this, size] {
             fftSize = size;
             repaint();
@@ -7188,6 +7354,29 @@ juce::PopupMenu audioEditorMainMenuForSnapshot (juce::Component& component)
     return editor != nullptr ? editor->mainMenu() : juce::PopupMenu();
 }
 
+// round 190on (P8): the transient keys go to the audio editor that has the focus, else to the one used last (a window or
+// the Clip-launch Clip View) while it is on screen
+bool audioEditorTransient (int direction, bool extend)
+{
+    AudioEditor* target = nullptr;
+    if (auto* focused = juce::Component::getCurrentlyFocusedComponent())
+        target = dynamic_cast<AudioEditor*> (focused) != nullptr ? dynamic_cast<AudioEditor*> (focused) : focused->findParentComponentOfClass<AudioEditor>();
+    if (target == nullptr && AudioEditor::lastActive != nullptr && AudioEditor::lastActive->isShowing())
+        target = AudioEditor::lastActive;
+    return target != nullptr && target->moveToTransient (direction, extend);
+}
+
+bool audioEditorTransientForSnapshot (juce::Component& component, int direction, bool extend, std::int64_t& cursor, std::int64_t& selStart, std::int64_t& selEnd)
+{
+    auto* editor = dynamic_cast<AudioEditor*> (&component);
+    if (editor == nullptr || ! editor->moveToTransient (direction, extend))
+        return false;
+    cursor = editor->cursorForTests();
+    selStart = editor->selectionForTests().start;
+    selEnd = editor->selectionForTests().end;
+    return true;
+}
+
 juce::StringArray audioEditorMenuForSnapshot (juce::Component& component)
 {
     juce::StringArray lines;
@@ -7287,5 +7476,10 @@ void selectAudioEditorRangeForTest (juce::Component& editor, audioedit::Range ra
 {
     if (auto* e = dynamic_cast<AudioEditor*> (&editor))
         e->selectForSnapshot (range, false);
+}
+bool& audioEditorWheelScrollsLynx()
+{
+    static bool on = false;
+    return on;
 }
 } // namespace lynx

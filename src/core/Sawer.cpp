@@ -6,6 +6,8 @@
 // DLL's, so contraction stays off. Clean-room: behaviour described in our own words; no Image-Line code.
 
 #include "core/Sawer.h"
+#include "core/Utf8Path.h"
+#include "core/NativeData.h"
 #include "core/ModelParams.h"
 #include "core/HostSlide.h"
 
@@ -2521,6 +2523,8 @@ public:
         {
             tablePath = channel.samplePath;
             table = tablePath.empty() ? std::vector<float> {} : sawerReadTable (tablePath);
+            if (table.empty() && ! tablePath.empty()) // LYNX's own cycle: asked for, or FL's is not on this computer (round 190rh)
+                table = nativedata::sawCycle();
         }
         loadedState = channel.pluginState;
         loadedPoly = mp;
@@ -2796,14 +2800,17 @@ bool sawerSetValue (ChannelDef& c, const EngineParam& p, float raw)
 Table sawerModelTable() { return { &sawerParams(), &sawerValue, &sawerSetValue }; }
 } // namespace modelparams
 
-std::vector<float> sawerReadTable (const std::string& path)
+std::vector<float> sawerReadTable (const std::string& saved)
 {
-    std::ifstream in (path, std::ios::binary);
+    if (nativedata::isOwn (saved))
+        return {};
+    const auto path = nativedata::locate (saved); // (round 190rh: FL at another place of this computer)
+    std::ifstream in (upath::fromUtf8 (path), std::ios::binary);
     if (! in)
     {
         auto p = path;
         std::replace (p.begin(), p.end(), '\\', '/');
-        in.open (p, std::ios::binary);
+        in.open (upath::fromUtf8 (p), std::ios::binary);
     }
     if (! in)
         return {};
