@@ -322,6 +322,15 @@
 #       deeper tree made Clip-launch's Arrangement +9 % slower before this). Equal keys stay JUCE's equal keys.
 #    Both caches are pure functions of their keys, so the pixels are the same; the memory is a few MB at most.
 #
+# 470. (round 191j, issue #532: 0.1.34 aborted at every start on a CachyOS PC, "munmap_chunk(): invalid pointer" / "malloc():
+#    invalid size (unsorted)" in the Browser's indexer thread; numbers from 470 given by the coordinator) Linux / BSD only,
+#    juce_core/native/juce_CommonFile_linux.cpp: DirectoryIterator made each name with String (CharPointer_UTF8 (d_name)),
+#    which sizes the copy by the characters it decodes but copies the raw bytes. A name that is not valid UTF-8 (Latin-1 /
+#    CP1252 from another system; 0xE0 'a-grave' + ASCII decodes as the text's end) wrote past its heap block: every folder
+#    listing that met one (the Browser's indexer at start-up, the file browser, plugin folders) corrupted the heap. Such
+#    names are now skipped (JUCE could not open them anyway; LYNX's macOS listing already skipped them), the others made
+#    with their length. Reproduced with the 0.1.34 release on Arch (glibc 2.44) and in the self-test (round191j).
+
 # Used by CMake (lynx_patch_juce on the fetched JUCE) and by scripts/build-windows-zig.sh, which runs this file with
 # `cmake -DJUCE_DIR=<a copy of JUCE's juce_gui_basics module> -P cmake/LynxPatchJuce.cmake`.
 
@@ -545,6 +554,13 @@ function(lynx_patch_juce_file file)
         lynx_juce_fix("display language read once" "LYNX patch (round 190gr): the display language"
             "    String language = SystemStats::getDisplayLanguage();"
             "    // LYNX patch (round 190gr): the display language, read once (it was the OS call at every shaped text)|NL|    String language = [] { static const String once = SystemStats::getDisplayLanguage(); return once; }();")
+    elseif(file MATCHES "juce_CommonFile_linux.cpp$")
+        lynx_juce_fix("directory names that are not UTF-8: skipped (fix 470)" "LYNX patch (round 191j, fix 470, issue #532): a name"
+            "                if (fnmatch (wildcardUTF8, de->d_name, FNM_CASEFOLD) == 0)|NL|                {|NL|                    filenameFound = CharPointer_UTF8 (de->d_name);"
+            "                // LYNX patch (round 191j, fix 470, issue #532): a name that is not valid UTF-8 (a Latin-1 or CP1252 name made by|NL|                // another system: \"Voila take.wav\" with the byte 0xE0 for its a-grave) is skipped, as LYNX's macOS listing skips it. String's raw-pointer|NL|                // constructor sizes the copy by the characters it decodes but copies the raw bytes, so such a name wrote past|NL|                // the end of its heap block (0xE0 + ASCII decodes as the end of the text: the whole rest went past it); the|NL|                // corrupted heap aborted LYNX at start-up in the Browser's indexer. JUCE could not open such a file anyway.|NL|                if (fnmatch (wildcardUTF8, de->d_name, FNM_CASEFOLD) == 0 && lynxIsValidUtf8Name (de->d_name))|NL|                {|NL|                    filenameFound = String::fromUTF8 (de->d_name, (int) strlen (de->d_name));")
+        lynx_juce_fix("directory names that are not UTF-8: the check (fix 470)" "LYNX patch (round 191j, fix 470, issue #532): RFC 3629"
+            "private:|NL|    String parentDir, wildCard;|NL|    DIR* dir;"
+            "    // LYNX patch (round 191j, fix 470, issue #532): RFC 3629 UTF-8 (no overlong forms, no surrogates, nothing past U+10FFFF)|NL|    static bool lynxIsValidUtf8Name (const char* name) noexcept|NL|    {|NL|        auto* p = reinterpret_cast<const unsigned char*> (name);|NL||NL|        while (*p != 0)|NL|        {|NL|            const auto c = *p;|NL||NL|            if (c < 0x80)|NL|            {|NL|                ++p;|NL|                continue;|NL|            }|NL||NL|            int extra = 0;|NL|            unsigned char low = 0x80, high = 0xbf;|NL||NL|            if (c >= 0xc2 && c <= 0xdf)       extra = 1;|NL|            else if (c >= 0xe0 && c <= 0xef)  { extra = 2; low = c == 0xe0 ? 0xa0 : 0x80; high = c == 0xed ? 0x9f : 0xbf; }|NL|            else if (c >= 0xf0 && c <= 0xf4)  { extra = 3; low = c == 0xf0 ? 0x90 : 0x80; high = c == 0xf4 ? 0x8f : 0xbf; }|NL|            else                              return false;|NL||NL|            if (p[1] < low || p[1] > high) // (the text's end fails here too)|NL|                return false;|NL||NL|            for (int i = 2; i <= extra; ++i)|NL|                if ((p[i] & 0xc0) != 0x80)|NL|                    return false;|NL||NL|            p += extra + 1;|NL|        }|NL||NL|        return true;|NL|    }|NL||NL|private:|NL|    String parentDir, wildCard;|NL|    DIR* dir;")
     elseif(file MATCHES "juce_Messaging_windows.cpp$")
         lynx_juce_fix("dispatch hook" "LYNX patch (issue #32): the message dispatch hook"
             "CheckEventBlockedByModalComps isEventBlockedByModalComps = nullptr;"
@@ -832,6 +848,10 @@ function(lynx_patch_juce juce_dir)
     lynx_patch_juce_file("${juce_dir}/modules/juce_audio_processors/format_types/juce_VST3Common.h")
     lynx_patch_juce_file("${juce_dir}/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp")
     lynx_patch_juce_file("${juce_dir}/modules/juce_events/native/juce_Messaging_windows.cpp")
+    # (Linux / BSD only: the file is compiled there only; a macOS, Windows or zig script run leaves it alone)
+    if(UNIX AND NOT APPLE AND NOT CMAKE_SCRIPT_MODE_FILE)
+        lynx_patch_juce_file("${juce_dir}/modules/juce_core/native/juce_CommonFile_linux.cpp") # (fix 470)
+    endif()
     # (Windows only, so a Linux or macOS configure never rewrites it in a JUCE checkout that others share)
     if(WIN32 OR CMAKE_SCRIPT_MODE_FILE)
         lynx_patch_juce_file("${juce_dir}/modules/juce_gui_basics/native/juce_FileChooser_windows.cpp")

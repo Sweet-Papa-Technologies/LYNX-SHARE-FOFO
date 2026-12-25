@@ -1,4 +1,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
+#if JUCE_LINUX
+ #include <fcntl.h> // (folderListingSkipsNamesThatAreNotUtf8)
+ #include <unistd.h>
+#endif
 #include "engine/AraHost.h"
 #include "engine/FileSort.h"
 #include "platform/Paths.h"
@@ -6032,6 +6036,9 @@ private:
             dir.deleteRecursively();
         }
 
+        juce::String folderNamesDetail;
+        const auto folderNamesOk = folderListingSkipsNamesThatAreNotUtf8 (folderNamesDetail);
+
         // Online Sessions (round 168a): a project sent as a .lynxpack (one sample used twice is stored once, the uids
         // survive), a stand-in rendered through an ExportJob, the guest's part sent back and merged by the host
         juce::String sessionResult = "ERROR";
@@ -8201,7 +8208,7 @@ private:
         const auto exportFormatsResult = lynx::shortexport::formatsCheck(); // AIFF and M4A (owner decision D5)
         juce::LookAndFeel::setDefaultLookAndFeel (&lookBefore);
         const auto ok = editorsResult.startsWith ("OK") && ! faultResult.startsWith ("ERROR") && stemsResult == "OK" && exportFormatsResult.startsWith ("OK")
-                        && mixerBasics == "OK" && fontsResult == "OK" && paintCachesResult.startsWith ("OK") && picturesResult == "OK" && audioOk && projectOk && trackModes122Ok && richOk && hwOutOk && hostKeysOk && pluginLevelsOk && flp168jOk && clipFades180dOk && blocksOk && takeoverOk && compOk && polyOk && latencyOk && preSendOk && lowLatencyOk && previewInTimeOk && substituteOk && patcherOk && rackResult == "OK" && nativesOk && undoOk && projectSaveOk && recordOk && recordUndoOk && cancelRecordOk && midiOk && packageOk
+                        && mixerBasics == "OK" && fontsResult == "OK" && paintCachesResult.startsWith ("OK") && picturesResult == "OK" && audioOk && projectOk && trackModes122Ok && richOk && hwOutOk && hostKeysOk && pluginLevelsOk && flp168jOk && clipFades180dOk && blocksOk && takeoverOk && compOk && polyOk && latencyOk && preSendOk && lowLatencyOk && previewInTimeOk && substituteOk && patcherOk && rackResult == "OK" && nativesOk && undoOk && projectSaveOk && folderNamesOk && recordOk && recordUndoOk && cancelRecordOk && midiOk && packageOk
                         && sessionResult == "OK" && liveResult.startsWith ("OK")
                         && wavpack != "ERROR" && effectsOk && driverPanel == "OK" && deviceChange.startsWith ("OK") && exportParity.startsWith ("OK") && exportLive.startsWith ("OK") && midiHotplug.startsWith ("OK") && midiOutPorts.startsWith ("OK") && metronomeOk && artResult == "OK" && effectParamsResult == "OK"
                         && sidechainResult == "OK" && lanesResult == "OK" && arrange190cgResult == "OK" && livescr190drResult == "OK" && livewf190efResult == "OK" && livewf190emResult == "OK" && versionsResult == "OK" && pluginsOffResult == "OK" && missingFilesResult == "OK"
@@ -8252,6 +8259,7 @@ private:
                << "midi=" << (midiOk ? "OK" : "ERROR") << "\n"
                << "package=" << (packageOk ? "OK" : "ERROR") << "\n"
                << "projectSave=" << (projectSaveOk ? "OK" : "ERROR") << "\n"
+               << "folderNames=" << (folderNamesOk ? "OK " : "ERROR ") << folderNamesDetail << "\n"
                << "online_session=" << sessionResult << "\n"
                << "live_session=" << liveResult << "\n"
                << "wavpack=" << wavpack << "\n"
@@ -13394,6 +13402,51 @@ private:
         report.replaceWithText (text);
         setApplicationReturnValue (failures == 0 ? 0 : 1);
         quit();
+    }
+
+    // Linux: a folder that holds names which are not valid UTF-8 (Latin-1 / CP1252 names from another system) is listed
+    // without them, the other names whole. JUCE's listing wrote past the end of a heap block for such a name and LYNX ended
+    // seconds after its start, in the Browser's indexer (upstream issue #532; cmake/LynxPatchJuce.cmake, fix 470).
+    static bool folderListingSkipsNamesThatAreNotUtf8 (juce::String& detail)
+    {
+       #if JUCE_LINUX
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("lynx-selftest-names-" + juce::Uuid().toString());
+        dir.createDirectory();
+        const std::string base = dir.getFullPathName().toStdString() + "/";
+        // (0xE0 + ASCII decoded as the text's end, so the rest of the name went past the block: a long one goes far past it)
+        const std::string bad[] = { "Voil\xe0 take 01 (very long name, far past the decoded part of it).wav", "\x80 euro folder", "Caf\xe9.wav",
+                                    "\xc0\x80 overlong.wav", "\xed\xa0\x80 surrogate.wav", "\xf4\x90\x80\x80 past U+10FFFF.wav", "cut \xe1\x80" };
+        const std::string good[] = { "ok.wav", "Voil\xc3\xa0 take.wav", "\xe2\x82\xac euro.wav", "\xf0\x9f\x8e\xb5 note.wav" };
+        int made = 0;
+        const auto make = [&base] (const std::string& name) {
+            const auto fd = ::open ((base + name).c_str(), O_CREAT | O_WRONLY, 0644);
+            return fd >= 0 && ::close (fd) == 0;
+        };
+        juce::StringArray expected, names;
+        for (const auto& name : bad)
+            made += make (name) ? 1 : 0;
+        for (const auto& name : good)
+        {
+            made += make (name) ? 1 : 0;
+            expected.add (juce::String::fromUTF8 (name.data(), (int) name.size()));
+        }
+        for (int pass = 0; pass < 20; ++pass) // (the overflow did not always abort at once)
+        {
+            names.clear();
+            for (const auto& f : dir.findChildFiles (juce::File::findFilesAndDirectories, false, "*"))
+                names.add (f.getFileName());
+        }
+        names.sort (false);
+        expected.sort (false);
+        for (const auto& name : bad) // (JUCE does not see these, so it could not delete the folder)
+            ::unlink ((base + name).c_str());
+        dir.deleteRecursively();
+        detail = juce::String (made) + " files made, listed: " + names.joinIntoString (" | ");
+        return made == (int) (std::size (bad) + std::size (good)) && names == expected;
+       #else
+        detail = "not checked (Linux only)";
+        return true;
+       #endif
     }
 
     // --savetest: File › Save writes the project file on a thread of its own (MainComponent::saveProjectTo). A project
