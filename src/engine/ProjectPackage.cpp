@@ -1,5 +1,7 @@
 #include "platform/Paths.h"
 #include "engine/ProjectPackage.h"
+#include "engine/SafeWrite.h"
+#include "ui/I18n.h"
 
 #include "core/MissingFiles.h"
 #include "core/ProjectSafety.h"
@@ -46,18 +48,10 @@ bool exportZip (const Song& song, const juce::String& projectName, const juce::F
     builder.addEntry (new juce::MemoryInputStream (json.toRawUTF8(), json.getNumBytesAsUTF8(), true), 9, name + ProjectFile::extension,
                       juce::Time::getCurrentTime());
 
-    juce::TemporaryFile temp (zip);
+    // (engine/SafeWrite.h: checked before the swap; a full disk left a cut file that "saved")
+    if (juce::String why; ! safewrite::writeWith (zip, [&builder] (juce::OutputStream& out) { return builder.writeToStream (out, nullptr); }, why))
     {
-        juce::FileOutputStream out (temp.getFile());
-        if (! out.openedOk() || ! builder.writeToStream (out, nullptr))
-        {
-            error = "could not write " + zip.getFullPathName();
-            return false;
-        }
-    }
-    if (! temp.overwriteTargetFileWithTemporary())
-    {
-        error = "could not write " + zip.getFullPathName();
+        error = tr ("Not written: {0}. {1} was not changed.", { tr (why), zip.getFileName() });
         return false;
     }
     return true;
