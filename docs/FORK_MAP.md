@@ -54,6 +54,12 @@ LYNX has two complementary audio recording paths:
 
 ---
 
+### C. Saving a Project (merged from both sides at upstream 0.1.34)
+- `MainComponent::writeProjectInBackground` writes the `.lynx` file on a worker thread (upstream's `SaveJob`) through the checked writer `src/engine/SafeWrite.h`: a full disk or a lost drive leaves the old file as it was.
+- Kept from the fork: the toolbar says "Saving...", the project stays modified until the file is on disk, and whatever needs a finished save (a second save, *Save new version*, *Save changes?*) waits in `afterSaving()` without holding the window. `finishPendingSave()` is the blocking variant. `--savetest` checks all of this.
+
+---
+
 ## 4. Plugin Catalog, Pickers & Mixer Effect Menus
 
 | File | Responsibility |
@@ -138,6 +144,8 @@ Every reference to upstream infrastructure, URLs, and identifiers audited in Pha
 | `src/ui/SettingsPages.cpp` (line 426) | `https://github.com/Ka1-S/LYNX-SHARE/issues/new` | Repointed to `https://github.com/Sweet-Papa-Technologies/LYNX-SHARE-FOFO/issues/new`. |
 | `PRIVACY.md`, `SECURITY.md`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/config.yml` | `lynx-share.com`, `relay.lynx-share.com`, `Ka1-S/LYNX-SHARE` | Updated privacy policy to reflect disabled crash/relay endpoints and repointed all repository/issue/advisory URLs to `Sweet-Papa-Technologies/LYNX-SHARE-FOFO`. |
 | `.github/workflows/release.yml` (`sign`, `store` jobs) | SignPath signing (`vars.SIGNPATH_ENABLED == 'true'`) and Microsoft Store submission (`store`) | Disabled `sign` (`if: false`) and `store` (`if: false`) jobs while keeping build, self-test, package, and release jobs intact. |
+| `.github/workflows/macos-app.yml` (upstream 0.1.34: `x86_64`, `arm64` and `universal` jobs), called by `release.yml` | Unsigned universal app | Kept upstream's split (the fork's single macOS job took 4 h; GitHub stops a job at 6 h). The fork's certificate import, signing, notarising and keychain cleanup are steps of the `universal` job; `release.yml` passes the six Apple secrets by name, all optional. |
+| `scripts/make-sbom.sh`, `scripts/fetch-onnxruntime.sh` (0.1.34) | SBOM namespace and download location; ONNX Runtime from upstream's release files | SBOM names this repository. The runtime comes from Microsoft (GitHub, then NuGet); upstream's copy is only the last fallback. |
 | `resources/installer/LYNX.nsi`, `resources/LYNX.rc`, `resources/LYNX-bridge32.rc`, `resources/linux/com.lynx_share.LYNX.appdata.xml` | `URLInfoAbout`, `Comments`, AppStream `homepage`/`bugtracker`/`vcs-browser`/`screenshots` pointing to `Ka1-S/LYNX-SHARE` and `lynx-share.com` | Repointed to `Sweet-Papa-Technologies/LYNX-SHARE-FOFO`; preserved `Ka1-S` copyright notices in `.rc` files. |
 | `scripts/package-macos.sh`, `scripts/package-linux.sh`, `scripts/appimage-update-lib.sh`, `tools/ci-round-build.sh` | `Ka1-S/LYNX-SHARE`, `zsync\|https://lynx-share.com/update/...` | Repointed repo URLs to `Sweet-Papa-Technologies/LYNX-SHARE-FOFO`; cleared `UPDATE_INFO` / `UPDATE_ADDRESS` pointing to `lynx-share.com`. |
 | `CMakeLists.txt`, `LICENSE`, `THIRD_PARTY.md`, `src/plugin/Vst3Entry.cpp`, `src/plugin/ClapEntry.cpp` | `Copyright (C) 2026 Ka1-S`, author/vendor attribution | Preserved intact per AGPL-3.0 license and attribution ground rules. |
