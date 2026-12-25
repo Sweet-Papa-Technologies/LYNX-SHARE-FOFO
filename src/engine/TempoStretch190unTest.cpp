@@ -668,7 +668,9 @@ juce::String AudioEngine::tempoStretch190unSelfTest (const std::function<void (c
             TempoDevice::recording = false;
             const auto gap = longestSilenceMs (out, settledAt, TempoDevice::captured.load());
             say ("info: without the resume the clip was silent " + ms (gap) + " after its new stretch came in (" + ms (b.settleMs) + " after the changes)");
-            check ("before the fix's resume: the playing clip went silent when its channel was built from the new stretch", gap >= 500.0, ms (gap));
+            // (SPT fork: the live-edit sync, RackRenderer::syncLiveEdits, starts a playing Playlist clip again by itself after
+            // any edit, so here it plays on without the resume too; upstream, which has no such sync, is silent here)
+            check ("without the resume: the live-edit sync starts the playing clip again", gap < 30.0, ms (gap));
             engine.stop();
         }
         TempoDevice::capture = nullptr;
