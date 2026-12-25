@@ -153,7 +153,10 @@ public:
             if (auto& entry = entries[(std::size_t) k]; entry.channel == channel)
                 entry.end = std::min (entry.end, clock + offsetTicks);
     }
-    void shortenInactiveSongNotes (const Song& song, double loopStart, double offsetTicks) noexcept;
+    // `launched`: the pattern clips the launchers play now (the clip grid, Performance mode): their notes go on, whatever the
+    // Playlist holds.
+    void shortenInactiveSongNotes (const Song& song, double loopStart, double offsetTicks, const Clip* const* launched = nullptr,
+                                   int launchedCount = 0) noexcept;
     // channels inserted, removed or moved: from[c] = the old index of channel c (−1 = a new channel)
     void moveChannels (const std::vector<int>& from) noexcept;
     int sounding() const noexcept { return count; }

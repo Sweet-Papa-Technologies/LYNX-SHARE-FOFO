@@ -414,7 +414,8 @@ void ScheduledNotes::process (EventBuffer& events, int numSamples, double tps) n
     clock += numSamples * tps;
 }
 
-void ScheduledNotes::shortenInactiveSongNotes (const Song& song, double loopStart, double offsetTicks) noexcept
+void ScheduledNotes::shortenInactiveSongNotes (const Song& song, double loopStart, double offsetTicks, const Clip* const* launched,
+                                               int launchedCount) noexcept
 {
     const auto zoneEnd = song.performanceZoneEnd();
     for (int k = 0; k < count; ++k)
@@ -432,6 +433,11 @@ void ScheduledNotes::shortenInactiveSongNotes (const Song& song, double loopStar
             entry.end = std::min (entry.end, clock + offsetTicks);
             continue;
         }
+        auto playsLaunched = false; // (a launched clip's note: its clip is not one of the Playlist's)
+        for (int i = 0; i < launchedCount && ! playsLaunched; ++i)
+            playsLaunched = launched[i]->pattern == entry.pattern && launched[i]->track == entry.track && launched[i]->uid == entry.clipUid;
+        if (playsLaunched)
+            continue;
         auto active = false;
         if (entry.clipUid != 0)
         {

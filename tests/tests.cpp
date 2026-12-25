@@ -18203,3 +18203,5 @@ TEST (live_playback_reactivity)
         CHECK (renderBlocks (8) > 0.01f);
     }
 }
+
+#include "LaunchedClipEditsTests.inc" // SPT fork: edits while launched clips play

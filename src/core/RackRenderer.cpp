@@ -7860,8 +7860,28 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
         }
     }
 
+    // What the launchers play now (the clip grid, Performance mode's zone) is not among the Playlist's clips below: an edit
+    // leaves it alone. The launchers' players leave out a clip that was muted or removed, so that one still stops here.
+    const auto forLaunched = [this] (auto&& fn) {
+        if (runningLauncher != nullptr)
+            for (int i = 0; i < runningLauncher->player.virtualCount(); ++i)
+                fn (runningLauncher->player.virtualClip (i).clip, launcher::slotKeyBase + (std::size_t) runningLauncher->player.virtualClip (i).slot);
+        if (perfRunning)
+            for (int i = 0; i < perfPlayer.virtualCount(); ++i)
+                fn (perfPlayer.virtualClip (i).clip, perfPlayer.virtualClip (i).playlistIndex);
+    };
+    int launchedPatterns = 0;
+    forLaunched ([&] (const Clip& clip, std::size_t) {
+        if (clip.kind == ClipKind::pattern && launchedPatterns < (int) launchedPatternClips.size())
+            launchedPatternClips[(std::size_t) launchedPatterns++] = &clip;
+    });
+    // a track a launched clip has taken: its Playlist clips are silent until it is given back (which starts them itself)
+    const auto holds = [] (const auto& mask, int track) { return track >= 0 && (std::size_t) track < mask.size() && mask[(std::size_t) track]; };
+    const auto taken = [&] (int track) { return runningLauncher != nullptr && holds (runningLauncher->player.taken(), track); };
+    const auto givenBack = [&] (int track) { return runningLauncher != nullptr && holds (runningLauncher->player.givenBack(), track); };
+
     // 4. Shorten any ScheduledNotes entries whose track, clip, or channel became inactive/muted
-    scheduledNotes->shortenInactiveSongNotes (song, loopStart, 0.0);
+    scheduledNotes->shortenInactiveSongNotes (song, loopStart, 0.0, launchedPatternClips.data(), launchedPatterns);
 
     // 5. Audio clips: reconcile active audio clips crossing loopStart with each audioClip channel's voices
     for (int ch = 0; ch < numCh && ch < numInst; ++ch)
@@ -7882,7 +7902,7 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
             const auto& clip = song.playlist[i];
             if (clip.kind != ClipKind::audio || clip.channel != ch || clip.length <= 0)
                 continue;
-            if (clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd)
+            if (clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd || taken (clip.track))
                 continue;
             if (loopStart > (double) clip.start && loopStart < (double) clip.end())
             {
@@ -7893,7 +7913,8 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
                 const auto key = on.key;
                 const auto clipRem = (float) (((double) clip.end() - loopStart) / tps);
                 if (! inst.rekeyAndSyncClipVoice (key, clip.uid, clip.track, clip.gain, clipRem, on.fadeIn, on.fadeOut, on.fadeShape,
-                                                  on.fadeInTension, on.fadeOutTension))
+                                                  on.fadeInTension, on.fadeOutTension)
+                    && ! givenBack (clip.track)) // (the launcher starts it in this block)
                 {
                     // (a clip that starts sounding mid-way)
                     on.type = NoteEvent::Type::on;
@@ -7915,6 +7936,10 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
                     activeKeys[(std::size_t) activeKeyCount++] = audioClipKey (i);
             }
         }
+        forLaunched ([&] (const Clip& clip, std::size_t index) {
+            if (clip.kind == ClipKind::audio && clip.channel == ch && activeKeyCount < (int) activeKeys.size())
+                activeKeys[(std::size_t) activeKeyCount++] = audioClipKey (index);
+        });
         inst.stopClipVoicesExcept (activeKeys.data(), activeKeyCount);
     }
 
@@ -7957,7 +7982,11 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
                     }
             }
         }
-        if (! stillActive)
+        // (a launched clip that shares the id or holds the track keeps its voices)
+        auto launchedToo = prev.uid == 0 && taken (prev.track);
+        for (int i = 0; i < launchedPatterns && ! launchedToo; ++i)
+            launchedToo = prev.uid != 0 && launchedPatternClips[(std::size_t) i]->uid == prev.uid;
+        if (! stillActive && ! launchedToo)
         {
             for (int ch = 0; ch < numCh && ch < numInst; ++ch)
                 if (state.instruments[(std::size_t) ch] != nullptr && ! foreignChannel (ch)) // (audio clip channels: their notes, as in step 3)
@@ -7975,7 +8004,8 @@ void RackRenderer::syncLiveEdits (const RackState& state, double startTick, int 
         for (std::size_t clipIdx = 0; clipIdx < song.playlist.size(); ++clipIdx)
         {
             const auto& clip = song.playlist[clipIdx];
-            if (clip.kind != ClipKind::pattern || clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd || clip.length <= 0)
+            if (clip.kind != ClipKind::pattern || clip.muted || song.isTrackMuted (clip.track) || clip.start < zoneEnd || clip.length <= 0
+                || taken (clip.track) || givenBack (clip.track))
                 continue;
             if (! (loopStart > (double) clip.start && loopStart < (double) clip.end()))
                 continue;

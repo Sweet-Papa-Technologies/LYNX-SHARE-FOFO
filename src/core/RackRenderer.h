@@ -1083,6 +1083,8 @@ private:
     };
     std::array<ActivePatternClip, 256> activePatternClips {};
     int activePatternClipCount = 0;
+    // the pattern clips the launchers play in this block, for syncLiveEdits (a member: too large for the audio thread's stack)
+    std::array<const Clip*, launcher::Player::maxVirtual + perf::Player::maxVirtual> launchedPatternClips {};
     void syncLiveEdits (const RackState& state, double startTick, int numSamples, double tps, bool wrap) noexcept;
     void updateActiveTracking (const RackState& state, bool playing, double startTick, int numSamples, double tps, bool wrap) noexcept;
     bool playTruncatedOnTransport = true, resetPluginsOnTransport = false;
