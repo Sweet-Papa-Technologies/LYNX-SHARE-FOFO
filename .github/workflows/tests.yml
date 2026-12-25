@@ -195,6 +195,21 @@ jobs:
           cat opencopy/opencopy.txt
           grep -q '^result=OK' opencopy/opencopy.txt
 
+      # File › Save: the file is written on a worker while the window answers; the project stays modified until it is on disk,
+      # a second save waits its turn, and the file is byte for byte what the JSON writer gives
+      - name: Save while editing
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bin=build/LYNX_artefacts/Release/LYNX; run=(xvfb-run -a)
+          else
+            bin=build/LYNX_artefacts/Release/LYNX.app/Contents/MacOS/LYNX; run=()
+          fi
+          mkdir -p savetest
+          LYNX_TEST_MODE=1 LYNX_PROFILE_DIR="$PWD/savetest/profile" "${run[@]}" "$bin" --savetest "$PWD/savetest/savetest.txt" || true
+          cat savetest/savetest.txt
+          grep -q '^result=OK' savetest/savetest.txt
+
       # Round perfgate190id (community slice B12): the big-project performance gate on the synthetic projects
       # (core/PerfProjects.h): audio CPU per block size, load / rebuild time, memory, .lynx save / load, open time and
       # paint per frame of every view, against tests/perf/baseline-ci-ubuntu.json (scripts/perf-gate.sh; times are
