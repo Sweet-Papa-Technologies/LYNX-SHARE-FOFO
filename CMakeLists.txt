@@ -800,7 +800,8 @@ if(LYNX_BUILD_APP)
     add_executable(lynx_remote_project_tests
         tests/RemoteProjectControlTests.cpp
         src/engine/RemoteProjectDocument.cpp
-        src/engine/ProjectFile.cpp)
+        src/engine/ProjectFile.cpp
+        tests/TrEnglish.cpp) # (ProjectFile.cpp's tr())
     target_include_directories(lynx_remote_project_tests PRIVATE src)
     target_compile_definitions(lynx_remote_project_tests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0
         JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
