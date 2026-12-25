@@ -3,7 +3,8 @@
 # (folder with install.sh for a per-user install). Both carry the .desktop entry, the icon and the .lynx file type.
 #
 # usage: scripts/package-linux.sh <LYNX binary> <label> <output folder> [Demo.lynx]
-# Variables: APPIMAGETOOL (path to appimagetool; downloaded into ~/opt when missing), ARCH (default x86_64)
+# Variables: APPIMAGETOOL (path to appimagetool; downloaded into ~/opt when missing), ARCH (default x86_64; aarch64 for
+# the Linux arm64 build, made on an arm64 machine: appimagetool runs on the machine that packages)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,7 +23,11 @@ PKG="$WORK/$NAME"
 mkdir -p "$PKG"
 install -m 755 "$BIN" "$PKG/LYNX"
 strip --strip-unneeded "$PKG/LYNX" 2> /dev/null || true
-./scripts/fetch-onnxruntime.sh linux "$PKG"
+case "$ARCH" in
+    x86_64) ./scripts/fetch-onnxruntime.sh linux "$PKG" ;;
+    aarch64) ./scripts/fetch-onnxruntime.sh linux-aarch64 "$PKG" ;;
+    *) echo "package-linux: unknown ARCH '$ARCH' (x86_64 or aarch64)" >&2; exit 1 ;;
+esac
 install -m 644 resources/linux/lynx.desktop resources/linux/lynx-mime.xml LICENSE THIRD_PARTY.md PRIVACY.md "$PKG/"
 ./scripts/collect-licenses.sh "$PKG/licenses"   # third-party licence texts (round 190nk)
 install -m 644 resources/lynx_icon_256.png "$PKG/lynx.png"
@@ -54,21 +59,24 @@ exec "$here/usr/bin/LYNX" "$@"
 EOF
 chmod 755 "$APPDIR/AppRun"
 
-TOOL="${APPIMAGETOOL:-$HOME/opt/appimagetool-$APPIMAGETOOL_VERSION-x86_64.AppImage}"
-RUNTIME="${APPIMAGERUNTIME:-$HOME/opt/runtime-x86_64}"
+HOST_ARCH="$(uname -m)"
+TOOL="${APPIMAGETOOL:-$HOME/opt/appimagetool-$APPIMAGETOOL_VERSION-$HOST_ARCH.AppImage}"
+RUNTIME="${APPIMAGERUNTIME:-$HOME/opt/runtime-$ARCH}"   # (the package's architecture, not the machine's)
+case "$HOST_ARCH" in aarch64) TOOL_ASSET=184558934 ;; *) TOOL_ASSET=184558942 ;; esac   # (appimagetool 1.9.0's files)
+case "$ARCH" in aarch64) RUNTIME_ASSET=657373827 ;; *) RUNTIME_ASSET=326011592 ;; esac
 AUTH_ARGS=()
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 [[ -n "$TOKEN" ]] && AUTH_ARGS=(-H "Authorization: Bearer $TOKEN")
 if [[ ! -x "$TOOL" ]]; then
     mkdir -p "$(dirname "$TOOL")"
-    curl -fsSL -H "Accept: application/octet-stream" "${AUTH_ARGS[@]}" --retry 5 --retry-delay 5 --retry-all-errors -o "$TOOL" "https://api.github.com/repos/AppImage/appimagetool/releases/assets/184558942" \
-        || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-x86_64.AppImage"
+    curl -fsSL -H "Accept: application/octet-stream" "${AUTH_ARGS[@]}" --retry 5 --retry-delay 5 --retry-all-errors -o "$TOOL" "https://api.github.com/repos/AppImage/appimagetool/releases/assets/$TOOL_ASSET" \
+        || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/$APPIMAGETOOL_VERSION/appimagetool-$HOST_ARCH.AppImage"
     chmod +x "$TOOL"
 fi
 if [[ ! -f "$RUNTIME" ]]; then
     mkdir -p "$(dirname "$RUNTIME")"
-    curl -fsSL -H "Accept: application/octet-stream" "${AUTH_ARGS[@]}" --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNTIME" "https://api.github.com/repos/AppImage/type2-runtime/releases/assets/326011592" \
-        || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNTIME" "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
+    curl -fsSL -H "Accept: application/octet-stream" "${AUTH_ARGS[@]}" --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNTIME" "https://api.github.com/repos/AppImage/type2-runtime/releases/assets/$RUNTIME_ASSET" \
+        || curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o "$RUNTIME" "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$ARCH"
 fi
 # no FUSE needed to run the tool itself (containers, CI)
 # update information (Gear Lever, AppImageUpdate): a fixed address on lynx-share.com, no GitHub API (issue #48: its

@@ -1,5 +1,5 @@
 ---
-source: 7db9a73959
+source: df14a107f8
 ---
 Ci sono due modi per lavorare a un progetto con altre persone, e tutti e due sono sotto `File › Sessione online`. Un pacchetto è un file che invii a un amico, il quale ti rimanda una parte. Non richiede rete, account né server. Una sessione live collega tutti via internet attraverso il relay di LYNX SHARE, e ogni modifica arriva a tutti. In un progetto possono partecipare fino a 4 persone, te compreso.
 
@@ -69,7 +69,7 @@ Il menu `File › Sessione online` ha questi comandi mentre una sessione è in c
 | `Chiudi sessione live` | Per l'host. Tutti escono e il codice smette di funzionare |
 | `Lascia sessione live` | Per un ospite. La tua parte del progetto resta con te |
 
-In `Persone e permessi...`, ogni persona ha uno di quattro ruoli: `I propri canali, pattern, insert e righe`, `Le proprie parti + tempo e impostazioni del progetto`, `Tutto` o `Solo ascolto (nessuna modifica)`. Disattivare un permesso non elimina mai nulla.
+In `Persone e permessi...`, ogni persona ha uno di quattro ruoli: `I propri canali, pattern, insert e righe`, `Le proprie parti + tempo e impostazioni del progetto`, `Tutto` o `Solo ascolto (nessuna modifica)`. Disattivare un permesso non elimina mai nulla. La quinta scelta, `Rimuovi dalla sessione`, toglie la persona dalla sessione. Per impostazione predefinita la sessione riceve allora un nuovo codice d'invito per chi si unisce da quel momento, e chi è ancora dentro continua; `Mantieni lo stesso codice` mantiene il vecchio.
 
 ## Plugin che gli altri non hanno
 
@@ -108,7 +108,8 @@ Una sessione live si collega solo finché ne fai parte. Tutto passa dal relay `r
 ## Da sapere
 
 - `Solo la propria parte` è una cortesia tra musicisti, non una protezione dalla copia. Il pacchetto è un normale zip.
-- Entrambe le parti dovrebbero usare la stessa versione di LYNX SHARE. Il riepilogo del pacchetto avvisa quando differiscono.
+- Tutti in una sessione dovrebbero usare LYNX SHARE 0.1.33. Un ospite con la 0.1.32 può entrare e modificare, ma suona con gli effetti attivi un insert i cui effetti sono spenti, e non mostra le tracce fissate né le note di tracce e insert; il lato con la 0.1.33 mostra un avviso per aggiornare. In una sessione ospitata con la 0.1.32, l'interruttore degli effetti, le tracce fissate e le note di un ospite con la 0.1.33 non restano. Un ospite con la 0.1.31.x mantiene inoltre il proprio tempo e le proprie impostazioni del progetto, e l'host ne viene informato. Il riepilogo del pacchetto avvisa quando le versioni differiscono.
+- Non ancora condivisi in una sessione dal vivo: i VCA, il volume principale, i modulatori, la griglia di clip, i groove, le istantanee del mix e l'aspetto del Master. Una modifica a uno di essi resta sul tuo computer, e un suggerimento lo dice la prima volta.
 - Un ospite la cui connessione cade si riconnette da solo e mantiene le sue modifiche.
 - Se LYNX SHARE dell'host si chiude durante una sessione, al successivo avvio viene offerto di riprenderla e gli ospiti si riconnettono da soli.
 - Se LYNX SHARE di un ospite si chiude durante una sessione, al successivo avvio ti chiede se rientrare. `Rientra` ti riporta dentro come la stessa persona, con la tua parte e tutto ciò che avevi cambiato. Funziona per 12 ore.

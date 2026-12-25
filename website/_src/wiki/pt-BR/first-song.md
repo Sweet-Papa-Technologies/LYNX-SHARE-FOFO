@@ -1,18 +1,18 @@
 ---
-source: de4ead4a7a
+source: 727036bba8
 ---
 Esta página percorre uma vez o caminho inteiro: um pattern de bateria, uma melodia, um arranjo, uma mixagem e um arquivo exportado. Cada parte tem um link para a página que cobre a janela correspondente por completo. Se você não ouvir nada em algum ponto, veja [Configuração de áudio](/wiki/audio-setup/).
 
 ## Fazer um pattern de bateria
 
-1. Escolha `Arquivo › Novo a partir de modelo › Vazio`. O projeto começa com cinco canais, Kick, Clap, Hat, Snare e Synth, e nenhum step.
+1. Escolha `Arquivo › Novo`, deixe `Padrão` selecionado na janela `Novo projeto` e clique em `Criar`. O projeto começa com cinco canais, Kick, Clap, Hat, Snare e Synth, e nenhum step. (`Arquivo › Novo a partir de modelo › Vazio` é, em vez disso, o projeto vazio do FL Studio: um canal Sampler e mais nada.)
 2. Pressione `F6` se o [Channel Rack](/wiki/channel-rack/) não estiver aparecendo.
 3. Clique em alguns steps na linha do Kick. Arrastar desenha vários, e o clique com o botão direito apaga.
 4. Pressione `Space`. O transporte está no modo Pattern, então o pattern toca em loop. Pressione `Space` de novo para parar.
 5. Dê às linhas Clap, Hat e Snare os seus próprios steps.
 6. Pressione `F2` para nomear e colorir o pattern.
 
-Para adicionar um som que não está lá, clique na caixa `+ adicionar canal` sob a última linha e escolha um instrumento no menu. Para usar um sample seu, abra o [Browser](/wiki/browser/) com `Alt+F8`, clique em um arquivo de áudio para ouvi-lo e dê um clique duplo para adicioná-lo como novo canal.
+Para adicionar um som que não está lá, clique na caixa `+ adicionar canal` sob a última linha e escolha um instrumento no menu. Para usar um sample seu, abra o [Browser](/wiki/browser/) com `Alt+F8`, clique em um arquivo de áudio para ouvi-lo e arraste-o para o Channel Rack para adicioná-lo como novo canal.
 
 ## Escrever uma melodia
 
@@ -34,17 +34,17 @@ Para adicionar um som que não está lá, clique na caixa `+ adicionar canal` so
 
 ## Mixar e adicionar um efeito
 
-1. Pressione `F9` para mostrar o [Mixer](/wiki/mixer/). Os cinco canais iniciais já tocam pelos inserts 1 a 5, e um canal adicionado pelo menu `+ adicionar canal` usa um insert livre. O número na caixa de rota do canal, no Channel Rack, diz qual.
+1. Pressione `F9` para mostrar o [Mixer](/wiki/mixer/). Uma trilha do Mixer também se chama insert. Os cinco canais iniciais já tocam pelos inserts 1 a 5 (as faixas da Playlist só guardam clipes, então a faixa 1 da Playlist não é o insert 1), e um canal adicionado pelo menu `+ adicionar canal` toca no Master (a caixa de rota dele mostra `---`), como no FL Studio. O número na caixa de rota do canal, no Channel Rack, diz qual.
 2. Para mover canais para inserts livres só deles, selecione-os no Channel Rack e pressione `Ctrl+L`. Cada insert recebe o nome e a cor do canal.
 3. Arraste o fader de um insert para definir o nível.
-4. Clique em um insert para selecioná-lo. O painel de efeitos à direita mostra os dez slots dele.
+4. Clique em um insert para selecioná-lo. O painel de efeitos à direita mostra os slots de efeito dele (dez linhas, e a lista rola).
 5. Clique em um slot vazio e escolha um efeito. Clique no nome do slot para mostrar ou ocultar a janela do efeito. A luz do slot faz o bypass do efeito.
 
 ## Exportar a música
 
 ![A janela de exportação: intervalo e cauda à esquerda, formato, profundidade de bits e taxa de amostragem à direita, opções de mixagem abaixo](/assets/img/wiki/export.webp)
 
-1. Pressione `Ctrl+S` e salve o projeto primeiro.
+1. Pressione `Ctrl+S` e salve o projeto primeiro. O primeiro salvamento de um projeto novo abre a janela Salvar como, como no FL Studio: um nome, um local, `Criar nova pasta do projeto` e `Copiar os samples usados para a pasta do projeto`. `Pular` abre a janela de arquivos no lugar dela.
 2. Escolha `Arquivo › Exportar › Arquivo Wave...`. Para outros formatos, o mesmo menu tem `Arquivo MP3...`, `Arquivo OGG...` e `Arquivo FLAC...`.
 3. Defina `Extensão` como `Song (Playlist)`. As outras opções são `Pattern atual` e `Seleção da Playlist`.
 4. Deixe as outras opções como estão.
@@ -60,7 +60,7 @@ Para adicionar um som que não está lá, clique na caixa `+ adicionar canal` so
 | Playlist | `F5` | Mostra ou oculta a Playlist |
 | Modo Pattern ou Song | `L` | Alterna o que `Space` toca |
 | Mixer | `F9` | Mostra ou oculta o Mixer |
-| Enviar para inserts livres | `Ctrl+L` | Dá aos canais selecionados seus próprios inserts do Mixer |
+| Rotear para trilha de mixer livre | `Ctrl+L` | Dá aos canais selecionados seus próprios inserts do Mixer |
 | Salvar | `Ctrl+S` | Salva o projeto como `.lynx` |
 | Exportar | `Ctrl+R` | Abre a janela de exportação com o último formato usado |
 

@@ -1,5 +1,5 @@
 ---
-source: 200df26182
+source: bf8ae14c75
 ---
 ![Channel Rack z wierszami kroków](/assets/img/rack.webp)
 
@@ -8,7 +8,7 @@ Channel Rack wymienia wszystkie instrumenty (kanały) projektu, po jednym w wier
 ## Zrób pattern perkusyjny
 
 1. Naciśnij `F6`, aby pokazać Channel Rack.
-2. Kliknij pole `+ dodaj kanał` pod ostatnim wierszem i wybierz instrument z menu. Możesz też kliknąć dwukrotnie sample w [Browserze](/wiki/browser/), aby dostać nowy kanał samplera.
+2. Kliknij pole `+ dodaj kanał` pod ostatnim wierszem i wybierz instrument z menu. Możesz też przeciągnąć sample z [Browsera](/wiki/browser/) na rack, aby dostać nowy kanał samplera.
 3. Klikaj kroki w wierszu kanału, aby je włączać. Przeciągnij, aby narysować ciąg kroków.
 4. Kliknij krok prawym przyciskiem, aby go skasować.
 5. Naciśnij `Space`, aby odtworzyć. W trybie Pattern pattern gra w pętli.
@@ -35,7 +35,7 @@ Menu kanału (prawy klik na nazwie kanału) zawiera `Wypełnij co 2 kroki`, `Wyp
 | Element | Co robi |
 |---|---|
 | Lampka wyciszenia | Klik wycisza. `Ctrl`+klik lub prawy klik włącza solo. |
-| Gałki panoramy i głośności | Przeciągaj lub używaj kółka. |
+| Gałki panoramy i głośności | Przeciągaj lub używaj kółka. Gdy zaznaczonych jest kilka kanałów, `Shift`+przeciągnięcie jednej z ich gałek przesuwa tę gałkę na każdym zaznaczonym kanale (dodatek LYNX, włączony). |
 | Pole routingu | Przeciąganie lub kółko wybiera insert Mixera. Dwuklik pokazuje ten insert w Mixerze. Prawy klik bierze następny wolny insert. |
 | Przycisk nazwy | Klik otwiera lub zamyka edytor kanału. `Alt`+klik zostawia otwarte pozostałe edytory. `Ctrl`+klik daje odsłuch. Przeciągnięcie w górę lub w dół zmienia kolejność. Prawy klik otwiera menu kanału. |
 | Selektor | Klik zaznacza jeden kanał. `Ctrl`+klik lub prawy klik dodaje albo usuwa. `Shift`+klik zaznacza zakres. Dwuklik zaznacza wszystkie. |
@@ -74,7 +74,7 @@ Działają, gdy Channel Rack ma fokus.
 | Klonuj | `Alt+C` | Klonuje zaznaczone kanały |
 | Usuń | `Alt+Del` | Usuwa zaznaczone kanały |
 | Grupuj | `Alt+G` | Umieszcza zaznaczone kanały w nowej grupie filtra |
-| Kieruj do Mixera | `Ctrl+L` | Kieruje zaznaczone kanały na wolne inserty Mixera |
+| Kieruj do wolnej ścieżki miksera | `Ctrl+L` | Kieruje zaznaczone kanały na wolne inserty Mixera |
 | Wycisz | `1` do `0` | Wycisza lub przywraca kanały od 1 do 10 |
 | Solo | `Ctrl+1` do `Ctrl+0` | Włącza solo dla kanałów od 1 do 10 |
 | Pas wykresu | `Ctrl+K` | Pokazuje lub ukrywa pas wykresu |

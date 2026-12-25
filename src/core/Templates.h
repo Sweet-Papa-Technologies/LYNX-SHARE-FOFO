@@ -29,6 +29,18 @@ std::string legalProjectName (const std::string& name);
 // when there is no folder. Uses '/' (the caller converts).
 std::string newProjectPath (const NewProjectSetup& setup, const char* extension);
 
+// Issue #251 follow-up (round 190sq, the LYNX extra "Always collect and save" on): the first save of a new project makes
+// a folder for it, as Live does. `chosenFile` is what the save dialog gave ("<dir>/<typed name><ext>", '/' or '\\');
+// the result is "<dir>/<name>/<name><ext>" with the name made legal (legalProjectName, as the New project window does),
+// or "<dir>/<name><ext>" when <dir> already is that folder (it has the project's name). Uses '/' (the caller converts).
+std::string projectFolderSavePath (const std::string& chosenFile, const char* extension);
+
+// FL's new projects are named for you (FL 2026's Save as window for a new project, round 190qj): with no name of the
+// user's (`base` empty) the first of "Project_1", "Project_2"... whose project file (and, with ownFolder, whose project
+// folder) is not in `folder` yet; a name of the user's that is taken gets "_2", "_3"... (FL's Save new version). Never an
+// "already exists" error. Characters a file name can't hold become '_' (legalProjectName).
+std::string freeProjectName (const std::string& folder, const std::string& base, bool ownFolder, const char* extension);
+
 // Applies the time settings (tempo 10..522, beats per bar 1..16) and the credits to a song made from a template.
 void applySetup (Song& song, const NewProjectSetup& setup);
 
@@ -52,11 +64,16 @@ struct NewProjectDefaults
     bool autoCrossfades = true;
     // LYNX extra (round 190gz, issue #170): "Link Playlist tracks to mixer tracks in new projects" (off: FL's tracks)
     bool linkTracks = false;
+    // LYNX extra (round 190oo, design review CS O-2; on by default since round 190ro, EXTRAS-2.md ON-2: only new, empty
+    // projects made in the Clip-launch layout, and their .flp / .als exports play the same as unlinked): a new project made
+    // while the Clip-launch layout shows starts with Track N linked to mixer insert N (linkClipLaunchStrips), so its
+    // Session mixer shows a full strip on every column, as a new Live set does
+    bool clipLaunchStrips = true;
 
     bool operator== (const NewProjectDefaults&) const = default;
 
     // "key=value" lines for ui-options.txt (keys newInserts, newMasterChain, newCleanMixer, playlistTracks,
-    // newAutoCrossfades, newLinkTracks) and back;
+    // newAutoCrossfades, newLinkTracks, newClipLaunchStrips) and back;
     // unknown or missing keys keep the defaults, values are clamped.
     std::string toText() const;
     void readKey (const std::string& key, const std::string& value);
@@ -72,6 +89,14 @@ void applyNewProjectDefaults (Song& song, const NewProjectDefaults& defaults);
 
 // The app's current choice (Options › Mixer; the main window loads it from ui-options.txt).
 NewProjectDefaults& newProjectDefaults();
+
+// Round 190oo (design review CS O-2): Live's new set gives every track its own mixer strip. With the switch "Link
+// Playlist tracks to mixer tracks" on (autolink), the first `tracks` Playlist tracks are linked to inserts 1..N in order:
+// track N whose channel N already plays through insert N becomes that channel's instrument track (named after it), every
+// other unassigned track an audio track on insert N (FL's Track mode, named as FL names it: "Insert N"); a track already
+// linked, or an insert another track holds, is left alone. Nothing is routed differently, so the song sounds the same.
+// Returns how many tracks were linked.
+int linkClipLaunchStrips (Song& song, int tracks);
 // A new project from a built-in template (-1 = LYNX's default song) with the current defaults applied.
 Song makeNewProject (int templateIndex = -1);
 

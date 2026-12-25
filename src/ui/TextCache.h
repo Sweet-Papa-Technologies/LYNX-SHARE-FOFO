@@ -26,7 +26,10 @@ inline std::unordered_map<juce::String, juce::GlyphArrangement>& cache()
     return map;
 }
 
-inline const juce::GlyphArrangement& get (const juce::String& key, const std::function<void (juce::GlyphArrangement&)>& make)
+// (round 190rd: `make` a template parameter, no std::function: a lambda with its captures made one on the heap at every
+// call, cache hit or not — one allocation per text drawn)
+template <typename Make>
+inline const juce::GlyphArrangement& get (const juce::String& key, const Make& make)
 {
     auto& map = cache();
     if (const auto it = map.find (key); it != map.end())
@@ -94,8 +97,8 @@ inline std::unordered_multimap<std::uint64_t, Entry>& hashed()
     return map;
 }
 
-inline const juce::GlyphArrangement& getHashed (const Call& call, const juce::Font& font, const juce::String& text,
-                                                const std::function<void (juce::GlyphArrangement&)>& make)
+template <typename Make>
+inline const juce::GlyphArrangement& getHashed (const Call& call, const juce::Font& font, const juce::String& text, const Make& make)
 {
     const auto height = thousandths (font.getHeight()), scale = thousandths (font.getHorizontalScale());
     auto h = mixHash (mixHash (mixHash (1469598103934665603ull, (std::uint64_t) (unsigned char) call.kind), (std::uint64_t) call.width), (std::uint64_t) call.height);
@@ -160,11 +163,14 @@ inline void drawText (juce::Graphics& g, const juce::String& text, int x, int y,
 }
 
 // Graphics::drawFittedText (text, area, justification, maximumLines, minimumHorizontalScale).
+// Issue #379 (round 190ul): the glyphs are never narrowed to fit; a text too long is cut with "…" (more lines: a smaller
+// font first). A smaller `minimumHorizontalScale` is taken as 1.
 inline void drawFittedText (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area, juce::Justification justification,
-                            int maximumLines, float minimumHorizontalScale = 0.0f)
+                            int maximumLines, float minimumHorizontalScale = 1.0f)
 {
     if (text.isEmpty() || area.getWidth() <= 0 || area.getHeight() <= 0 || ! g.clipRegionIntersects (area))
         return;
+    minimumHorizontalScale = 1.0f;
     const auto font = g.getCurrentFont();
     const auto make = [&] (juce::GlyphArrangement& arr) {
         arr.addFittedText (font, text, 0.0f, 0.0f, (float) area.getWidth(), (float) area.getHeight(), justification, maximumLines,
@@ -184,7 +190,7 @@ inline void drawFittedText (juce::Graphics& g, const juce::String& text, juce::R
 }
 
 inline void drawFittedText (juce::Graphics& g, const juce::String& text, int x, int y, int w, int h, juce::Justification justification,
-                            int maximumLines, float minimumHorizontalScale = 0.0f)
+                            int maximumLines, float minimumHorizontalScale = 1.0f)
 {
     drawFittedText (g, text, juce::Rectangle<int> { x, y, w, h }, justification, maximumLines, minimumHorizontalScale);
 }

@@ -12,35 +12,44 @@ LYNX SHARE
 
 ## Short description
 
-Free, open-source DAW with three workflows in one program: FL Studio-style patterns (Channel Rack, Piano Roll, Playlist, Mixer), Ableton Live-style clip launching, and a simple one-window mode in the style of BandLab and FL Studio Mobile. Opens .flp, .als, .flm, .dawproject, GarageBand .band and BandLab .blx projects.
+Free, open-source DAW with three layouts in one program: FL Studio-style patterns (Channel Rack, Piano Roll, Playlist, Mixer), Ableton Live-style clip launching, and a simple one-window mode in the style of BandLab and FL Studio Mobile. Opens .flp (also zipped), .als, .flm, .dawproject, GarageBand .band and BandLab .blx projects, tracker modules and MIDI files, and exports .flp, .als, .dawproject, .flm and MIDI files.
 
 ## Description
 
-LYNX SHARE is a free, open-source digital audio workstation for making beats and songs. It has three workflows in one
+LYNX SHARE is a free, open-source digital audio workstation for making beats and songs. It has three layouts in one
 program, and you can switch between them at any time without changing the project:
 
 • FL Studio-style patterns (the default): a step-sequencer Channel Rack, patterns, a Piano Roll, a Playlist with
 arrangements and a Mixer with inserts, sends and sidechain.
 • Clip launching in the style of Ableton Live: a grid of clips and scenes, a Session mixer, and clip and device views.
-• A Simple workflow that mixes BandLab's approachable one-window style with FL Studio Mobile's way of working: tracks
+• A Simple layout that mixes BandLab's approachable one-window style with FL Studio Mobile's way of working: tracks
 and a timeline, loops, pads and quick recording, with a guided first song.
 
-It is built to stay light and fast on any PC.
+The first start asks where you are coming from and opens the matching layout.
+
+It is built to stay light and fast.
 
 • Lightweight: a lock-free audio engine that spreads channels and mixer tracks across your CPU cores, skips idle
 channels and streams long audio from disk.
-• Complete: more than 100 built-in instruments and effects — synths, drum machines, samplers, EQs, compressors,
-limiters, reverbs, delays, pitch correction, visualizers and more.
+• Complete: more than 100 built-in instruments and effects — synths (wavetable, FM and LYNX Model's physical models
+of mallet instruments), drum machines, samplers, EQs, compressors, limiters, reverbs, delays, pitch correction,
+visualizers and more — plus modulators (LFOs, envelope followers, step sequencers and more) for any knob.
 • Your plugins: hosts VST3, CLAP and VST2 instruments and effects, each optionally in its own sandbox process so a
 crashing plugin cannot take your session down.
-• Your projects: opens FL Studio projects (.flp) with their patterns, notes, mixer, automation and samples; opens and
+• Your projects: opens FL Studio projects (.flp, also zipped) with their patterns, notes, mixer, automation and samples; opens and
 saves Ableton Live 11/12 sets (.als), Session clips included; opens and saves DAWproject files (.dawproject) for
-Bitwig, Studio One, Cubase and other apps; exports .flp back to FL Studio; imports FL Studio Mobile projects (.flm,
-partial), GarageBand projects (.band, partial), BandLab projects (.blx, partial) and MIDI files.
+Bitwig, Studio One, Cubase and other apps; exports .flp back to FL Studio, saves .flm copies for FL Studio Mobile and exports MIDI files; imports FL Studio Mobile projects (.flm,
+partial), GarageBand projects (.band, partial), BandLab projects (.blx, partial), LMMS projects (.mmp, .mmpz, partial) and MIDI files. DirectWave, SoundFont, GigaStudio (.gig) and unprotected Kontakt (.nki) instruments open as DirectWave channels, and a video file can go on the Playlist and be exported with the mix. LYNX SHARE does not open Bitwig's own .bwproject files: export a DAWproject from Bitwig.
+• Tracker modules: .mod, .xm, .s3m and .it files open with their samples, patterns and tempo, and a built-in tracker
+edits the notes.
+• Arrange faster: a Sections lane for whole song parts, track clips with their own notes, hide or deactivate tracks to
+save CPU, a command search for every action, and two projects open side by side with copy and paste between them.
+• Make music together: send a project as one file, or edit it live with up to three friends, end-to-end encrypted.
 • Audio editing: ARA 2 plugins such as Melodyne work on audio clips in place, a polyphonic note editor moves and
 retunes single notes inside chords, and audio converts to MIDI.
 • Low latency: ASIO (including LYNX SHARE's own ASIO driver for any device), WASAPI shared and exclusive modes.
 • Record audio and MIDI (MPE too), edit audio, automate anything, render to WAV, FLAC, MP3, OGG, AIFF, M4A or stems.
+• Works offline: no account, and nothing goes online until you say so.
 • Interface in 15 languages: English, Portuguese (Brazil), Spanish, French, German, Italian, Dutch, Polish, Russian, Turkish, Indonesian, Japanese, Korean and Chinese (Simplified and Traditional).
 
 No account, no subscription, no ads and no telemetry. LYNX SHARE is free software (GNU AGPL-3.0); the source code is on
@@ -50,31 +59,33 @@ LYNX SHARE is an independent project, not affiliated with or endorsed by Image-L
 Studio Mobile are trademarks of Image-Line Software; Ableton and Live are trademarks of Ableton AG. Other product
 names are trademarks of their respective owners.
 
-LYNX SHARE is in alpha: expect rough edges, and please report problems on GitHub.
+LYNX SHARE is in beta: expect a few rough edges, and please report problems on GitHub.
 
 ## What's new
 
-LYNX SHARE 0.1.30: lighter than ever, using about half the CPU of FL Studio 2026 while FL's Thief demo plays on our test
-PC; ARA 2 hosting, so Melodyne and other ARA plugins edit audio clips in place; a polyphonic note editor and polyphonic
-audio to MIDI; a more natural Newtone; Helix, a new wavetable synth, and Tetra, a 4-operator FM synth; a Chord helper; a
-BandLab-style Drum Machine, a tuner and a Loop Browser in the Simple workflow; return tracks, sends and a crossfader in
-the Clip-launch workflow; MPE and hardware MIDI Out; a DirectWave editor; DAWproject, GarageBand and BandLab projects,
-.gig, .dwp and .ncw instruments and samples, and AIFF and M4A export; more than 40 refitted plugin stand-ins; and fixes
-for around 40 reported issues.
+LYNX SHARE 0.1.34, the first beta, opens LMMS projects (.mmp, .mmpz) and adds a Tools guide that explains every window, tool, instrument and effect, with a tour of the main windows. New: an Analyse sample panel (tempo, key with its Camelot code, length and loudness, used in the project in one click), Recent downloads in the Browser, Diptych, a stereo dimension chorus, and Morphine's Polyphony and Glide mode lists. Ableton Live sets keep their MIDI clip envelopes. Exporting to a folder whose name has letters such as ä, é or 例 now works, the Browser lists M4A and AAC files, and notes deleted during playback no longer keep sounding. Also new: FL Studio's Piano roll Chopper, a Live / Reaper style shortcut set, and a safe start if LYNX SHARE could not finish starting.
+
+LYNX SHARE 0.1.33 is a feature release: FL Studio's native plugins play without FL Studio installed, the native effects get factory presets, and the Playlist gets pinned tracks and Master and return rows. Also: stretch markers, M4A and AAC samples, SoundFont, .gig and Kontakt .nki instruments in DirectWave, FL Studio's Save as window and effects switch, and less CPU while stopped.
 
 ## Features
 
-1. Three workflows in one program: FL Studio-style patterns by default, Ableton Live-style clip launching, or a Simple workflow in the style of BandLab and FL Studio Mobile
-2. Opens FL Studio (.flp), Ableton Live (.als), FL Studio Mobile (.flm), DAWproject, GarageBand and BandLab projects and MIDI files; saves .flp, .als and .dawproject
+1. Three layouts in one program: FL Studio-style patterns by default, Ableton Live-style clip launching, or a Simple layout in the style of BandLab and FL Studio Mobile
+2. Opens FL Studio (.flp and zipped), Ableton Live (.als), FL Studio Mobile (.flm), DAWproject, GarageBand, BandLab, LMMS and MIDI; saves .flp, .als, .dawproject and .flm copies and MIDI files
 3. 100+ built-in instruments and effects
 4. Hosts VST3, CLAP and VST2 plugins, optionally sandboxed in their own process
 5. Low-latency audio: ASIO, WASAPI shared and exclusive
-6. Multi-core engine that stays light on older PCs
+6. Multi-core engine that uses less CPU and memory than FL Studio on its own demo songs (measured on one PC)
 7. Audio and MIDI recording, audio editor, automation clips
 8. Export to WAV, FLAC, MP3, OGG, AIFF, M4A and stems
 9. Interface in 15 languages, including Japanese, Korean and Chinese
 10. Free and open source (AGPL-3.0): no account, no ads, no telemetry
 11. ARA 2 plugin hosting, a polyphonic note editor and audio-to-MIDI conversion
+12. Opens tracker modules (.mod, .xm, .s3m, .it) and edits notes in a built-in tracker
+13. LYNX Model: physical models of marimba, vibraphone, xylophone, glockenspiel, tubular bells and kalimba
+14. Modulators for any knob: LFO, envelope follower, ADSR, steps, random, macro, keytrack and velocity
+15. Sections lane, hide and deactivate tracks, and a search that finds every command
+16. Online sessions: edit a project live with up to three friends, end-to-end encrypted
+17. Works offline: no account, and no connection until you allow it
 
 ## Search terms
 
@@ -95,5 +106,6 @@ for around 40 reported issues.
 - 05-instruments-effects.png — Step sequencer, built-in synths and the parametric EQ
 - 06-audio-editing.png — Edit single notes inside chords in the polyphonic note editor, or open audio clips in Melodyne and other ARA 2 plugins
 - 07-chord-helper.png — The Chord helper suggests related keys and borrowed chords for the selected chord
-- 08-drum-machine.png — Program a beat in the BandLab-style Drum Machine of the Simple workflow
+- 08-drum-machine.png — Program a beat in the BandLab-style Drum Machine of the Simple layout
 - 09-helix-plus.png — Helix, the wavetable synth, with Helix+: a third oscillator, granular and spectral layers, 8 macros, drawn LFOs and effects
+- 10-song-lanes-tracker.png — The Sections lane and the Chord lane for the song's parts and chords, the built-in tracker, and modulators that move any knob

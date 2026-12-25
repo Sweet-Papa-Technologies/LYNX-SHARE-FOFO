@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <limits>
 #include <vector>
 
@@ -197,6 +198,10 @@ public:
     virtual void settleNew() {}
     // Control output ("controller" instruments), 0..1. Audio thread.
     virtual float controlOutput (int /*output*/) const noexcept { return 0.0f; }
+    // Round 190qz: whether that output has sent a value yet. FL's controllers send a value to their links only when it
+    // changes, so before the first one the target keeps its own value (an Envelope Controller before its first note:
+    // REA_rodada162e, "sent only when it changes"). The rack then leaves the target alone (an automation value of NaN).
+    virtual bool controlSent (int /*output*/) const noexcept { return true; }
     // the program the instrument plays when a note can select it (Transistor Bass's sequencer: the note's key), −1
     // otherwise; the editor follows it as FL's does (round 169g2)
     virtual int selectedProgram() const noexcept { return -1; }
@@ -212,6 +217,8 @@ public:
     virtual void setTempoRatio (double /*ratio*/, bool /*moves*/) noexcept {}
     // No voice sounding: render would only produce silence (the mixer skips the channel until a note arrives).
     virtual bool idle() const noexcept { return false; }
+    // Round 190ts: as Effect::setStoppedSleep (a generator Patcher's graph may sleep; asleep, idle() says so)
+    virtual void setStoppedSleep (bool /*on*/) noexcept {}
     // The notes it sent out in its renders since the last call (a hosted plugin's MIDI output, FL's wrapper "Output
     // port", round 149): fills `out` with up to `max` and returns how many.
     struct MidiOutNote
@@ -351,6 +358,17 @@ struct SampleData
     // a WAV's cue points / regions (their starts, ascending) and ACID beat count (0 = none): what FL hands a plugin as
     // the sample's regions and beats (Fruity Granulizer's slices and tempo sync)
     std::vector<std::int64_t> markerStarts;
+    // issue #316 (round 190st): the same cue points with their labels (labl, else note) and region ends (ltxt; end ==
+    // start for a plain marker), sorted by start: what FL 2026 draws on a Playlist audio clip and names in its
+    // "Select region" menu
+    struct FileMarker
+    {
+        std::int64_t start = 0, end = 0;
+        std::string name;
+        bool isRegion() const noexcept { return end > start; }
+        bool operator== (const FileMarker&) const = default;
+    };
+    std::vector<FileMarker> fileMarkers;
     float acidBeats = 0.0f;
     // round 190ey (live check 190ew SMP-1 / SMP-7): the file's slice markers (FL's ACID "strc" list, its entries after the
     // first; 0 = none) and its sample format (bits per sample, 0 = unknown; float or integer), as FL's Sampler page shows them
@@ -420,9 +438,44 @@ struct HostTimeline
     // out of time or restarted its step).
     std::atomic<double> ticksPerSample { 0.0 };
     std::atomic<std::uint64_t> chunk { 0 };
+    // Issue #199 (round 190od): where the position wraps while it plays (the pattern's end in Pattern mode, the loop's
+    // or the song's end in Song mode) and where it goes on from; wrapAt = 0: none. A chunk that runs over that point
+    // is one chunk, so a block that starts after the wrap (the pattern's first note: the generator's block is split
+    // there) said "the pattern's end + a few samples" and the next chunk jumped back to the start: Vital re-anchored
+    // its synced chorus / LFOs a block into the note instead of at it. It now says where the song went on.
+    std::atomic<double> wrapAt { 0.0 }, wrapTo { 0.0 };
+    // Issue #356 (round 190te): the position went back (a wrap) since playback started. tickLate reads it: the audio of a
+    // slot that is late by more than the time since the wrap is still from before it.
+    std::atomic<bool> passedWrap { false };
     double tickAt (int sampleOffset) const noexcept
     {
-        return tick.load (std::memory_order_relaxed) + (double) sampleOffset * ticksPerSample.load (std::memory_order_relaxed);
+        const auto start = tick.load (std::memory_order_relaxed);
+        const auto tps = ticksPerSample.load (std::memory_order_relaxed);
+        const auto at = start + (double) sampleOffset * tps;
+        const auto wrap = wrapAt.load (std::memory_order_relaxed);
+        // (half a sample's leeway: the scheduler puts the wrap's events on the nearest sample)
+        if (wrap > 0.0 && tps > 0.0 && start < wrap && at >= wrap - 0.5 * tps)
+            return wrapTo.load (std::memory_order_relaxed) + std::max (0.0, at - wrap);
+        return at;
+    }
+    // Issue #356 (round 190te): the position of the audio a slot gets `late` samples behind the song (the delay
+    // compensation holds it back by that much): tickAt `late` samples earlier. Stopped (no tempo per sample) or
+    // late <= 0: tickAt itself. Before the song's start it says a position below 0 (as a count-in, round 190ll); after a
+    // wrap (a pattern's or the loop's end) the late audio is still the pass before, so it says where that pass was.
+    double tickLate (int sampleOffset, int late) const noexcept
+    {
+        const auto tps = ticksPerSample.load (std::memory_order_relaxed);
+        if (late <= 0 || tps <= 0.0)
+            return tickAt (sampleOffset);
+        const auto start = tick.load (std::memory_order_relaxed);
+        const auto at = start + (double) (sampleOffset - late) * tps;
+        const auto wrap = wrapAt.load (std::memory_order_relaxed);
+        const auto to = wrapTo.load (std::memory_order_relaxed);
+        if (wrap > 0.0 && start < wrap && at >= wrap - 0.5 * tps)
+            return to + std::max (0.0, at - wrap);
+        if (wrap > to && start >= to && at < to && passedWrap.load (std::memory_order_relaxed))
+            return std::max (to, wrap - (to - at)); // (a delay longer than the loop: its start)
+        return at;
     }
 };
 HostTimeline& hostTimeline() noexcept;
@@ -430,6 +483,14 @@ HostTimeline& hostTimeline() noexcept;
 // generator around its blocks and read by its play head; 0 everywhere else (effects get the whole chunk).
 void setHostBlockOffset (int samples) noexcept;
 int hostBlockOffset() noexcept;
+// Issue #356 (round 190te, a LYNX extra: core/LatencyTransport.h): how late the audio of the effect slot this thread is
+// about to process is against the song (samples: the delay compensation of the slots before it on its insert and of
+// the insert's input). The renderer sets it around each slot while the extra is on; 0 everywhere else.
+void setHostLatencyShift (int samples) noexcept;
+int hostLatencyShift() noexcept;
+// The song position (LYNX ticks) the play head of hosted plugins says on this thread: the block's start
+// (hostBlockOffset), as late as the slot's audio (hostLatencyShift)
+double hostPlayHeadTick() noexcept;
 
 // A hosted generator's sample position within the renderer's chunk (round 169c): render() is called for consecutive
 // stretches of the chunk, so the offset of each stretch is the sum of the ones before it in the same chunk.

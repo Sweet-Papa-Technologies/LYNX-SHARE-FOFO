@@ -6,6 +6,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "core/ToolbarLayout.h"
+#include "core/TrackHeaderLayout.h" // round 190ss (Customize › Track header)
+#include "ui/MenuEditorPage.h"         // round 190tr (Customize › Menus, #300)
 #include "engine/AudioEngine.h"
 #include "ui/Icons.h"
 #include "ui/MotionOverlay.h"
@@ -54,12 +56,14 @@ public:
         setRepaintsOnMouseActivity (true);
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
+    juce::PopupMenu buildMenu(); // the right-click menu (modes, SMPTE rates), as showMenu shows it
     void update();
     void paint (juce::Graphics& g) override;
     void mouseUp (const juce::MouseEvent& e) override;
     ui::Hint hintAt (juce::Point<int> position) override;
     bool showsTime() const noexcept { return mode == Mode::clock || mode == Mode::smpte; }
     juce::String textForSnapshot() const { return text(); } // round 190kn (--details190knshot)
+    juce::PopupMenu secondaryUnitMenu(); // round 190so (#343): "Secondary time unit" (also the second readout's right-click)
     // round 190iv: the Simple capsule's time segment, or Live's 17 px position box ("1. 1. 1"); FL's look is unchanged
     void setLook (toolbarlayout::Look l);
 
@@ -70,6 +74,8 @@ public:
         smpte,
         beats  // round 190jo: LYNX's "1 : 1 : 1" (bar : beat : step) kept in the Pattern toolbar's menu
     };
+
+    juce::String textFor (Mode m) const; // round 190so: the readout in another mode (the second readout, #343)
 
 private:
     juce::String text() const;
@@ -93,6 +99,31 @@ private:
     int smpteRate = 5; // timecode::rates index (30 fps)
 };
 
+// Round 190so (issue #343, LYNX extra "A second time readout beside the song position", off): the song position in a second
+// unit beside the time display (REAPER's "Secondary time unit", Logic's two-line display); the main display is unchanged.
+// A click steps the unit (time, SMPTE, bars), the right-click menu is the time display's "Secondary time unit".
+class SecondaryTime final : public juce::Component,
+                            public ui::HintSource
+{
+public:
+    explicit SecondaryTime (TimeDisplay& m) : main (m)
+    {
+        setRepaintsOnMouseActivity (true);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+    void update();
+    void paint (juce::Graphics& g) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    ui::Hint hintAt (juce::Point<int> position) override;
+    juce::String textForSnapshot() const { return main.textFor (modeNow()); }
+
+private:
+    TimeDisplay::Mode modeNow() const;
+    TimeDisplay& main;
+    juce::String shown;
+    juce::uint32 shownAt = 0;
+};
+
 // Master volume (the Master insert's fader) or master pitch (cents, Song::masterPitch): a small knob with
 // its name and value beside it.
 class MasterKnob final : public juce::Component,
@@ -112,6 +143,9 @@ public:
     // falling in ~0.6 s with no peak hold, a short stub at rest) and the value in dB. Other looks keep the knob.
     void setLook (toolbarlayout::Look l);
     bool isSlider() const noexcept { return look == toolbarlayout::Look::simple && kind == Kind::volume; }
+    // round 190oa (DF-21, owner decision F1): outside Simple the volume knob is FL's main (monitor) volume, the song's
+    // mainVolume on the device output; Simple's BandLab slider stays the Master insert's fader
+    bool monitor() const noexcept { return kind == Kind::volume && ! isSlider(); }
     // one frame of the meter (the main window's 30 Hz timer, Simple only): repaints the rail when a bar moved a pixel
     void tickMeter (double nowMs);
     static constexpr int sliderWidth = 196; // speaker 20 + rail 112 + value 64
@@ -193,6 +227,15 @@ public:
     // Round 190gg (B5): the dropouts since the start, the last one's time and cause (ui/PluginMonitorWindow.h
     // describeDropouts), at the end of the CPU hint
     void setDropouts (const juce::String& text) { dropoutText = text; }
+    // Round 190ok (owner decision D1): an imported FL project with Smart disable off on most of its effects and a heavy
+    // stopped load: the tip that points at Tools › Macros › "Switch smart disable for all plugins" (empty = none)
+    void setSmartDisableTip (const juce::String& text) { smartTipText = text; }
+    const juce::String& smartDisableTip() const noexcept { return smartTipText; }
+    // Round 190of (P24, the split CPU meter): render-ahead's counters (core/RenderAhead.h Stats liveNs / aheadNs /
+    // audioNs, counted up); the hint shows the live part and the part rendered ahead since the last call
+    void setSplit (std::uint64_t liveNs, std::uint64_t aheadNs, std::uint64_t audioNs);
+    double liveShare() const noexcept { return splitLive; }   // (tests / shots: the last figures, 1 = one core)
+    double aheadShare() const noexcept { return splitAhead; }
     // round 190iv: Live's CPU box ("26 %" over an orange load bar, 54 x 17); FL's look is unchanged
     void setLook (toolbarlayout::Look l);
     void paint (juce::Graphics& g) override;
@@ -224,11 +267,13 @@ public:
 private:
     std::uint64_t overDeadline = 0, lateCalls = 0, underruns = 0;
     int deviceUnderruns = -1;
-    juce::String driverTip, dropoutText;
+    juce::String driverTip, dropoutText, smartTipText;
     double peakLoad = 0.0;
     juce::StringArray heaviest;
     juce::uint32 lastGlitchAt = 0; // ms counter of the last new over-deadline callback (0 = none)
     double cpu = 0.0, cpuSmoothed = 0.0;
+    std::uint64_t lastLiveNs = 0, lastAheadNs = 0, lastAudioNs = 0; // (round 190of)
+    double splitLive = 0.0, splitAhead = 0.0;
     toolbarlayout::Look look = toolbarlayout::Look::fl;
     std::int64_t memory = 0;
     int voices = 0, peakVoices = 0, fps = 0;
@@ -260,6 +305,79 @@ private:
     juce::String text { "---" };
 };
 
+// Round 190ss (#306, LYNX extra; hidden by default): the project's working time as Project info counts it (FL's Settings ›
+// Info "working time": the saved total plus this session), "WORKING TIME" over h:mm:ss, "since save h:mm:ss" under it. It
+// repaints once a second, only while it is on the screen (no timer otherwise). A click opens its menu (onMenu).
+class WorkTimePanel final : public juce::Component,
+                            public ui::HintSource,
+                            private juce::Timer
+{
+public:
+    std::function<double()> totalSeconds, sessionSeconds;
+    std::function<void()> onMenu;
+    static juce::String format (double seconds); // "1:23:45" / "0:12:05"
+    void update();
+
+    void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void visibilityChanged() override;
+    void parentHierarchyChanged() override { visibilityChanged(); }
+    ui::Hint hintAt (juce::Point<int> position) override;
+
+private:
+    void timerCallback() override { update(); }
+    juce::String total, session;
+};
+
+// Round 190ss (#352, LYNX extra): the actions pinned from the command palette, as text chips: in their own row under the
+// toolbar (`rows` = 1; shown only while something is pinned) or as the "Pinned actions" toolbar panel (`rows` = 2). The
+// chips are painted here (no child per pin); their states (lit = a switch that is on, greyed = can't run now) are asked
+// for when the bar shows, when the mouse comes over it, after a click, and when the song changes (MainComponent).
+class PinnedBar final : public juce::Component,
+                        public ui::HintSource
+{
+public:
+    struct State
+    {
+        bool enabled = true, lit = false;
+        juce::String why; // the hint when it can't run
+    };
+    void setPins (const std::vector<toolbarlayout::Pin>& pins);
+    void setRows (int rows);
+    void setStates (std::vector<State> states);
+    bool hasPins() const noexcept { return ! names.isEmpty(); }
+    int idealWidth (int height) const;          // the one-row bar: every chip; the panel: its two rows
+    int chipAt (juce::Point<int> p) const;      // -1: none
+    juce::Rectangle<int> chipBounds (int index) const;
+    std::function<void (int)> onRun, onMenu;    // a pin's index
+    std::function<void()> onBarMenu;            // a right-click beside the chips
+    std::function<void()> onWantStates;         // asks the owner to call setStates
+    std::function<void (int from, int to)> onMove; // a chip dragged sideways
+    std::function<void (int first)> onMore;     // the "»" chip: the pins from `first` on did not fit
+    bool framed = false;                        // the Grouped look: the row in a raised frame
+    bool caption = true;                        // the row's "PINNED" caption (not on the one-row toolbar's panel)
+    int firstHidden() const noexcept { return firstCut; } // -1: every chip shows
+
+    void paint (juce::Graphics& g) override;
+    void resized() override;
+    void mouseEnter (const juce::MouseEvent& e) override;
+    void mouseMove (const juce::MouseEvent& e) override;
+    void mouseExit (const juce::MouseEvent& e) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseDrag (const juce::MouseEvent& e) override;
+    void mouseUp (const juce::MouseEvent& e) override;
+    ui::Hint hintAt (juce::Point<int> position) override;
+
+private:
+    void layoutChips();
+    juce::StringArray names, ids;
+    std::vector<State> states;
+    std::vector<juce::Rectangle<int>> chips;
+    int rows = 1, hover = -1, pressed = -1, dragTo = -1, firstCut = -1;
+    juce::Rectangle<int> moreChip;
+    bool dragging = false;
+};
+
 // The project key (round 184a S11, design §3.1; LYNX's own panel): "Key" over the key's name ("A minor", "none"). A click
 // opens the Key menu (root, scale, None, Guess from notes). Hidden by default; the Simple and Clip-launch workflows show it.
 class KeyPanel final : public juce::Component,
@@ -272,16 +390,27 @@ public:
     std::function<void()> onClick;
     // round 190iv: BandLab's Key capsule ("D min"; "Key" while none) in Simple, Live's key box in Clip-launch
     void setLook (toolbarlayout::Look l);
+    // Round 190oo (O-5, core/LiveScaleControl.h): Live's three-part scale control, in the Live look while
+    // livescale::shown is on. `on`: a key is set; `root` / `mode`: what the choosers show (the last key while off).
+    void setScaleParts (bool on, const juce::String& root, const juce::String& mode);
+    bool threeParts() const noexcept;
+    // a left click on one of the three parts (0 the switch, 1 the root, 2 the mode); a right click still runs onClick
+    std::function<void (int part)> onPart;
 
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    void mouseMove (const juce::MouseEvent&) override; // (round 190oo: the hovered part)
     ui::Hint hintAt (juce::Point<int> position) override;
 
 private:
     juce::String text;
     toolbarlayout::Look look = toolbarlayout::Look::fl;
+    bool scaleOn = false;
+    juce::String rootText { "C" }, modeText { "Major" };
+    int hoveredPart = -1;
+    void paintThreeParts (juce::Graphics& g);
 };
 
 // Ableton Link's switch (round 190gl), as the reference DAW's control bar has it (its manual's "The Link Toggle in the
@@ -390,6 +519,13 @@ public:
     static inline bool stereoScope = false;
     void setScopeSidesForShot (float leftPhase, float rightPhase); // (--details190mvshot: two sines)
     static juce::String modeName (int m);
+    // issue #419 (round 190vm, yannikthegenius): what the scope draws of the output it copied. A value that is not a number
+    // (a plugin's NaN / infinity) becomes 0 (it drew a line from top to bottom on a repaint of the stopped display), and a
+    // level under what can show (scopeVisible, -80 dB: a noise floor, denormals) becomes the flat line (it moved by
+    // fractions of a pixel between repaints: the display flickered between a dash and a cross while nothing played).
+    // Returns the level (the largest magnitude).
+    static constexpr float scopeVisible = 1.0e-4f;
+    static float steadyScope (std::array<float, 1024>& samples, std::array<float, 1024>& side) noexcept;
     std::function<void()> onModeChanged;   // the main window saves the choice
 
     // diagnostics (LYNX_OVERLAY_STATS / --selftest): frames this display showed on the GPU overlay instead of a repaint
@@ -420,6 +556,8 @@ private:
     std::array<float, 128> bands {};       // spectrum: smoothed level per band, 0..1
     float peak = 0.0f, held = 0.0f;
     std::array<float, 2> sidePeak {}, sideHeld {};   // (round 190kn) the stereo bars: falling peak and hold line per side
+    std::array<float, 2> sideMax {};                 // (round 190so, #294) the highest peak per side since a reset
+    juce::Rectangle<float> valuesArea() const;       // (round 190so) the numbers beside the bars (empty: the extra is off)
     std::array<double, 2> sideHoldMs {}, sideClipMs {};
     float column = 0.0f;                   // the long view's next column: the loudest frame since the last one
     double holdMs = 0.0, clipMs = 0.0, columnMs = 0.0, lastMs = 0.0;
@@ -439,6 +577,7 @@ public:
     void update();
     juce::String text() const;
     juce::PopupMenu makeMenu();
+    juce::PopupMenu simpleMenu (bool numerator); // round 190ol (P6): the Simple look's two BandLab lists
     void paint (juce::Graphics& g) override;
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
@@ -496,31 +635,81 @@ private:
     bool known = false;
 };
 
-// "Customize toolbar": the groups in toolbar order, each with a check box (shown / hidden), Move up / Move
-// down for the selected group (also Alt+Up / Alt+Down), the icon size, the UI scale and Reset to default.
-// Every change applies at once through onChange.
+// "Customize" (round 190ss: was "Customize toolbar"; 0.1.33 block C, one place for how LYNX looks): tabs
+//  - Toolbar: the presets (FL's Factory / User presets: Save as..., Update, Rename..., Delete), the panels in toolbar order,
+//    each with a check box and, for the panels that stretch, its width (Auto / px); Move up / Move down (Alt+Up / Down);
+//    One row, Grouped look, Separators; the icon size and the Interface size; Reset to default
+//  - Pinned actions (#352): where they show, their order, Rename / Unpin, Add (opens the command palette)
+//  - Track header (#300): the linked track headers' elements, volume as fader or knob, the I/O column
+//  - Menus (#300, round 190tr): the user's own menus (ui/MenuEditorPage.h)
+// Every change applies at once (Host::setLayout, ...).
 class CustomizePanel final : public juce::Component
 {
 public:
-    explicit CustomizePanel (const toolbarlayout::Layout& layout);
-    std::function<void (const toolbarlayout::Layout&)> onChange;
+    struct Host
+    {
+        std::function<toolbarlayout::Layout()> layout;
+        std::function<void (const toolbarlayout::Layout&)> setLayout;
+        std::function<std::vector<toolbarlayout::UserPreset>()> presets;
+        std::function<void (std::function<void()>)> saveAs;   // asks a name, saves the toolbar as it is now; then
+        std::function<void (int)> updatePreset, deletePreset;
+        std::function<void (int, std::function<void()>)> renamePreset; // asks the new name; then
+        std::function<void()> openPalette;                    // Pinned actions › Add...
+        std::function<void (int)> renamePin;                  // asks the pin's name
+        std::function<void()> headerChanged;                  // trackheader::current() changed (the Playlist, the settings)
+        std::function<bool (const char*)> extraOn;            // the LYNX extras the pages switch (their own settings)
+        std::function<void (const char*, bool)> setExtra;
+        MenuEditorPage::Host menus;                           // round 190tr (#300): Customize › Menus
+    };
+    CustomizePanel (Host host, int tab);
+    explicit CustomizePanel (const toolbarlayout::Layout& layout); // (a picture: no host; changes stay in the panel)
+    std::function<void (const toolbarlayout::Layout&)> onChange;   // (with the second constructor)
     void paint (juce::Graphics& g) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent& e) override;
     bool keyPressed (const juce::KeyPress& key) override;
     void select (toolbarlayout::Group g);
+    void showTab (int tab);
+    int currentTab() const noexcept { return tab; }
+    void refresh(); // the toolbar changed elsewhere (its menu, the edit mode)
+
+    static constexpr int tabCount = 4; // (round 190tr: Menus)
+    MenuEditorPage* menusPage() noexcept { return menuPage.get(); }
 
 private:
     void rebuild();
     void changed();
     void move (int delta);
+    void refreshPresetBox();
+    void refreshPins();
+    void refreshHeader();
     juce::Rectangle<int> listArea() const;
-    static constexpr int rowHeight = 30;
+    juce::Rectangle<int> pinListArea() const;
+    juce::Rectangle<int> pageArea() const;
+    static constexpr int rowHeight = 24;
+    Host host;
     toolbarlayout::Layout layout;
     toolbarlayout::Group selected = toolbarlayout::Group::transport;
+    int tab = 0, selectedPin = 0;
+    std::array<juce::TextButton, tabCount> tabButtons;
+    // Toolbar
+    juce::ComboBox presetBox;
+    juce::TextButton saveAsButton, updateButton, renameButton, deleteButton;
     juce::OwnedArray<juce::ToggleButton> checks;
+    juce::OwnedArray<juce::ComboBox> widthBoxes; // (one per row; hidden for the panels that keep their width)
     juce::TextButton upButton, downButton, resetButton;
+    juce::ToggleButton oneRowSwitch, groupedSwitch, separatorsSwitch;
     juce::ComboBox iconSizeBox, scaleBox;
+    // Pinned actions
+    juce::ComboBox pinPlaceBox;
+    juce::TextButton pinAddButton, pinRenameButton, pinUpButton, pinDownButton, pinRemoveButton;
+    // Track header
+    std::array<juce::ToggleButton, trackheader::elementCount> headerChecks;
+    juce::ToggleButton insertsSwitch, metersSwitch, roomSwitch;
+    juce::ComboBox volumeAsBox;
+    juce::TextButton headerDefaultButton;
+    // Menus (round 190tr, #300)
+    std::unique_ptr<MenuEditorPage> menuPage;
 };
 // The toolbar's edit mode (FL's toolbar "Edit", interpreted; REA_rodada115): while it is on, the toolbar's panels
 // show their outlines and names and do not react to clicks; a tray under the toolbar lists every panel.
@@ -541,6 +730,8 @@ public:
         std::function<juce::Rectangle<int>()> fixedArea;      // the menu and the hint bar (cannot move)
         std::function<juce::Image (juce::Rectangle<int>)> snapshot; // how a panel looks (for the drag image)
         std::function<void()> done;
+        std::function<int()> hintWidth; // round 190ss: the hint column's width now (its grip's start)
+        std::function<std::vector<toolbarlayout::UserPreset>()> userPresets; // round 190ss: listed in the preset box too
     };
 
     static constexpr int trayHeight = 92;
@@ -567,6 +758,13 @@ private:
     juce::Rectangle<int> chipArea() const;
     juce::Rectangle<int> chipBounds (int index) const; // index in the default order
     int panelAt (juce::Point<int> p) const;            // group or -1
+    // round 190ss (nynsai; FL's edit mode resizes its hint, position, pattern and output panels by their right edge): the
+    // grip under a point: a resizable panel (its group), the hint column (groupCount) or -1
+    int gripAt (juce::Point<int> p) const;
+    int gripX (int target) const;                      // the grip's x (-1: none)
+    int resizeTarget = -1, resizeStart = 0, hoverGrip = -1;
+    void fillPresetBox();
+    static constexpr int userPresetId = 100;
     int chipAt (juce::Point<int> p) const;             // group or -1
     int dropX() const;                                 // where the dragged panel would land (x of the accent line), -1 none
     void apply (toolbarlayout::Layout layout);

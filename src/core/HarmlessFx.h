@@ -9,6 +9,7 @@
 // Plugins/Fruity/Generators/Harmless/Data/Compression/<type>.fst, whose processed/original band mix is the rack's
 // "Mix" knob. The preset files are read at run time from the user's FL installation; nothing of them is stored here.
 
+#include <atomic>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -51,9 +52,18 @@ public:
     void process (float* left, float* right, int n) noexcept;
     void reset() noexcept;
     int latencySamples() const noexcept; // reported to the host (FL compensates it)
+    // Round 190oa (DP-27, capture 190oa C2: FL's MONITOR shows the selected band's level history): while `on`, the peaks
+    // of each band (0 low, 1 mid, 2 high, 3 master) going into and out of its compressor, the loudest since the last
+    // takeMeters; nothing is measured while off (the sound is never touched). Audio thread.
+    void setMetering (bool on) noexcept { metering = on; }
+    float bandPeak (int band, bool out) const noexcept;
 
 private:
     std::unique_ptr<Maximus> engine;
+    bool metering = false;
+    // round 190rf (ThreadSanitizer): the engine's latency, published: the UI thread asks while the audio thread makes a new
+    // engine for another device rate (the old one was read after it was freed)
+    std::atomic<int> latency { 0 };
 };
 
 // parameter 5 (band mix) stored in the state

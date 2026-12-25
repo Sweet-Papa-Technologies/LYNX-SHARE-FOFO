@@ -1,5 +1,5 @@
 ---
-source: edf15b371e
+source: eb586aed65
 ---
 ![A janela principal com o projeto de demonstração: barra de ferramentas no topo, Browser à esquerda, Playlist ao fundo e o Channel Rack flutuando sobre ela](/assets/img/wiki/desktop.webp)
 
@@ -74,12 +74,26 @@ Toda janela tem uma faixa de título. À esquerda dela há um botão de menu com
 
 O Browser é o fundo da área de trabalho: ele fica encaixado na lateral e as outras janelas sempre ficam acima dele.
 
+## O Guia de ferramentas e o tour
+
+![O guia de ferramentas: cada janela, ferramenta, instrumento e efeito do layout, com o que é e quando usar](/assets/img/wiki/tools-guide.webp)
+
+`Ajuda › Guia de ferramentas...` lista cada janela, botão da barra de ferramentas, ferramenta de edição, instrumento embutido e efeito do layout em que você está. Cada linha diz o que a ferramenta é, quando usá-la e qual é a tecla dela no seu mapa de teclas. Digite na caixa de busca (ela também encontra palavras das descrições, então "reverb" lista os reverbs) ou escolha um grupo no alto.
+
+- `Mostrar` (ou `Enter`, ou um clique duplo) mostra a janela e circunda o controle nela, com um cartão curto ao lado. Um clique em qualquer outro lugar fecha o cartão.
+- `Como usar...` abre o cartão de ajuda da janela, e `Página da wiki` abre a página de um plugin embutido.
+- `Fazer o tour` inicia o tour pelas janelas principais.
+
+`Ajuda › Tour pelas janelas principais` para em seis lugares do layout, um depois do outro: no layout Pattern, o Browser, o Channel Rack, o Piano roll, a Playlist, o Mixer e a barra de dicas. `Voltar`, `Próx.` e `Pular tour` percorrem o tour. Depois do cartão de boas-vindas da primeira execução, o LYNX SHARE oferece o tour uma vez.
+
+O Guia de ferramentas também está na paleta de comandos (`?`). Ele não tem tecla, então as teclas do FL Studio continuam como estão; você pode dar uma a ele no editor de atalhos.
+
 ## Bom saber
 
 - Até você mover, redimensionar ou destacar alguma coisa, as janelas voltam às posições padrão sempre que a janela principal muda de tamanho. Depois disso, o seu arranjo é lembrado e escala com a janela.
 - `F12` fecha as janelas de plugin, de configurações de canal e de ferramentas. Não fecha as cinco janelas principais.
 - Enquanto o piano do teclado de digitação está ligado (`Ctrl+T`), as teclas de letra tocam notas e a maioria dos atalhos de uma letra fica em pausa.
-- `Exibir › Estilo de layout` alterna entre o fluxo por padrões (o padrão) e o fluxo por disparo de clipes, que acrescenta uma grade de clipes ao lado da Playlist.
+- `Exibir › Estilo de layout` alterna entre o layout Pattern (o padrão) e o layout de lançamento de clipes, que acrescenta uma grade de clipes ao lado da Playlist.
 
 ## Veja também
 

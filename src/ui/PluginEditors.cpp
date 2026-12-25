@@ -1,4 +1,8 @@
+#include "ui/ModRing.h"
+#include "ui/FlMods.h" // (issue #393: FL's Ctrl role, ⌘ on a Mac, as the texts say)
+#include "engine/SafeWrite.h" // (rollup 0.1.32 step 6: Gross Beat's .fnv save, ui/GrossBeatEditor.inc)
 #include "ui/SlotWatch.h"
+#include "ui/WindowPlaces.h"
 #include "ui/FrameTicker.h"
 #include "ui/PatcherEditor.h"
 #include "ui/ControllerEditors.h"
@@ -31,6 +35,7 @@
 #include "core/FruityShapers.h"
 #include "core/FlCurve.h"
 #include "core/GrossBeat.h"
+#include "core/FruityVocoder.h"
 #include "core/GrossBeatLocator.h"
 #include "core/LynxTune.h"
 #include "core/MaximusFx.h"
@@ -50,6 +55,7 @@
 #include "core/Vocodex.h"
 #include "core/LovePhilter.h"
 #include "core/HardwareInsert.h"
+#include "core/Diptych.h"
 #include "engine/Text.h"
 #include "ui/DynamicsDisplays.h"
 #include "ui/HintBar.h"
@@ -143,6 +149,7 @@ struct PaintCount
 
 class NativeEffectEditor final : public juce::Component,
                                  public ui::HintSource,
+                                 public modring::TargetSource,
                                  private juce::ChangeListener,
                                  private juce::Timer
 {
@@ -206,8 +213,10 @@ public:
         for (const auto& item : l.items) // live meters and graphs (mixing suite, LYNX Tune's pitch, round 108's dynamics): 30 Hz
             if (item.type == Item::display && item.display != nullptr
                 && (std::strcmp (item.display, "grmeter") == 0 || std::strcmp (item.display, "grleds") == 0 || std::strcmp (item.display, "vumeter") == 0 || std::strcmp (item.display, "iometer") == 0 || std::strcmp (item.display, "outmeter") == 0 || std::strcmp (item.display, "limitpill") == 0 || std::strcmp (item.display, "gcmeter") == 0
+                    || std::strcmp (item.display, "diptychlines") == 0 || std::strcmp (item.display, "compander") == 0 // (round 190vk)
                     || std::strcmp (item.display, "pitchgraph") == 0 || std::strcmp (item.display, "panpos") == 0 || std::strcmp (item.display, "hwping") == 0
                     || std::strcmp (item.display, "pitchtrace") == 0 || std::strcmp (item.display, "pitchring") == 0 || std::strcmp (item.display, "tssenvelope") == 0
+                    || std::strcmp (item.display, "pitchin") == 0 // (round 190oa, DP-81: Pitcher's input / output pitch)
                     || dynui::isLive (item.display) || designui::isLive (item.display)))
             {
                 liveDisplays = true;
@@ -223,9 +232,12 @@ public:
         if (levelMeter && ! node.locate)
             if (auto* times = engine.getProcessTimes(); times != nullptr && levelKey() < times->levelWanted.size())
                 times->levelWanted[levelKey()].fetch_add (1, std::memory_order_relaxed);
-        if ((kind == EffectKind::vocoder || kind == EffectKind::fruityMultiband) && ! node.locate) // round 190ld (DP-32) / 190mf (DP-29): live band levels
+        if ((kind == EffectKind::vocoder || kind == EffectKind::fruityMultiband || kind == EffectKind::maximus) && ! node.locate) // round 190ld (DP-32) / 190mf (DP-29) / 190oa (DP-27): live band levels
             if (auto* times = engine.getProcessTimes(); times != nullptr && levelKey() < times->metersWanted.size())
                 times->metersWanted[levelKey()].fetch_add (1, std::memory_order_relaxed);
+        if (! node.locate && track >= 0) // round 190ts: the slot stays awake while stopped (its live displays move)
+            if (auto* times = engine.getProcessTimes(); times != nullptr && levelKey() < times->editorsOpen.size())
+                times->editorsOpen[levelKey()].fetch_add (1, std::memory_order_relaxed);
         if (! node.locate)
             startTimerHz (30); // live displays, and the controls following their automation (cheap while nothing moves)
         else if (liveDisplays || kind == EffectKind::grossBeat) // (round 190ih: Gross Beat's locator, in a Patcher too)
@@ -242,10 +254,13 @@ public:
     ~NativeEffectEditor() override
     {
         stopTimer();
+        if (! node.locate && track >= 0) // (round 190ts)
+            if (auto* times = engine.getProcessTimes(); times != nullptr && levelKey() < times->editorsOpen.size())
+                times->editorsOpen[levelKey()].fetch_sub (1, std::memory_order_relaxed);
         if (levelMeter && ! node.locate)
             if (auto* times = engine.getProcessTimes(); times != nullptr && levelKey() < times->levelWanted.size())
                 times->levelWanted[levelKey()].fetch_sub (1, std::memory_order_relaxed);
-        if ((kind == EffectKind::vocoder || kind == EffectKind::fruityMultiband) && ! node.locate)
+        if ((kind == EffectKind::vocoder || kind == EffectKind::fruityMultiband || kind == EffectKind::maximus) && ! node.locate)
             if (auto* times = engine.getProcessTimes(); times != nullptr && levelKey() < times->metersWanted.size())
                 times->metersWanted[levelKey()].fetch_sub (1, std::memory_order_relaxed);
         engine.removeChangeListener (this);
@@ -295,7 +310,7 @@ public:
     {
         if (node.locate)
         {
-            const auto* fx = node.locate (const_cast<Song&> (engine.getSong()));
+            const auto* fx = cowRead ([&] { return node.locate (const_cast<Song&> (engine.getSong())); });
             return fx != nullptr && (layout == nullptr || fx->kind == kind) ? fx : nullptr;
         }
         const auto& mixer = engine.getSong().mixer;
@@ -343,8 +358,12 @@ public:
             const auto& item = activeLayout().items[(std::size_t) hoverItem];
             if (const auto p = paramOf (item); p >= 0)
             {
-                const auto what = pluginheader::describe (kind, effectInfo (kind).params[(std::size_t) p].name);
-                text = (item.label != nullptr && *item.label != 0 ? tr (item.label) : utf8 (effectInfo (kind).params[(std::size_t) p].name))
+                // round 190rb: plugui::paramName, not effectInfo().params[p]: a state-backed control (Maximus' bands, the
+                // band tables...) and a hidden parameter with a control have indices past the plain parameters, and
+                // reading the vector there crashed the editor's paint (crash report ef495e29, 0.1.31)
+                const auto* name = plugui::paramName (kind, p);
+                const auto what = pluginheader::describe (kind, name);
+                text = (item.label != nullptr && *item.label != 0 ? tr (item.label) : utf8 (name))
                        + (what.isNotEmpty() ? juce::String::fromUTF8 (" \xe2\x80\x94 ") + what : juce::String());
             }
         }
@@ -354,7 +373,7 @@ public:
                 text = pluginheader::modeLine (kind, fx->params, engine.getSong().bpm);
         g.setColour (colour::textSecondary);
         g.setFont (font (type::small));
-        g.drawFittedText (text, area.reduced (10.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.85f);
+        g.drawFittedText (text, area.reduced (10.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
     }
 
     // round 135: the MIX caption of a LYNX engine toggles the mix lock (the reference reverbs: click the MIX label)
@@ -362,7 +381,7 @@ public:
     {
         const auto p = paramOf (item);
         return (item.type == Item::knob || (item.type == Item::vslider && ! hasStyle (item, plugui::captionLeft))) && p >= 0 && hasHelpLine()
-               && item.label != nullptr && ! hasStyle (item, plugui::noCaption) && juce::String (effectInfo (kind).params[(std::size_t) p].name) == "Mix";
+               && item.label != nullptr && ! hasStyle (item, plugui::noCaption) && juce::String (plugui::paramName (kind, p)) == "Mix";
     }
     juce::Rectangle<float> captionArea (const LayoutItem& item) const
     {
@@ -401,7 +420,7 @@ public:
     bool visible (const LayoutItem& item) const
     {
         const auto* fx = current();
-        return fx != nullptr && plugui::isShown (kind, item, page, fx->params, &fx->state);
+        return fx != nullptr && plugui::isShown (kind, item, page, fx->params, &fx->state.vec());
     }
 
     // the destination-insert menus: Fruity Send's "Send to", the Transporter's loop send (round 167n)
@@ -436,6 +455,18 @@ public:
         return r.withSizeKeepingCentre (d, d).withY (r.getY());
     }
 
+    // round 190ox: drag-to-assign finds the knob under the pointer
+    std::optional<AutomationTarget> modTargetAt (juce::Point<int> local) override
+    {
+        const auto index = itemAt (local.toFloat());
+        if (index < 0)
+            return std::nullopt;
+        const auto& item = activeLayout().items[(std::size_t) index];
+        if (item.type != Item::knob && item.type != Item::vslider && item.type != Item::hslider)
+            return std::nullopt;
+        return specFor (item).target;
+    }
+
     int itemAt (juce::Point<float> p) const
     {
         const auto& items = activeLayout().items;
@@ -449,6 +480,7 @@ public:
                 && (plugui::displayTakesMouse (item.display) // round 168x: the list lives in PluginLayout (Maximus' curve added)
                     || isBars (item) || isRhythmEdit (item) || isRhythmPatterns (item)
                     || isGbAny (item) // round 168m: Gross Beat's editor parts
+                    || (kind == EffectKind::grossBeat && isGbItem (item, "gbjog") && gbState().options[7] != 0) // (round 190oa: the scratch dial)
                     || (limiterViewItem (item) && (limiterViewPartAt (item, p) >= 0 || limiterGraphShown())))) // round 190jd: the Limiter's view switch (190ld: and its graph, click = pause)
                 return i;
             if (item.type == Item::display || (item.param == nullptr && ! hasStyle (item, plugui::pageTabs)))
@@ -827,9 +859,11 @@ public:
             g.setColour (accent.withAlpha (0.5f));
             g.drawRoundedRectangle (box.reduced (0.5f), radius::md, 1.0f);
         }
-        g.setColour (presetName.isNotEmpty() ? colour::textPrimary : colour::textSecondary);
-        ui::drawFittingText (g, presetName.isNotEmpty() ? presetName : tr ("(no preset)"), box.reduced (8.0f, 0.0f), juce::Justification::centredRight,
-                             font (type::small, presetName.isNotEmpty()), 8.0f, 0.0f, 0.75f);
+        // (round 190tn: the slot's own preset name, which the project keeps; FL's wrapper reads "Presets" with none loaded)
+        const auto shownPreset = fx.presetName.empty() ? presetName : utf8 (fx.presetName.c_str());
+        g.setColour (shownPreset.isNotEmpty() ? colour::textPrimary : colour::textSecondary);
+        ui::drawFittingText (g, shownPreset.isNotEmpty() ? shownPreset : bar.presetLabel(), box.reduced (8.0f, 0.0f), juce::Justification::centredRight,
+                             font (type::small, shownPreset.isNotEmpty()), 8.0f, 0.0f);
         drawArrow (g, grid.prev, juce::MathConstants<float>::pi, hoverHeader == 3 ? accent : colour::textSecondary);
         drawArrow (g, grid.next, 0.0f, hoverHeader == 4 ? accent : colour::textSecondary);
     }
@@ -851,7 +885,7 @@ public:
         const auto text = (modulator ? tr ("Modulator") : tr ("SC")) + ": " + (source.isNotEmpty() ? source : tr ("None"));
         g.setColour (source.isNotEmpty() ? colour::textPrimary : colour::textSecondary);
         ui::drawFittingText (g, text, box.reduced (7.0f, 0.0f).withTrimmedRight (9.0f), juce::Justification::centredLeft,
-                             font (type::small, source.isNotEmpty()), 8.0f, 0.0f, 0.75f);
+                             font (type::small, source.isNotEmpty()), 8.0f, 0.0f);
         drawArrow (g, { box.getRight() - 14.0f, box.getY(), 10.0f, box.getHeight() }, juce::MathConstants<float>::halfPi,
                    hoverHeader == 6 ? accent : colour::textSecondary);
     }
@@ -1131,7 +1165,7 @@ public: // (the class stays public from here, as before)
                         break;
                     }
                     ui::drawFittingText (g, item.label, r, hasStyle (item, plugui::alignLeft) ? juce::Justification::centredLeft : juce::Justification::centredRight,
-                                         font (r.getHeight() * 0.62f, true), r.getHeight() * 0.25f, 0.0f, 0.8f); // (smaller, never "Wav...")
+                                         font (r.getHeight() * 0.62f, true), r.getHeight() * 0.25f, 0.0f); // (smaller, never "Wav...")
                     break;
                 }
                 if (hasStyle (item, plugui::boxed))
@@ -1151,7 +1185,7 @@ public: // (the class stays public from here, as before)
                 g.setFont (hasStyle (item, plugui::big) ? font (juce::jmax (12.0f, 19.0f * s)) // round tp172b4: a big read-out (LuxeVerb's Space time)
                                                        : font (juce::jmax (8.0f, 11.0f * s * juce::jmin (1.25f, skin::captionScale())), skin::captionScale() > 1.0f));
                 g.drawFittedText (valueText (param, value), r.toNearestInt(),
-                                  hasStyle (item, plugui::alignLeft) ? juce::Justification::centredLeft : juce::Justification::centred, 1, 0.7f);
+                                  hasStyle (item, plugui::alignLeft) ? juce::Justification::centredLeft : juce::Justification::centred, 1, 1.0f);
                 break;
 
             case Item::knob:
@@ -1169,6 +1203,8 @@ public: // (the class stays public from here, as before)
                 if (kind == EffectKind::fruityDelay3)
                     delay3KnobLook (item, value, look, syncDots);
                 skin::knob (g, circle, look);
+                if (param >= 0 && ! node.locate) // round 190ox: the modulation rings of this knob
+                    modring::drawFor (g, circle, value, AutomationTarget { AutomationTargetKind::effectParam, track, slot, param }, look.accent);
                 if (syncDots)
                     paintDelay3StepDots (g, circle, fx.enabled);
                 auto below = r.withTop (circle.getBottom() + 1.0f * s);
@@ -1178,7 +1214,7 @@ public: // (the class stays public from here, as before)
                     skin::valuePlate (g, box, radius::sm);
                     g.setColour (hot ? colour::textPrimary : colour::textSecondary);
                     g.setFont (font (juce::jmax (8.0f, 9.0f * s)));
-                    g.drawFittedText (valueText (param, value), box.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                    g.drawFittedText (valueText (param, value), box.toNearestInt(), juce::Justification::centred, 1, 1.0f);
                 }
                 if (hasStyle (item, plugui::captionAbove))
                 {
@@ -1187,7 +1223,7 @@ public: // (the class stays public from here, as before)
                         break;
                     g.setColour (hot ? look.accent.brighter (0.3f) : skin::valueColour (false));
                     g.setFont (font (juce::jmax (8.0f, 10.5f * s * skin::captionScale()), skin::captionScale() > 1.0f));
-                    g.drawFittedText (valueText (param, value), below.withHeight (13.0f * s * skin::captionScale()).expanded (10.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.7f);
+                    g.drawFittedText (valueText (param, value), below.withHeight (13.0f * s * skin::captionScale()).expanded (10.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
                 }
                 else if (hasStyle (item, plugui::hoverValue)) // round tp172b5: the caption, the value under it on hover / drag
                 {
@@ -1197,7 +1233,7 @@ public: // (the class stays public from here, as before)
                         g.setColour (hot ? look.accent.brighter (0.3f) : skin::valueColour (true));
                         g.setFont (font (juce::jmax (8.0f, 10.0f * s), true));
                         g.drawFittedText (valueText (param, value), below.withTrimmedTop (12.0f * s).withHeight (13.0f * s).expanded (12.0f * s, 0.0f).toNearestInt(),
-                                          juce::Justification::centred, 1, 0.7f);
+                                          juce::Justification::centred, 1, 1.0f);
                     }
                 }
                 else if (! hasStyle (item, plugui::noCaption))
@@ -1208,7 +1244,7 @@ public: // (the class stays public from here, as before)
                         g.setColour (hot ? look.accent.brighter (0.3f) : skin::valueColour (false));
                         g.setFont (font (juce::jmax (8.0f, 10.5f * s * skin::captionScale()), skin::captionScale() > 1.0f));
                         g.drawFittedText (valueText (param, value), below.withTrimmedTop (12.0f * s).withHeight (13.0f * s * skin::captionScale()).toNearestInt(),
-                                          juce::Justification::centred, 1, 0.7f);
+                                          juce::Justification::centred, 1, 1.0f);
                     }
                 }
                 break;
@@ -1257,7 +1293,7 @@ public: // (the class stays public from here, as before)
                         }
                         g.setColour (o == chosen ? colour::textPrimary : colour::textSecondary);
                         if (! drawWaveGlyph (g, cell.reduced (cell.getWidth() * 0.25f, cell.getHeight() * 0.28f), juce::String::fromUTF8 (labels[(std::size_t) o].c_str())))
-                            g.drawFittedText (texts[(std::size_t) o], cell.reduced (2.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                            g.drawFittedText (texts[(std::size_t) o], cell.reduced (2.0f, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
                     }
                     break;
                 }
@@ -1294,7 +1330,7 @@ public: // (the class stays public from here, as before)
                     g.setColour (o == chosen ? colour::textPrimary : (hot ? colour::textSecondary : colour::textDisabled));
                     g.setFont (font (juce::jmax (8.0f, 9.5f * s)));
                     g.drawFittedText (texts[(std::size_t) o], row.withTrimmedLeft (12.0f * s).toNearestInt(),
-                                      juce::Justification::centredLeft, 1, 0.7f);
+                                      juce::Justification::centredLeft, 1, 1.0f);
                 }
                 break;
             }
@@ -1354,7 +1390,7 @@ public: // (the class stays public from here, as before)
                         g.setColour (juce::Colour (0xff23211a));
                         g.setFont (font (juce::jmax (7.0f, juce::jmin (h * 0.58f, 11.0f * s)), false));
                         g.drawFittedText (texts[(std::size_t) o].toUpperCase() == texts[(std::size_t) o] || texts[(std::size_t) o].containsAnyOf ("0123456789") ? texts[(std::size_t) o] : caps (texts[(std::size_t) o]),
-                                          cell.toNearestInt(), juce::Justification::centred, 1, 0.7f); // ("50Hz" as printed, "OFF" in caps)
+                                          cell.toNearestInt(), juce::Justification::centred, 1, 1.0f); // ("50Hz" as printed, "OFF" in caps)
                     }
                     break;
                 }
@@ -1425,7 +1461,7 @@ public: // (the class stays public from here, as before)
                             }
                             g.setColour (o == chosen && fx.enabled ? juce::Colours::white : juce::Colours::white.withAlpha (hot ? 0.95f : 0.75f));
                             g.setFont (font (juce::jmax (7.0f, juce::jmin (h * 0.58f, 8.5f * s)), true));
-                            g.drawFittedText (caps (texts[(std::size_t) o]), cell.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+                            g.drawFittedText (caps (texts[(std::size_t) o]), cell.toNearestInt(), juce::Justification::centred, 1, 1.0f);
                             continue;
                         }
                         g.setColour (juce::Colours::black.withAlpha (0.5f));
@@ -1446,13 +1482,16 @@ public: // (the class stays public from here, as before)
                         g.setColour (peqview::bandColour (o).withAlpha (o == chosen ? 1.0f : 0.45f));
                         g.fillRect (cell.withWidth (juce::jmax (2.0f, 3.0f * s)));
                     }
+                    const auto litFill = vertical ? peqview::bandColour (o) : (fx.enabled ? accent : colour::textSecondary);
                     if (o == chosen)
-                        skin::button (g, vertical ? cell.withTrimmedLeft (juce::jmax (2.0f, 3.0f * s)) : cell, true, false,
-                                      vertical ? peqview::bandColour (o) : (fx.enabled ? accent : colour::textSecondary), radius::sm);
-                    g.setColour (o == chosen ? colour::textPrimary : colour::textSecondary);
+                        skin::button (g, vertical ? cell.withTrimmedLeft (juce::jmax (2.0f, 3.0f * s)) : cell, true, false, litFill, radius::sm);
+                    // (round 190oj WG-25: a skin with a light accent — Vintage Phaser's cream — read white-on-cream at 1.35:1;
+                    // the chosen tab's text is dark there)
+                    g.setColour (o != chosen ? colour::textSecondary
+                                             : theme::contrast (colour::textPrimary, litFill) >= 3.0f ? colour::textPrimary : juce::Colour (0xff1b1d22));
                     g.setFont (font (juce::jmax (8.0f, 10.0f * s), true));
                     g.drawFittedText (caps (texts[(std::size_t) o]), cell.toNearestInt(),
-                                      juce::Justification::centred, 1, 0.7f);
+                                      juce::Justification::centred, 1, 1.0f);
                 }
                 break;
             }
@@ -1469,7 +1508,7 @@ public: // (the class stays public from here, as before)
                     if (item.label != nullptr)
                     {
                         g.setFont (f);
-                        g.drawFittedText (caps (tr (item.label)), top.expanded (14.0f * s, 0.0f).toNearestInt(), juce::Justification::centredBottom, 2, 0.8f);
+                        g.drawFittedText (caps (tr (item.label)), top.expanded (14.0f * s, 0.0f).toNearestInt(), juce::Justification::centredBottom, 2, 1.0f);
                     }
                     g.setColour (! on && fx.enabled ? accent : skin::captionColour());
                     ui::drawFittingText (g, caps (tr ("Off")), r.withTop (r.getBottom() - line), juce::Justification::centred, f, 7.0f);
@@ -1514,7 +1553,7 @@ public: // (the class stays public from here, as before)
                     skin::hwKey (g, key, on && fx.enabled, hot);
                     g.setColour (on ? juce::Colours::white : juce::Colours::white.withAlpha (0.7f));
                     g.setFont (font (juce::jmax (7.0f, k * 0.4f), true));
-                    g.drawFittedText (on ? tr ("ON") : tr ("OFF"), key.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                    g.drawFittedText (on ? tr ("ON") : tr ("OFF"), key.toNearestInt(), juce::Justification::centred, 1, 1.0f);
                     g.setColour (skin::captionColour().getAlpha() > 0 ? skin::captionColour() : colour::textPrimary);
                     if (item.label != nullptr)
                         ui::drawFittingText (g, caps (tr (item.label)), r.withTrimmedLeft (k * 1.3f + 6.0f * s), juce::Justification::centredLeft,
@@ -1555,7 +1594,7 @@ public: // (the class stays public from here, as before)
                 g.drawFittedText (kind == EffectKind::lovePhilter && juce::String (item.param).endsWith (" type")
                                       ? juce::String (philter::typeShortName (juce::roundToInt (value * 11.0f)))
                                       : valueText (param, value),
-                                  box.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                                  box.toNearestInt(), juce::Justification::centred, 1, 1.0f);
                 break;
             }
 
@@ -1576,7 +1615,7 @@ public: // (the class stays public from here, as before)
                     g.setFont (font (juce::jmax (8.0f, 10.0f * s), true));
                     g.drawFittedText (target > 0 ? tr ("Send to {0}", { juce::String (target) + "  " + insertName (target) })
                                                  : tr ("Send to") + juce::String (juce::CharPointer_UTF8 (" \xe2\x80\xa6")),
-                                      r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                                      r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
                     break;
                 }
                 if (kind == EffectKind::fruitySend) // the destination insert (FL's tinted box; "…" = none)
@@ -1587,7 +1626,7 @@ public: // (the class stays public from here, as before)
                     g.setColour (target > 0 ? colour::onAccent : colour::textSecondary);
                     g.setFont (font (juce::jmax (8.0f, 9.0f * s), true));
                     g.drawFittedText (target > 0 ? insertName (target) : juce::String (juce::CharPointer_UTF8 ("\xe2\x80\xa6")),
-                                      r.reduced (2.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 2, 0.6f);
+                                      r.reduced (2.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 2, 1.0f);
                     break;
                 }
                 const auto chosen = plugui::optionAt (item, value);
@@ -1599,7 +1638,7 @@ public: // (the class stays public from here, as before)
                         t = t.toLowerCase();
                     g.setColour (skin::captionColour().withAlpha (hot ? 0.85f : 0.55f));
                     g.setFont (font (juce::jmax (9.0f, r.getHeight() * 0.62f), false));
-                    g.drawFittedText (t, r.toNearestInt(), juce::Justification::centredLeft, 1, 0.7f);
+                    g.drawFittedText (t, r.toNearestInt(), juce::Justification::centredLeft, 1, 1.0f);
                     if (hot)
                         g.fillRect (juce::Rectangle<float> (r.getX(), r.getBottom() - 2.0f * s, juce::jmin (r.getWidth(), juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), t)), 1.0f * s));
                     break;
@@ -1655,13 +1694,13 @@ public: // (the class stays public from here, as before)
                     g.setColour (colour::textPrimary);
                     g.setFont (font (juce::jmax (9.0f, juce::jmin (12.0f * s, r.getHeight() * 0.55f)), true));
                     if (kind == EffectKind::lynxTune && param == lynxtune::scale && fx.params[lynxtune::moreScales] >= 0.25f)
-                        g.drawFittedText (tr (fx.params[lynxtune::moreScales] >= 0.75f ? "Diminished" : "Whole tone"), textArea.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                        g.drawFittedText (tr (fx.params[lynxtune::moreScales] >= 0.75f ? "Diminished" : "Whole tone"), textArea.toNearestInt(), juce::Justification::centred, 1, 1.0f);
                     else if (const auto extra = peakExtraShape (param, fx); extra != 0) // round 190kl: LYNX's extra LFO shape
-                        g.drawFittedText (tr (peakshapes::name (extra)), textArea.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                        g.drawFittedText (tr (peakshapes::name (extra)), textArea.toNearestInt(), juce::Justification::centred, 1, 1.0f);
                     else if (kind == EffectKind::hardwareInsert) // the device's channel names (round 164d)
-                        g.drawFittedText (valueText (param, value), textArea.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                        g.drawFittedText (valueText (param, value), textArea.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
                     else if (chosen < (int) labels.size())
-                        g.drawFittedText (tr (juce::String::fromUTF8 (labels[(std::size_t) chosen].c_str())), textArea.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                        g.drawFittedText (tr (juce::String::fromUTF8 (labels[(std::size_t) chosen].c_str())), textArea.toNearestInt(), juce::Justification::centred, 1, 1.0f);
                 }
                 break;
             }
@@ -1697,7 +1736,7 @@ public: // (the class stays public from here, as before)
         g.setFont (f);
         const auto area = r.reduced (5.0f * s, 0.0f).toNearestInt();
         g.setColour (juce::Colour (0xffff3020).withAlpha (enabled ? 1.0f : 0.45f));
-        g.drawFittedText (text, area, j, 1, 0.6f);
+        g.drawFittedText (text, area, j, 1, 1.0f);
     }
 
     // a small drawing of an EQ band's response (peak, shelves, cuts, band-pass, notch)
@@ -2459,7 +2498,7 @@ public: // (the class stays public from here, as before)
             text = tr ("Delay compensated (PDC)");
         g.setColour (warn ? juce::Colour (0xffe5a03b) : colour::textSecondary);
         g.setFont (font (juce::jmax (8.0f, 10.0f * s)));
-        g.drawFittedText (text, area.toNearestInt(), juce::Justification::centred, 3, 0.8f);
+        g.drawFittedText (text, area.toNearestInt(), juce::Justification::centred, 3, 1.0f);
     }
 
     // shows a ping's result once (AudioEngine makes it the slot's delay: undoable, saved with the project)
@@ -2676,7 +2715,7 @@ public: // (the class stays public from here, as before)
         g.setColour (target > 0 ? colour::onAccent : colour::textSecondary);
         g.setFont (font (juce::jmax (8.0f, 10.0f * s), true));
         const auto text = target > 0 ? tr ("Send to {0}", { juce::String (target) + "  " + insertName (target) }) : tr ("Send to") + juce::String (juce::CharPointer_UTF8 (" \xe2\x80\xa6"));
-        g.drawFittedText (text, r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+        g.drawFittedText (text, r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centred, 1, 1.0f);
     }
 
     void showTransmitterSendMenu (int part, juce::Rectangle<float> r)
@@ -2690,7 +2729,7 @@ public: // (the class stays public from here, as before)
             editSlot ([part, t] (EffectSlot& e) {
                 e.sendTracks[(std::size_t) part] = t;
                 if (e.kind == EffectKind::equo) // (EQUO keeps its send track in its state too, as FL saves it)
-                    equofx::setSendInsert (e.state, t);
+                    equofx::setSendInsert (e.state.edit(), t);
             });
         };
         const auto& mixer = engine.getSong().mixer;
@@ -2893,12 +2932,20 @@ public: // (the class stays public from here, as before)
             // ceiling (white) and the compressor threshold (cyan) as still lines on FL's level axis, the history
             // scrolling right to left while the song plays. The ceiling knob is the axis itself (law3, 0..+12 dB).
             const auto yAt = [&] (float v01) { return std::round (inner.getBottom() - inner.getHeight() * juce::jlimit (0.0f, 1.0f, v01)); };
-            paintMonitor (g, inner, false, fx.enabled);
-            const auto thresholdLevel = (float) ((std::pow (7.0, (double) param01 ("Comp. threshold")) - 1.0) / 6.0); // law7
-            g.setColour (juce::Colour (0xff268396).withMultipliedAlpha (fx.enabled ? 1.0f : 0.4f));
-            g.fillRect (inner.getX(), yAt (dynhistory::axis (thresholdLevel)), inner.getWidth(), 1.0f);
-            g.setColour (juce::Colour (0xffb8c0bf).withMultipliedAlpha (fx.enabled ? 1.0f : 0.4f));
-            g.fillRect (inner.getX(), yAt (param01 ("Ceiling")), inner.getWidth(), 1.0f);
+            // round 190oa (DP-24 / DP-25, capture 190oa C1): the graph right of FL's toolbar; its toggles and speed
+            const auto graph = limGraph (item);
+            paintMonitor (g, graph, false, fx.enabled, limShowIn, limShowEnv);
+            if (limShowMarkers) // FL's "Show level markers" (on by default)
+            {
+                const auto thresholdLevel = (float) ((std::pow (7.0, (double) param01 ("Comp. threshold")) - 1.0) / 6.0); // law7
+                g.setColour (juce::Colour (0xff268396).withMultipliedAlpha (fx.enabled ? 1.0f : 0.4f));
+                g.fillRect (graph.getX(), yAt (dynhistory::axis (thresholdLevel)), graph.getWidth(), 1.0f);
+                g.setColour (juce::Colour (0xffb8c0bf).withMultipliedAlpha (fx.enabled ? 1.0f : 0.4f));
+                g.fillRect (graph.getX(), yAt (param01 ("Ceiling")), graph.getWidth(), 1.0f);
+            }
+            paintLimiterTools (g, item, fx.enabled);
+            if (monitorPaused)
+                paintPauseCaption (g, graph.withTrimmedRight (96.0f * s)); // (left of the GRAPH | CURVE switch)
             // round 190mf (DP-26, capture 190mf A2 fl-limiter-knee-held.png): while the KNEE knob is held, FL draws the
             // compressor's static transfer at the display's bottom-left in teal: 1:1 on the level axis up to the
             // threshold, then the ratio's slope, the knee rounding the corner; ~1.19 display heights wide, its last ~8 px
@@ -3254,7 +3301,7 @@ public: // (the class stays public from here, as before)
                 g.setColour (b == page ? colour::textPrimary : colour::textSecondary);
                 g.setFont (font (juce::jmax (8.0f, 10.0f * s), true));
                 g.drawFittedText (caps (tr (names[b])) + (mode == 2 ? " · " + tr ("Muted") : mode == 3 ? " · " + tr ("Off") : juce::String()),
-                                  area.reduced (2.0f * s).withHeight (14.0f * s).toNearestInt(), juce::Justification::centred, 1, 0.6f);
+                                  area.reduced (2.0f * s).withHeight (14.0f * s).toNearestInt(), juce::Justification::centred, 1, 1.0f);
             }
             g.setColour (colour::textSecondary);
             for (int k = 1; k <= 2; ++k)
@@ -3276,6 +3323,31 @@ public: // (the class stays public from here, as before)
             paintMonitor (g, inner, true, fx.enabled);
             g.setColour (juce::Colour (0xff5b98c9).withMultipliedAlpha (fx.enabled ? 1.0f : 0.4f));
             g.fillRect (inner.getX(), std::round (inner.getBottom() - inner.getHeight() * dynhistory::axis (1.0f)) - 1.0f, inner.getWidth(), juce::jmax (2.0f, 2.0f * s));
+            if (monitorPaused) // (round 190oa, DP-27: FL's click on the Monitor pauses it)
+                paintPauseCaption (g, inner);
+        }
+        else if (id == "pitchin" || id == "pitchout") // round 190oa (DP-81, capture 190oa C11): Pitcher's pitch strips
+        {
+            const auto cls = (node.locate ? 0.0f : liveMeter (id == "pitchin" ? 0 : 1)) - 1.0f; // (published + 1: 0 = none)
+            const auto noteW = 33.0f * s, buttonW = 30.0f * s; // (the note buttons: 30 px every 33)
+            g.setColour (colour::bg0);
+            g.fillRect (r);
+            g.setColour (colour::textDisabled);
+            for (int n = 0; n <= 12; ++n)
+                g.fillRect (r.getX() + noteW * (float) n + (n < 12 ? buttonW * 0.5f : -1.5f * s), r.getY(), juce::jmax (1.0f, s), r.getHeight());
+            const auto x = cls >= 0.0f ? r.getX() + buttonW * 0.5f + noteW * juce::jlimit (0.0f, 11.99f, cls) : r.getX();
+            g.setColour (juce::Colour (0xffe0352f).withMultipliedAlpha (fx.enabled ? 1.0f : 0.5f));
+            g.fillRect (juce::Rectangle<float> (3.0f * s, r.getHeight() + 2.0f * s).withCentre ({ x + 1.5f * s, r.getCentreY() }));
+        }
+        else if (id == "maxspeed") // round 190oa (DP-27): FL's "Monitor scrolling speed" slider (left slow, right fast)
+        {
+            const auto t = r.reduced (2.0f * s, 0.0f);
+            g.setColour (juce::Colour (0xff1c2124));
+            g.fillRoundedRectangle (t, 2.0f * s);
+            g.setColour (juce::Colour (0xff4a5258));
+            g.fillRect (juce::Rectangle<float> (t.getWidth() - 6.0f * s, 1.0f * s).withCentre (t.getCentre()));
+            g.setColour (juce::Colour (0xffb5bcc0));
+            g.fillRect (juce::Rectangle<float> (5.0f * s, t.getHeight()).withCentre ({ t.getX() + 3.0f * s + maxSpeed * (t.getWidth() - 6.0f * s), t.getCentreY() }));
         }
         else if (id == "eq")
         {
@@ -3295,13 +3367,13 @@ public: // (the class stays public from here, as before)
             if (eqSelected >= 0)
             {
                 g.setColour (peqview::bandColour (eqSelected));
-                g.drawFittedText (peqview::bandText (fx.params, eqSelected), r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centredLeft, 2, 0.8f);
+                g.drawFittedText (peqview::bandText (fx.params, eqSelected), r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centredLeft, 2, 1.0f);
             }
             else
             {
                 g.setColour (colour::textSecondary);
                 g.drawFittedText (tr ("Drag a handle (frequency and gain); mouse wheel = Q; right-click = type and key; double-click = 0 dB; Alt+click = reset; Ctrl = fine; Shift+click = solo while held (drag up / down: width)"),
-                                  r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centredLeft, 2, 0.8f);
+                                  r.reduced (4.0f * s, 0.0f).toNearestInt(), juce::Justification::centredLeft, 2, 1.0f);
             }
             return;
         }
@@ -3536,6 +3608,110 @@ public: // (the class stays public from here, as before)
                 g.drawText (ioMeters[(std::size_t) k].peak > 0.001f ? juce::String (peakDb, 1) : juce::String ("-inf"),
                             column.withY (bottom.getY()).withHeight (readH), juce::Justification::centred, false);
             }
+            return;
+        }
+        else if (id == "diptychlines") // round 190vk (issue #398): Diptych's two lines, swept by one LFO in opposite phase
+        {
+            namespace d = diptych;
+            const auto& m = d::modes[d::modeOf (fx.params[(std::size_t) d::mode])];
+            auto phase = juce::jlimit (0.0f, 1.0f, liveMeter (7));
+            if (demoDisplays && phase == 0.0f)
+                phase = 0.3f;
+            const auto area = r.reduced (8.0f * s, 6.0f * s);
+            const auto plot = area.withTrimmedTop (14.0f * s).withTrimmedBottom (4.0f * s);
+            // each line's delay about the common base, on a scale where the deepest mode fills the height
+            const auto& deepest = d::modes[d::modeCount - 1];
+            const auto extent = d::offsetMs (deepest) + 0.5 * deepest.sweepMs;
+            const auto offset = d::offsetMs (m) / extent, depth = 0.5 * m.sweepMs / extent;
+            g.setColour (colour::gridBar);
+            g.drawHorizontalLine ((int) plot.getCentreY(), plot.getX(), plot.getRight());
+            const auto tri = [] (double ph) { ph -= std::floor (ph); return ph < 0.5 ? 4.0 * ph - 1.0 : 3.0 - 4.0 * ph; };
+            const juce::Colour lineColour[2] { curveColour, fx.enabled ? colour::info : colour::textDisabled };
+            constexpr int points = 160;
+            for (int line = 0; line < 2; ++line)
+            {
+                juce::Path path;
+                for (int i = 0; i <= points; ++i)
+                {
+                    const auto t = 2.0 * (double) i / points; // two LFO cycles
+                    const auto y = (line == 0 ? 1.0 : -1.0) * (offset + tri (t) * depth);
+                    const juce::Point<float> pt { plot.getX() + plot.getWidth() * (float) i / (float) points, plot.getCentreY() - plot.getHeight() * 0.45f * (float) y };
+                    if (i == 0) path.startNewSubPath (pt); else path.lineTo (pt);
+                }
+                skin::glowStroke (g, path, lineColour[line], juce::jmax (1.5f, 2.0f * s), fx.enabled ? 1.0f : 0.0f);
+            }
+            // now: the LFO's place in the first cycle, a dot on each line
+            const auto x = plot.getX() + plot.getWidth() * 0.5f * phase;
+            g.setColour (colour::textSecondary.withAlpha (0.5f));
+            g.drawVerticalLine ((int) x, plot.getY(), plot.getBottom());
+            for (int line = 0; line < 2; ++line)
+            {
+                const auto y = plot.getCentreY() - plot.getHeight() * 0.45f * (float) ((line == 0 ? 1.0 : -1.0) * (offset + tri (phase) * depth));
+                g.setColour (lineColour[line]);
+                g.fillEllipse (juce::Rectangle<float> (7.0f * s, 7.0f * s).withCentre ({ x, y }));
+            }
+            g.setFont (font (juce::jmax (8.0f, 9.5f * s), true));
+            g.setColour (colour::textSecondary);
+            g.drawText (caps (tr ("Mode")) + " " + juce::String (m.name) + "   " + juce::String (m.rateHz, 2) + " Hz   "
+                            + juce::String (m.baseMs - d::offsetMs (m) - 0.5 * m.sweepMs, 2) + juce::String::fromUTF8 (" \xe2\x80\xa6 ")
+                            + juce::String (m.baseMs + d::offsetMs (m) + 0.5 * m.sweepMs, 2) + " ms",
+                        area.withHeight (13.0f * s), juce::Justification::topLeft, false);
+            g.setColour (lineColour[0]);
+            g.drawText (tr ("Line A"), area.withHeight (13.0f * s).withTrimmedRight (52.0f * s), juce::Justification::topRight, false);
+            g.setColour (lineColour[1]);
+            g.drawText (tr ("Line B"), area.withHeight (13.0f * s), juce::Justification::topRight, false);
+            return;
+        }
+        else if (id == "compander") // round 190vk (issue #398): Diptych's compander gain now and the level at the BBD's charge limit
+        {
+            auto gainDb = liveMeter (5), line = liveMeter (6);
+            if (demoDisplays && gainDb == 0.0f && line == 0.0f)
+                gainDb = 4.5f, line = 0.62f;
+            compHold = std::abs (gainDb) > std::abs (compHold) ? gainDb : compHold + 0.2f * (gainDb - compHold);
+            lineHold = juce::jmax (line, lineHold * 0.92f);
+            const auto labelH = 13.0f * s, readH = 13.0f * s;
+            auto area = r.reduced (4.0f * s);
+            const auto top = area.removeFromTop (labelH), bottom = area.removeFromBottom (readH);
+            const auto half = area.getWidth() * 0.5f;
+            g.setFont (font (juce::jmax (7.0f, 8.5f * s), true));
+            g.setColour (colour::textSecondary);
+            g.drawText (caps (tr ("Gain")), top.withWidth (half), juce::Justification::centred, false);
+            g.drawText (caps (tr ("Line")), top.withTrimmedLeft (half), juce::Justification::centred, false);
+            // the compressor's gain, ±24 dB about the centre (the expander mirrors it)
+            const auto gainWell = area.withWidth (half).reduced (half * 0.28f, 0.0f);
+            g.setColour (colour::bg0);
+            g.fillRoundedRectangle (gainWell, radius::sm);
+            g.setFont (font (juce::jmax (6.5f, 7.5f * s)));
+            for (const auto db : { 24, 12, 0, -12, -24 })
+            {
+                const auto y = gainWell.getCentreY() - gainWell.getHeight() * 0.5f * (float) db / 24.0f;
+                g.setColour (db == 0 ? colour::textSecondary.withAlpha (0.6f) : colour::gridBeat);
+                g.drawHorizontalLine ((int) y, gainWell.getX(), gainWell.getRight());
+                g.setColour (colour::textDisabled);
+                g.drawText (juce::String (db > 0 ? "+" : "") + juce::String (db), juce::Rectangle<float> (area.getX(), y - 5.0f * s, gainWell.getX() - area.getX() - 2.0f * s, 10.0f * s),
+                            juce::Justification::centredRight, false);
+            }
+            const auto shown = juce::jlimit (-24.0f, 24.0f, compHold);
+            const auto y0 = gainWell.getCentreY(), y1 = y0 - gainWell.getHeight() * 0.5f * shown / 24.0f;
+            g.setColour ((fx.enabled ? accent : colour::textDisabled).withAlpha (0.85f));
+            g.fillRoundedRectangle (juce::Rectangle<float> (gainWell.getX() + 2.0f * s, juce::jmin (y0, y1), gainWell.getWidth() - 4.0f * s, juce::jmax (1.5f * s, std::abs (y1 - y0))), radius::sm);
+            // the line's level against its charge limit (1 = the knee); past it the BBD saturates (the "dirty" side)
+            const auto lineWell = area.withTrimmedLeft (half).reduced (half * 0.28f, 0.0f);
+            g.setColour (colour::bg0);
+            g.fillRoundedRectangle (lineWell, radius::sm);
+            const auto lineY = [&lineWell] (float v) { return lineWell.getBottom() - lineWell.getHeight() * juce::jlimit (0.0f, 1.0f, v / 2.0f); };
+            const auto level = juce::jlimit (0.0f, 2.0f, lineHold);
+            const auto hot = juce::Colour (0xffe5383b);
+            g.setColour ((fx.enabled ? (level > 1.0f ? hot : accent) : colour::textDisabled).withAlpha (0.85f));
+            g.fillRoundedRectangle (lineWell.withTop (lineY (level)).reduced (2.0f * s, 0.0f), radius::sm);
+            g.setColour (hot.withAlpha (0.7f));
+            g.drawHorizontalLine ((int) lineY (1.0f), lineWell.getX(), lineWell.getRight());
+            g.setFont (font (juce::jmax (7.0f, 8.5f * s)));
+            g.setColour (colour::textPrimary);
+            g.drawText (juce::String (compHold >= 0.0f ? "+" : "") + juce::String (compHold, 1), bottom.withWidth (half), juce::Justification::centred, false);
+            g.setColour (level > 1.0f ? hot : colour::textPrimary);
+            g.drawText (level > 0.001f ? juce::String (20.0f * std::log10 (juce::jmax (1.0e-4f, level)), 1) : juce::String ("-inf"), bottom.withTrimmedLeft (half),
+                        juce::Justification::centred, false);
             return;
         }
         else if (id == "gcmeter") // round 152: RComp's bipolar gain-change meter (+6 … 0 … −12, deeper reductions compressed)
@@ -3866,7 +4042,7 @@ public: // (the class stays public from here, as before)
         {
             g.setColour (colour::bg2);
             g.setFont (font (juce::jmax (10.0f, juce::jmin (28.0f, r.getHeight() * 0.22f)), true));
-            g.drawFittedText (caps (utf8 (effectInfo (kind).name)), r.toNearestInt(), juce::Justification::centred, 1, 0.8f);
+            g.drawFittedText (caps (utf8 (effectInfo (kind).name)), r.toNearestInt(), juce::Justification::centred, 1, 1.0f);
         }
 
         if (item.label != nullptr && *item.label != 0)
@@ -3924,7 +4100,7 @@ public: // (the class stays public from here, as before)
             g.setColour (colour::bg3);
             g.fillRect (plate);
             g.setColour (colour::textSecondary);
-            g.drawFittedText (caps (tr (range.name)), plate.toNearestInt(), juce::Justification::centred, 1, 0.6f);
+            g.drawFittedText (caps (tr (range.name)), plate.toNearestInt(), juce::Justification::centred, 1, 1.0f);
         }
 
         drawParametricEqCurve (g, graph, fx.params, juce::jmax (8000.0, engine.getTransport().sampleRate.load()), fx.enabled, eqSelected, eqRange, false,
@@ -4007,7 +4183,7 @@ public: // (the class stays public from here, as before)
                 eqSelected = eqMainLevel;
                 eqDownPos = e.position;
                 eqDownWidth = fx->params[(std::size_t) peq::outputParam];
-                eqFine = e.mods.isCtrlDown();
+                eqFine = flmods::ctrl (e.mods);
                 eqWidthDrag = 0;
                 eqDragging = true;
                 ui::showValueTip (*this, juce::Rectangle<int> (6, 6).withCentre (e.getPosition()), mainLevelText());
@@ -4028,7 +4204,7 @@ public: // (the class stays public from here, as before)
         eqDragOffset = peqview::handlePosition (graph, fx->params, band, eqRange) - e.position;
         eqDownPos = e.position;
         eqDownWidth = fx->params[(std::size_t) peq::param (band, 3)];
-        eqFine = e.mods.isCtrlDown(); // "Ctrl+Click a Band to make fine adjustments"
+        eqFine = flmods::ctrl (e.mods); // "Ctrl+Click a Band to make fine adjustments"
         // "Shift+Click and move mouse left/right on Bands" (or the middle button) = bandwidth; with "Solo on Shift"
         // (FL's option, on: owner decision PL5) Shift+click "will momentarily solo the Band" and vertical moves set the
         // bandwidth "while in this mode"
@@ -4078,7 +4254,9 @@ public: // (the class stays public from here, as before)
             const auto moved = (eqWidthDrag == 1 ? e.position.x - eqDownPos.x : eqDownPos.y - e.position.y) * 0.004f * scale;
             const auto wider = peq::flLaw (fx->params) ? moved : -moved; // (FL's width grows with the value, LYNX's Q shrinks)
             setParams ({ { peq::param (eqSelected, 3), eqDownWidth + wider } });
-            ui::showValueTip (*this, juce::Rectangle<int> (6, 6).withCentre (e.getPosition()), peqview::bandText (fx->params, eqSelected));
+            // (round 190sz: the slot read again after the edit: the one before may be the undo history's copy now)
+            if (const auto* now = current())
+                ui::showValueTip (*this, juce::Rectangle<int> (6, 6).withCentre (e.getPosition()), peqview::bandText (now->params, eqSelected));
             return;
         }
         const auto p = eqDownPos + (e.position - eqDownPos) * scale + eqDragOffset;
@@ -4086,7 +4264,8 @@ public: // (the class stays public from here, as before)
         if (peqview::hasGain (fx->params, eqSelected))
             changes.push_back ({ peq::param (eqSelected, 2), peq::gainValue (peqview::dbForY (graph, p.y, eqRange)) });
         setParams (changes);
-        ui::showValueTip (*this, juce::Rectangle<int> (6, 6).withCentre (e.getPosition()), peqview::bandText (fx->params, eqSelected));
+        if (const auto* now = current()) // (round 190sz: read again after the edit)
+            ui::showValueTip (*this, juce::Rectangle<int> (6, 6).withCentre (e.getPosition()), peqview::bandText (now->params, eqSelected));
     }
 
     // --- Soundgoodizer: Amount and the preset A–D live in the slot's state ---------------------------------
@@ -4526,7 +4705,7 @@ public: // (the class stays public from here, as before)
         auto points = wsDragPoints;
         if (wsTension >= 0 && wsTension < (int) points.size())
         {
-            const auto dy = -(float) e.getDistanceFromDragStartY() / ((e.mods.isCtrlDown() ? 600.0f : 150.0f) * scale());
+            const auto dy = -(float) e.getDistanceFromDragStartY() / ((flmods::ctrl (e.mods) ? 600.0f : 150.0f) * scale());
             points[(std::size_t) wsTension].tension = juce::jlimit (-1.0f, 1.0f, wsTensionStart + wsTensionSign * dy);
             ui::showValueTip (*this, rectOf (item).toNearestInt(), tr ("Tension") + " " + juce::String (juce::roundToInt (points[(std::size_t) wsTension].tension * 100.0f)) + "%");
         }
@@ -4537,7 +4716,7 @@ public: // (the class stays public from here, as before)
             // FL: Shift keeps the level, Ctrl keeps the position
             if (e.mods.isShiftDown() && ! wsDownMods.isShiftDown())
                 v.y = points[(std::size_t) wsPoint].y;
-            if (e.mods.isCtrlDown())
+            if (flmods::ctrl (e.mods))
                 v.x = t[(std::size_t) wsPoint];
             flshape::moveWaveShaperPoint (points, wsPoint, v.x, v.y);
             const auto moved = flshape::waveShaperTimes (points);
@@ -4651,6 +4830,8 @@ public: // (the class stays public from here, as before)
             return 0;
         if (menuButton().expanded (2.0f).contains (p))
             return 1;
+        if (pluginheader::ledHitArea (slots()).contains (p)) // (issue #317: the power LED)
+            return 7;
         if (! sidechainChip.isEmpty() && sidechainChip.contains (p))
             return 6;
         if (usesBar())
@@ -4735,33 +4916,26 @@ public: // (the class stays public from here, as before)
                 pluginheader::showSidechainPicker (engine, track, slot, this, sidechainChip.getSmallestIntegerContainer());
                 return;
             }
+            if (h == 7 && ! e.mods.isPopupMenu()) // issue #317: the power LED turns the effect off / on, as the Mixer slot's
+            {
+                if (node.locate) // (a Patcher node's effect: on / off only)
+                    editSlot ([] (EffectSlot& fx) { fx.enabled = ! fx.enabled; });
+                else
+                    pluginheader::clickLed (engine, track, slot, e.mods);
+                return;
+            }
             if (h == 5)
             {
-                const auto flFiles = presetFiles(); // round 168r: ◀ ▶ also run through FL's presets after LYNX's bank
-                const pluginheader::PresetBar::FlPresets fl {
-                    [this] (juce::PopupMenu& m) { addFlPresets (m); }, [this] (int delta) { stepPreset (delta); }, [this] { return presetName; },
-                    [flFiles] { return flFiles.size(); },
-                    [this, flFiles] {
-                        const auto* fx = current();
-                        for (int i = 0; i < flFiles.size(); ++i)
-                            if (flFiles[i].getFileNameWithoutExtension() == presetName && fx != nullptr && fx->presetName == presetName.toStdString())
-                                return i;
-                        return -1;
-                    },
-                    [this, flFiles] (int i) {
-                        if (i >= 0 && i < flFiles.size())
-                        {
-                            loadPreset (flFiles[i]);
-                            ui::postHint ({ presetName, juce::String (presetcycle::positionText (i, flFiles.size())) }, 2500);
-                        }
-                    } };
+                const auto fl = barFlPresets();
                 bar.click (bar.partAt (e.position), *this, &fl);
                 return;
             }
-            if (h == 1 || h == 2 || e.mods.isPopupMenu())
-                showOptionsMenu (h == 2);
+            if (h == 1 || e.mods.isPopupMenu())
+                showOptionsMenu (false);
+            else if (h == 2)
+                showPresetList(); // (round 190tn: FL's presets, then LYNX's bank)
             else
-                stepPreset (h == 3 ? -1 : 1);
+                stepAllPresets (h == 3 ? -1 : 1);
             return;
         }
 
@@ -4772,9 +4946,35 @@ public: // (the class stays public from here, as before)
 
         const auto& item = activeLayout().items[(std::size_t) index];
         const auto r = rectOf (item);
+        // round 190ox: a modulator armed in the Modulators panel: a drag on a knob sets that modulator's depth on it
+        if (item.type == Item::knob && modring::armed() >= 0 && ! e.mods.isPopupMenu())
+            if (const auto target = specFor (item).target; target && modring::beginDepthDrag (*target))
+            {
+                modDepthAnchor = e.position.y;
+                dragItem = index;
+                return;
+            }
 
         if (kind == EffectKind::grossBeat && gbMouseDown (e, item, index)) // round 168m: the envelope editor and slot settings
             return;
+        if (isVocBands (item) && e.mods.isLeftButtonDown()) // round 190oa (DP-33): FL's band levels drawn with the mouse
+        {
+            vocDragging = true;
+            dragItem = index;
+            vocDrag (item, e.position, true);
+            return;
+        }
+        // round 190oa (DP-44, capture 190oa C6): FL's right-click on one of Love Philter's eight unit switches shows that
+        // unit (its page), with no menu and no solo
+        if (kind == EffectKind::lovePhilter && e.mods.isPopupMenu() && item.type == Item::toggle && item.param != nullptr)
+            for (int u = 0; u < 8; ++u)
+                if (juce::String (item.param) == "Unit " + juce::String (u + 1) + " on") // (core/PluginLayout168r.inc philterName)
+                {
+                    page = page - page % 8 + u;
+                    hoverItem = -1;
+                    repaint();
+                    return;
+                }
 
         // round 190jd: Fruity Limiter's display switch (FL's scrolling graph by default; LYNX's transfer curve as a second view)
         if (! e.mods.isPopupMenu() && limiterViewItem (item))
@@ -4803,6 +5003,40 @@ public: // (the class stays public from here, as before)
             dragItem = index;
             mbSetSpeedAt (item, e.position.x);
             return;
+        }
+        if (limiterViewItem (item) && limiterGraphShown() && ! e.mods.isPopupMenu()) // round 190oa (DP-24 / DP-25): FL's toolbar
+            if (const auto part = limPartAt (item, e.position); part >= 0)
+            {
+                if (part == 0)
+                    limOptionsMenu (item);
+                else if (part == 4)
+                {
+                    limSpeedDragging = true;
+                    dragItem = index;
+                    limSetSpeedAt (item, e.position.y);
+                }
+                else
+                    (part == 1 ? limShowIn : part == 2 ? limShowEnv : limShowMarkers) ^= true;
+                repaint (r.getSmallestIntegerContainer());
+                return;
+            }
+        if (kind == EffectKind::maximus && item.type == Item::display && item.display != nullptr && ! e.mods.isPopupMenu()) // round 190oa (DP-27)
+        {
+            if (std::strcmp (item.display, "maxspeed") == 0)
+            {
+                maxSpeedDragging = true;
+                dragItem = index;
+                const auto t = r.reduced (2.0f * scale(), 0.0f);
+                maxSpeed = juce::jlimit (0.0f, 1.0f, (e.position.x - t.getX()) / juce::jmax (1.0f, t.getWidth()));
+                repaint (r.getSmallestIntegerContainer());
+                return;
+            }
+            if (std::strcmp (item.display, "maxbands") == 0) // FL: "Clicking on the display area will Pause the display"
+            {
+                monitorPaused = ! monitorPaused;
+                repaint (r.getSmallestIntegerContainer());
+                return;
+            }
         }
         if (limiterViewItem (item) || tpTraceItem (item)) // round 190ld (DP-25): FL's "Click on the display to Pause" (again: it scrolls on)
         {
@@ -5254,9 +5488,33 @@ public: // (the class stays public from here, as before)
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (modring::depthDragging()) // (round 190ox)
+        {
+            modring::dragDepth (modDepthAnchor - e.position.y, flmods::ctrl (e.mods) || e.mods.isShiftDown());
+            repaint();
+            return;
+        }
         if (tpSpeedDragging && dragItem >= 0 && dragItem < (int) activeLayout().items.size()) // round 190lx (DP-31)
         {
             tpSetSpeedAt (activeLayout().items[(std::size_t) dragItem], e.position.y);
+            return;
+        }
+        if (vocDragging && dragItem >= 0 && dragItem < (int) activeLayout().items.size()) // round 190oa (DP-33)
+        {
+            vocDrag (activeLayout().items[(std::size_t) dragItem], e.position, false);
+            return;
+        }
+        if (limSpeedDragging && dragItem >= 0 && dragItem < (int) activeLayout().items.size()) // round 190oa (DP-25)
+        {
+            limSetSpeedAt (activeLayout().items[(std::size_t) dragItem], e.position.y);
+            return;
+        }
+        if (maxSpeedDragging && dragItem >= 0 && dragItem < (int) activeLayout().items.size()) // round 190oa (DP-27)
+        {
+            const auto r = rectOf (activeLayout().items[(std::size_t) dragItem]);
+            const auto t = r.reduced (2.0f * scale(), 0.0f);
+            maxSpeed = juce::jlimit (0.0f, 1.0f, (e.position.x - t.getX()) / juce::jmax (1.0f, t.getWidth()));
+            repaint (r.getSmallestIntegerContainer());
             return;
         }
         if (mbSpeedDragging && dragItem >= 0 && dragItem < (int) activeLayout().items.size()) // round 190mk (DP-30)
@@ -5284,6 +5542,11 @@ public: // (the class stays public from here, as before)
             gbEnvelopeDrag (e, activeLayout().items[(std::size_t) dragItem]);
             return;
         }
+        if (gbScratching) // round 190oa (DP-8): the scratch dial
+        {
+            gbScratchDrag (e);
+            return;
+        }
         if (portDragStart >= -1 && dragItem >= 0) // round 190ez: Pitcher's MIDI port, one number per 11 px (FL: 33 px up
         {                                         // took "..." to 2, live FL check 190ew)
             const auto port = juce::jlimit (-1, 255, portDragStart + (int) std::floor ((portDragY - e.position.y) / 11.0f));
@@ -5306,7 +5569,7 @@ public: // (the class stays public from here, as before)
         }
         if (sgDragging && dragItem >= 0)
         {
-            const auto v = juce::jlimit (0.0f, 1.0f, sgStart - (float) e.getDistanceFromDragStartY() / (e.mods.isCtrlDown() ? 800.0f : 200.0f));
+            const auto v = juce::jlimit (0.0f, 1.0f, sgStart - (float) e.getDistanceFromDragStartY() / (flmods::ctrl (e.mods) ? 800.0f : 200.0f));
             setSoundgoodizerAmount (v);
             ui::showValueTip (*this, rectOf (activeLayout().items[(std::size_t) dragItem]).toNearestInt(), juce::String (v * 100.0f, 0) + "%");
             return;
@@ -5356,7 +5619,7 @@ public: // (the class stays public from here, as before)
         {
             const auto r = rectOf (item);
             v = juce::jlimit (0.0, 1.0, (double) ((e.position.x - r.getX() - 4.0f * scale()) / juce::jmax (1.0f, r.getWidth() - 8.0f * scale())));
-            if (e.mods.isCtrlDown())
+            if (flmods::ctrl (e.mods))
                 v = drag.update (e, spec);
         }
         setValue (param, (float) v);
@@ -5365,9 +5628,18 @@ public: // (the class stays public from here, as before)
 
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (modring::depthDragging()) // (round 190ox)
+        {
+            modring::endDepthDrag();
+            dragItem = -1;
+            repaint();
+            return;
+        }
         if (kind == EffectKind::fruityLimiter) // (round 190mf, DP-26: the knee curve goes with the release)
             juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<juce::Component> (this)] { if (safe != nullptr) safe->repaint(); });
         tpSpeedDragging = false;
+        limSpeedDragging = maxSpeedDragging = vocDragging = false; // (round 190oa)
+        vocLastColumn = -1;
         if (std::exchange (mbSpeedDragging, false)) // round 190mk (DP-30)
         {
             dragItem = -1;
@@ -5413,6 +5685,11 @@ public: // (the class stays public from here, as before)
         if (gbDragging) // round 168m
         {
             gbEnvelopeUp();
+            dragItem = -1;
+        }
+        if (gbScratching) // round 190oa (DP-8): released, the dial springs back
+        {
+            gbScratchUp();
             dragItem = -1;
         }
         tuneKeyRelease(); // LYNX Tune's keyboard without LATCH: the edit lasts while the key is held
@@ -5587,6 +5864,41 @@ public: // (the class stays public from here, as before)
 public:
     // Round 170c (#14): every stepper of the current page driven by synthetic input — a click on each arrow, a click on
     // the value (its menu), a drag up and down, wheel notches, trackpad scrolls. One line per stepper: OK / FAIL and why.
+    // Round 190rb: the help line under every control of every page with a parameter (hover, paint): one line per
+    // control whose parameter index lies past the plain parameters (a state-backed control or a hidden parameter with a
+    // control, the indices that crashed the paint in 0.1.31), "<name>: OK <text>" or "FAIL ...", then "checked N"
+    juce::String helpLineSelfTest()
+    {
+        juce::String report;
+        if (! hasHelpLine())
+            return report;
+        if (getWidth() <= 0 || getHeight() <= 0)
+            setSize (juce::jmax (200, activeLayout().width), juce::jmax (150, activeLayout().height + (int) (headerHeight + footerHeight())));
+        juce::Image image (juce::Image::ARGB, getWidth(), getHeight(), true);
+        juce::Graphics g (image);
+        const auto plain = (int) effectInfo (kind).params.size();
+        int checked = 0;
+        const auto& items = activeLayout().items;
+        for (std::size_t i = 0; i < items.size(); ++i)
+        {
+            const auto p = paramOf (items[i]);
+            if (p < 0)
+                continue;
+            hoverItem = (int) i;
+            paintHelpLine (g);
+            ++checked;
+            if (p >= plain)
+            {
+                const auto* name = plugui::paramName (kind, p);
+                report << juce::String (effectInfo (kind).name) << " / " << (items[i].param != nullptr ? items[i].param : "?") << ": "
+                       << (name != nullptr && *name != 0 ? "OK" : "FAIL no name") << "\n";
+            }
+        }
+        hoverItem = -1;
+        report << juce::String (effectInfo (kind).name) << " checked " << checked << "\n";
+        return report;
+    }
+
     juce::String stepperSelfTest()
     {
         juce::String report;
@@ -5720,6 +6032,11 @@ private:
         if (index < 0)
             return;
         const auto& item = activeLayout().items[(std::size_t) index];
+        if (kind == EffectKind::grossBeat && isGbItem (item, "gbjog")) // round 190oa (DP-8): the scratch dial
+        {
+            gbScratchWheel (wheel);
+            return;
+        }
         if (isWaveShaperGraph (item) || isGbAny (item) || isMaximusCurve (item) || isPhilterCurve (item))
             return;
         if (item.type == Item::display && juce::String (item.display) == "tssenvelope") // FL's envelope view speed
@@ -5764,7 +6081,7 @@ private:
         if (listedStepper (item)) // round 170c (#14): one value per notch; a trackpad's small deltas add up to one
         {
             const auto delta = std::abs (wheel.deltaY) >= std::abs (wheel.deltaX) ? wheel.deltaY : -wheel.deltaX;
-            if (delta == 0.0f || ui::wheelScrolling())
+            if (delta == 0.0f || ui::wheelScrolling() || ! ui::wheelGestureTakes (e, wheel))
                 return;
             const auto sign = wheel.isReversed ? -1.0f : 1.0f;
             if (! wheel.isSmooth)
@@ -5800,12 +6117,13 @@ private:
         switch (headerItemAt (p))
         {
             case 1: return { tr ("Options: presets, reset, bypass"), {}, false, true };
-            case 2: return { tr ("Preset: click for the list of FL presets of this plugin"), presetName, false, true };
+            case 2: return { tr ("Presets: click for the list, arrows step through it"), presetName, false, true };
             case 3: return { tr ("Previous preset"), {}, false, false };
             case 4: return { tr ("Next preset"), {}, false, false };
             case 5: return { bar.hintFor (bar.partAt (p)), bar.presetLabel(), false, true };
             case 6: return { tr ("Sidechain input: the insert this effect listens to. Picking one routes it here at level 0; it keeps its own outputs  [LMB] choose"),
                              {}, false, true };
+            case 7: return { pluginheader::ledHint(), {}, false, false };
             default: break;
         }
         const auto index = itemAt (p);
@@ -5829,8 +6147,24 @@ private:
         if (tpTraceItem (item)) // round 190lx (DP-31)
             return { tr ("Transient Processor: input peaks (green), output peaks (purple), the transient processing (red; above the middle line a boost, below a cut)  [LMB] pause / resume"),
                      monitorPaused ? tr ("Paused") : juce::String(), false, false };
+        if (limiterViewItem (item) && limiterGraphShown()) // round 190oa (DP-24 / DP-25): FL's toolbar hints
+            switch (limPartAt (item, p))
+            {
+                case 0: return { tr ("Options"), {}, false, true };
+                case 1: return { tr ("Show input peaks"), limShowIn ? tr ("On") : tr ("Off"), false, false };
+                case 2: return { tr ("Show analysis & gain envelopes"), limShowEnv ? tr ("On") : tr ("Off"), false, false };
+                case 3: return { tr ("Show level markers"), limShowMarkers ? tr ("On") : tr ("Off"), false, false };
+                case 4: return { tr ("Scrolling speed"), juce::String (juce::roundToInt (speedFactor (limSpeed) * 100.0)) + "%", false, false };
+                default: break;
+            }
+        if (isVocBands (item)) // round 190oa (DP-33): FL's hint
+            return { vocHint (item, p), {}, false, false };
+        if (kind == EffectKind::maximus && item.type == Item::display && juce::String (item.display) == "maxspeed") // round 190oa (DP-27)
+            return { tr ("Monitor scrolling speed"), juce::String (juce::roundToInt (speedFactor (maxSpeed) * 100.0)) + "%", false, false };
+        if (kind == EffectKind::maximus && item.type == Item::display && juce::String (item.display) == "maxbands")
+            return { tr ("Monitor: the selected band's level going in and out  [LMB] pause / resume"), monitorPaused ? "II " + tr ("PAUSE") : juce::String(), false, false };
         if (limiterViewItem (item)) // round 190ld (DP-25)
-            return { tr ("Analysis display  [LMB] pause / resume"), monitorPaused ? tr ("Paused") : juce::String(), false, false };
+            return { tr ("Analysis display  [LMB] pause / resume"), monitorPaused ? "II " + tr ("PAUSE") : juce::String(), false, false };
         if (item.type == Item::display && juce::String (item.display) == "sgamount")
             return { tr ("Amount: drag up or down (Ctrl: fine)"), juce::String (soundgoodizerAmount() * 100.0f, 0) + "%", false, false };
         if (item.type == Item::display && juce::String (item.display) == "sgpresets")
@@ -5866,8 +6200,9 @@ private:
             return { tr ("MIDI input port number: drag up / down (\"...\" = none). The MIDI Out channels on this port play Pitcher's MIDI mode and Harmonize"), {}, false, false };
         if (item.type == Item::display && juce::String (item.display) == "equosend") // round 173d3: FL's hint
             return { tr ("Send track number"), current() != nullptr && current()->sendTracks[0] > 0 ? insertName (current()->sendTracks[0]) : juce::String ("---"), false, false };
-        if (isGbAny (item)) // round 168m
-            return { gbHint (item, p), {}, false, true };
+        if (isGbAny (item) || (kind == EffectKind::grossBeat && isGbItem (item, "gbjog"))) // round 168m (190oa: the dial, automatable)
+            return { gbHint (item, p), isGbItem (item, "gbjog") && gbScratching ? gbScratchText() : juce::String(), isGbItem (item, "gbjog"),
+                     ! isGbItem (item, "gbjog") };
         if (item.type == Item::display)
             return { tr ("Drag a handle (frequency and gain); mouse wheel = Q; right-click = type and key; double-click = 0 dB; Alt+click = reset; Ctrl = fine; Shift+click = solo while held (drag up / down: width)")
                          + "  " + tr ("Outside the bands: drag up or down = the main level (Alt+click: reset)"), // (round 190kn, DP-20)
@@ -5910,12 +6245,13 @@ private:
         if (! fx || fx->kind != kind)
             return;
         presetName = f.getFileNameWithoutExtension();
+        presetIsOwn = false;
         if (usesBar())
         {
             bar.beginGesture();
             bar.willEdit();
-            fx->presetName = presetName.toStdString();
         }
+        fx->presetName = presetName.toStdString(); // (round 190tn: every native keeps its preset's name, saved with the project)
         // round 190ih: FL's Presets › Hybridize: a random half of the published settings come from the preset
         const auto hybrid = presetmix::hybridizeMode() && current() != nullptr;
         const auto published = (int) effectInfo (kind).params.size();
@@ -5976,12 +6312,167 @@ private:
         std::map<juce::String, juce::PopupMenu> folders;
         for (const auto& f : files)
             folders[f.getParentDirectory().getFileName()].addItem (f.getFileNameWithoutExtension(), true, f.getFileNameWithoutExtension() == presetName,
-                                                                   [this, f] { loadPreset (f); });
+                                                                   [this, f] {
+                                                                       engine.nameNextStep (undonames::Action::presetSelect); // (FL: "select preset")
+                                                                       loadPreset (f);
+                                                                   });
         if (folders.size() == 1)
             presets = folders.begin()->second;
         else
             for (auto& [name, menu] : folders)
                 presets.addSubMenu (name, menu);
+    }
+
+    // --- round 190tn (issue #363): the preset box of the editors without the preset bar (the effects whose settings live in
+    // their state: Maximus, EQUO, Love Philter, Delay Bank, Multiband Delay, Convolver, Vocodex): one list as FL's wrapper,
+    // FL's presets first (when FL Studio is installed), then LYNX's own bank; ◀ ▶ run through it and wrap
+
+    // FL's wrapper list ends with Randomize and Hybridize (live check 12-01; the ▸ menu's Presets submenu has them too)
+    // FL's presets for the preset bar (round 168r: ◀ ▶ also run through FL's presets beside LYNX's bank; round 190tn: an FL
+    // native's run through FL's first)
+    pluginheader::PresetBar::FlPresets barFlPresets()
+    {
+        const auto flFiles = presetFiles();
+        return {
+            [this] (juce::PopupMenu& m) { addFlPresets (m); }, [this] (int delta) { stepPreset (delta); }, [this] { return presetName; },
+            [flFiles] { return flFiles.size(); },
+            [this, flFiles] {
+                const auto* fx = current();
+                for (int i = 0; i < flFiles.size(); ++i)
+                    if (flFiles[i].getFileNameWithoutExtension() == presetName && fx != nullptr && fx->presetName == presetName.toStdString())
+                        return i;
+                return -1;
+            },
+            [this, flFiles] (int i) {
+                if (i >= 0 && i < flFiles.size())
+                {
+                    loadPreset (flFiles[i]);
+                    if (! bar.flNative()) // (an FL native's bar shows the position in the whole list: round 190tn)
+                        ui::postHint ({ presetName, juce::String (presetcycle::positionText (i, flFiles.size())) }, 2500);
+                }
+            },
+            [this] (juce::PopupMenu& m) { addWrapperActions (m); } };
+    }
+
+    void addWrapperActions (juce::PopupMenu& m)
+    {
+        m.addItem (tr ("Randomize"), [this] { randomizeParams(); });
+        m.addItem (tr ("Hybridize"), true, presetmix::hybridizeMode(), [] { presetmix::hybridizeMode() = ! presetmix::hybridizeMode(); });
+    }
+
+    void loadOwnPreset (int index)
+    {
+        const auto& bank = presets::factory (kind);
+        const auto* fx = current();
+        if (fx == nullptr || index < 0 || index >= (int) bank.size())
+            return;
+        const auto& preset = bank[(std::size_t) index];
+        const auto params = presets::apply (kind, preset, engine.getSong().bpm, nullptr, &fx->params);
+        presetName = utf8 (preset.name.c_str());
+        presetIsOwn = true;
+        editSlot ([params, state = preset.state, name = preset.name] (EffectSlot& target) {
+            target.params = params;
+            if (! state.empty())
+                target.state = state;
+            target.presetName = name;
+        });
+        repaint();
+    }
+
+    int presetCount() { return presetFiles().size() + (int) presets::factory (kind).size(); }
+
+    void stepAllPresets (int delta)
+    {
+        const auto files = presetFiles();
+        const auto& bank = presets::factory (kind);
+        const auto count = files.size() + (int) bank.size();
+        const auto* fx = current();
+        if (count == 0 || fx == nullptr)
+            return;
+        const auto name = fx->presetName.empty() ? presetName : utf8 (fx->presetName.c_str());
+        auto at = -1;
+        for (int i = 0; i < files.size() && at < 0 && ! presetIsOwn; ++i)
+            if (files[i].getFileNameWithoutExtension() == name)
+                at = i;
+        for (int i = 0; i < (int) bank.size() && at < 0; ++i)
+            if (utf8 (bank[(std::size_t) i].name.c_str()) == name)
+                at = files.size() + i;
+        at = presetcycle::step (at, delta, count);
+        engine.nameNextStep (undonames::Action::presetStep); // (FL: "next/previous preset")
+        if (at < files.size())
+            loadPreset (files[at]);
+        else
+            loadOwnPreset (at - files.size());
+        ui::postHint ({ presetName, juce::String (presetcycle::positionText (at, count)) }, 2500); // FL's "<n> / <N>"
+    }
+
+    void showPresetList()
+    {
+        juce::PopupMenu menu;
+        addFlPresets (menu);
+        const auto& bank = presets::factory (kind);
+        const auto* fx = current();
+        if (! bank.empty())
+        {
+            if (menu.getNumItems() > 0)
+                menu.addSectionHeader ("LYNX"); // (the brand: not translated)
+            for (int i = 0; i < (int) bank.size(); ++i)
+            {
+                const auto& p = bank[(std::size_t) i];
+                menu.addItem (utf8 (p.name.c_str()), true, presetIsOwn && fx != nullptr && fx->presetName == p.name, [this, i] {
+                    engine.nameNextStep (undonames::Action::presetSelect); // (FL: "select preset")
+                    loadOwnPreset (i);
+                });
+            }
+        }
+        if (menu.getNumItems() == 0)
+            menu.addItem (tr ("No FL presets found for this plugin"), false, false, [] {});
+        menu.addSeparator();
+        addWrapperActions (menu);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withTargetScreenArea (localAreaToGlobal (presetBox().toNearestInt())));
+    }
+
+public:
+    // the list and ◀ ▶ for the checks (round 190tn, --round190tntest): the menu the preset box opens, a step, the box's text
+    juce::PopupMenu presetMenuForCheck()
+    {
+        if (usesBar())
+        {
+            juce::PopupMenu m;
+            bar.presetMenuForCheck (m, *this, barFlPresets());
+            return m;
+        }
+        juce::PopupMenu menu;
+        addFlPresets (menu);
+        const auto& bank = presets::factory (kind);
+        if (! bank.empty() && menu.getNumItems() > 0)
+            menu.addSectionHeader ("LYNX");
+        for (int i = 0; i < (int) bank.size(); ++i)
+            menu.addItem (utf8 (bank[(std::size_t) i].name.c_str()), [this, i] {
+                engine.nameNextStep (undonames::Action::presetSelect);
+                loadOwnPreset (i);
+            });
+        menu.addSeparator();
+        addWrapperActions (menu);
+        return menu;
+    }
+    void stepPresetForCheck (int delta)
+    {
+        if (usesBar())
+        {
+            const auto fl = barFlPresets();
+            bar.click (delta < 0 ? pluginheader::Part::prev : pluginheader::Part::next, *this, &fl);
+        }
+        else
+            stepAllPresets (delta);
+    }
+    juce::String presetTextForCheck()
+    {
+        if (usesBar())
+            return bar.presetLabel();
+        const auto* fx = current();
+        const auto shown = fx == nullptr || fx->presetName.empty() ? presetName : utf8 (fx->presetName.c_str());
+        return shown.isNotEmpty() ? shown : bar.presetLabel();
     }
 
     void showOptionsMenu (bool presetsOnly)
@@ -6034,7 +6525,7 @@ private:
                 bar.beginGesture();
                 bar.willEdit();
             }
-            auto bytes = current() != nullptr ? current()->state : std::vector<std::uint8_t> {};
+            auto bytes = current() != nullptr ? current()->state.vec() : std::vector<std::uint8_t> {};
             if (stateBacked())
             {
                 const auto& table = stateTable();
@@ -6213,7 +6704,7 @@ private:
                     pitchHistory.erase (pitchHistory.begin(), pitchHistory.begin() + (std::ptrdiff_t) (pitchHistory.size() - pitchHistoryLength));
                 repaint (rectOf (item).getSmallestIntegerContainer());
             }
-            if (item.type == Item::display && item.display != nullptr && (std::strcmp (item.display, "grmeter") == 0 || std::strcmp (item.display, "grleds") == 0 || std::strcmp (item.display, "vumeter") == 0 || std::strcmp (item.display, "iometer") == 0 || std::strcmp (item.display, "outmeter") == 0 || std::strcmp (item.display, "limitpill") == 0 || std::strcmp (item.display, "gcmeter") == 0 || std::strcmp (item.display, "pitchring") == 0 || dynui::isLive (item.display)) && visible (item))
+            if (item.type == Item::display && item.display != nullptr && (std::strcmp (item.display, "grmeter") == 0 || std::strcmp (item.display, "grleds") == 0 || std::strcmp (item.display, "vumeter") == 0 || std::strcmp (item.display, "iometer") == 0 || std::strcmp (item.display, "outmeter") == 0 || std::strcmp (item.display, "limitpill") == 0 || std::strcmp (item.display, "gcmeter") == 0 || std::strcmp (item.display, "pitchring") == 0 || std::strcmp (item.display, "diptychlines") == 0 || std::strcmp (item.display, "compander") == 0 || dynui::isLive (item.display)) && visible (item))
             {
                 history = history || std::strcmp (item.display, "grhistory") == 0;
                 repaint (rectOf (item).getSmallestIntegerContainer());
@@ -6241,6 +6732,7 @@ private:
     const plugui::Layout* layout = nullptr;
     int page = 0;
     int hoverItem = -1, hoverHeader = 0, dragItem = -1;
+    float modDepthAnchor = 0.0f; // (round 190ox: an armed modulator's depth drag)
     juce::Colour accent { skin::colour::crimson }; // the plugin family's accent (ui/PluginSkin.h); the art's when Themed
     juce::Colour familyAccent { skin::colour::crimson };
     std::unique_ptr<skin::ArtLayer> artLayer; // round 170j: the art's moving part
@@ -6288,10 +6780,17 @@ private:
             moved = moved || std::abs (shown - before) > 0.01f || std::abs (hold - holdBefore) > 0.01f;
         }
         if (monitorShown) // round 190jd: the scrolling display takes the peaks; it moves only while playing and shown
-            monitorStep (peaks[0], peaks[1], kind == EffectKind::transientProcessor ? elapsed * tpSpeedFactor()
-                                             : kind == EffectKind::fruityMultiband    ? elapsed * mbSpeedFactor() // (round 190mk, DP-30)
-                                                                                      : elapsed,
+        {
+            // round 190oa (DP-27, capture 190oa C2): Maximus' Monitor shows the selected band (LOW / MID / HIGH / MASTER)
+            const auto band = juce::jlimit (0, 3, page);
+            const auto in = kind == EffectKind::maximus ? liveMeter (2 * band) : peaks[0], out = kind == EffectKind::maximus ? liveMeter (2 * band + 1) : peaks[1];
+            monitorStep (in, out, kind == EffectKind::transientProcessor ? elapsed * tpSpeedFactor()
+                                  : kind == EffectKind::fruityMultiband    ? elapsed * mbSpeedFactor() // (round 190mk, DP-30)
+                                  : kind == EffectKind::fruityLimiter      ? elapsed * speedFactor (limSpeed) // (round 190oa, DP-25)
+                                  : kind == EffectKind::maximus            ? elapsed * speedFactor (maxSpeed) // (round 190oa, DP-27)
+                                                                           : elapsed,
                          engine.getTransport().playing.load (std::memory_order_relaxed) && isShowing());
+        }
         if (moved)
             for (const auto& item : activeLayout().items)
                 if (item.type == Item::display && item.display != nullptr && levelDisplay (item.display) && ! monitorDisplay (item.display) && visible (item))
@@ -6555,7 +7054,86 @@ private:
     // round 190lx (DP-31): Transient Processor's lower trace (FL manual "Visualization Controls")
     bool tpTraceDisplay (const char* id) const { return kind == EffectKind::transientProcessor && id != nullptr && std::strcmp (id, "envelope") == 0; }
     bool tpTraceItem (const LayoutItem& item) const { return item.type == Item::display && tpTraceDisplay (item.display); }
-    bool monitorPaused = false; // round 190ld (DP-25): the Limiter's graph paused by a click (Maximus' Monitor never is)
+    bool monitorPaused = false; // round 190ld (DP-25): the Limiter's graph paused by a click (round 190oa: Maximus' Monitor too)
+    // round 190oa (DP-24 / DP-25, capture 190oa C1): FL's toolbar at the left of the Limiter's graph — Options ▾, "Show input
+    // peaks", "Show analysis & gain envelopes", "Show level markers", then the "Scrolling speed" slider (up = faster)
+    bool limShowIn = true, limShowEnv = true, limShowMarkers = true, limSpeedDragging = false;
+    float limSpeed = 0.5f;
+    // round 190oa (DP-27, capture 190oa C2): Maximus' "Monitor scrolling speed" (left slow, right fast)
+    float maxSpeed = 0.5f;
+    bool maxSpeedDragging = false;
+    static double speedFactor (float v) { return std::pow (4.0, ((double) v - 0.5) * 2.0); } // (0.5 = the default speed)
+    juce::Rectangle<float> limGraph (const LayoutItem& item) const { return rectOf (item).reduced (6.0f * scale()).withTrimmedLeft (18.0f * scale()); }
+    juce::Rectangle<float> limPanel (const LayoutItem& item) const
+    {
+        const auto inner = rectOf (item).reduced (6.0f * scale());
+        return inner.withWidth (16.0f * scale());
+    }
+    juce::Rectangle<float> limPart (const LayoutItem& item, int i) const // 0 options, 1 input, 2 envelopes, 3 markers
+    {
+        const auto p = limPanel (item);
+        const auto s = scale();
+        return { p.getX(), p.getY() + (2.0f + 14.0f * (float) i) * s, p.getWidth(), 12.0f * s };
+    }
+    juce::Rectangle<float> limSlider (const LayoutItem& item) const
+    {
+        const auto p = limPanel (item);
+        return p.withTrimmedTop (62.0f * scale()).reduced (3.0f * scale(), 4.0f * scale());
+    }
+    int limPartAt (const LayoutItem& item, juce::Point<float> p) const // 0..3 the parts, 4 the slider, -1 none
+    {
+        for (int i = 0; i < 4; ++i)
+            if (limPart (item, i).contains (p))
+                return i;
+        return limSlider (item).expanded (2.0f * scale()).contains (p) ? 4 : -1;
+    }
+    void limSetSpeedAt (const LayoutItem& item, float y)
+    {
+        const auto t = limSlider (item);
+        limSpeed = juce::jlimit (0.0f, 1.0f, (t.getBottom() - y) / juce::jmax (1.0f, t.getHeight()));
+        repaint (rectOf (item).getSmallestIntegerContainer());
+    }
+    void limOptionsMenu (const LayoutItem& item)
+    {
+        juce::PopupMenu m;
+        m.addItem (tr ("Show input peaks"), true, limShowIn, [this] { limShowIn = ! limShowIn; repaint(); });
+        m.addItem (tr ("Show analysis & gain envelopes"), true, limShowEnv, [this] { limShowEnv = ! limShowEnv; repaint(); });
+        m.addItem (tr ("Show level markers"), true, limShowMarkers, [this] { limShowMarkers = ! limShowMarkers; repaint(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (limPart (item, 0).getSmallestIntegerContainer())));
+    }
+    void paintLimiterTools (juce::Graphics& g, const LayoutItem& item, bool enabled) const
+    {
+        const auto s = scale();
+        const auto dim = [enabled] (juce::Colour c, bool on) { return c.withMultipliedAlpha ((enabled ? 1.0f : 0.5f) * (on ? 1.0f : 0.35f)); };
+        g.setColour (juce::Colour (0xff1c2124));
+        g.fillRect (limPanel (item));
+        const auto c0 = limPart (item, 0).getCentre(), c1 = limPart (item, 1).getCentre(), c2 = limPart (item, 2).getCentre(), c3 = limPart (item, 3).getCentre();
+        juce::Path tri;
+        tri.addTriangle (c0.x - 3.5f * s, c0.y - 2.0f * s, c0.x + 3.5f * s, c0.y - 2.0f * s, c0.x, c0.y + 2.5f * s);
+        g.setColour (dim (theme::colour::textSecondary, true));
+        g.fillPath (tri);
+        g.setColour (dim (juce::Colour (0xff836bb2), limShowIn)); // input peaks: a purple bar
+        g.fillRect (juce::Rectangle<float> (2.0f * s, 9.0f * s).withCentre (c1));
+        g.setColour (dim (juce::Colour (0xff6fbf3a), limShowEnv)); // analysis (green ring) and gain (white slash) envelopes
+        g.drawEllipse (juce::Rectangle<float> (6.0f * s, 6.0f * s).withCentre (c2.translated (-2.0f * s, 0.0f)), 1.3f * s);
+        g.setColour (dim (juce::Colours::white, limShowEnv));
+        g.drawLine (c2.x + 0.5f * s, c2.y + 3.0f * s, c2.x + 4.5f * s, c2.y - 3.0f * s, 1.3f * s);
+        g.setColour (dim (limShowMarkers ? juce::Colour (0xff836bb2) : theme::colour::textSecondary, true)); // level markers: "="
+        g.fillRect (juce::Rectangle<float> (8.0f * s, 1.5f * s).withCentre (c3.translated (0.0f, -2.0f * s)));
+        g.fillRect (juce::Rectangle<float> (8.0f * s, 1.5f * s).withCentre (c3.translated (0.0f, 2.0f * s)));
+        const auto t = limSlider (item);
+        g.setColour (juce::Colour (0xff4a5258));
+        g.fillRect (juce::Rectangle<float> (1.0f * s, t.getHeight()).withCentre (t.getCentre()));
+        g.setColour (juce::Colour (0xffb5bcc0));
+        g.fillRect (juce::Rectangle<float> (t.getWidth(), 4.0f * s).withCentre ({ t.getCentreX(), t.getBottom() - limSpeed * t.getHeight() }));
+    }
+    // FL's "II PAUSE" caption (capture 190oa C1 / C2: white, top-right of the paused display)
+    void paintPauseCaption (juce::Graphics& g, juce::Rectangle<float> area) const
+    {
+        g.setColour (juce::Colours::white);
+        g.setFont (theme::font (juce::jmax (8.0f, 10.0f * scale()), true));
+        g.drawText ("II " + tr ("PAUSE"), area.reduced (6.0f * scale(), 4.0f * scale()).toNearestInt(), juce::Justification::topRight, false);
+    }
     bool limiterGraphShown() const
     {
         const auto* fx = current();
@@ -6580,7 +7158,7 @@ private:
     }
     // the history over `area`: newest column at the right edge, one column per pixel at 100 %; the input as a light fill,
     // its part above the output in purple, the gain (output / input) as a line on the same axis (1 = the 0 dB line)
-    void paintMonitor (juce::Graphics& g, juce::Rectangle<float> area, bool maximusLook, bool enabled) const
+    void paintMonitor (juce::Graphics& g, juce::Rectangle<float> area, bool maximusLook, bool enabled, bool showIn = true, bool showGain = true) const
     {
         const auto n = monitor.size();
         if (n == 0)
@@ -6619,8 +7197,9 @@ private:
         g.setColour (dim (juce::Colour (maximusLook ? 0xffadbfb0 : 0xffd5ead7)));
         g.fillRectList (fills);
         g.setColour (dim (juce::Colour (maximusLook ? 0xff6e5d94 : 0xff836bb2)));
-        g.fillRectList (purples);
-        if (started)
+        if (showIn) // (round 190oa: FL's "Show input peaks")
+            g.fillRectList (purples);
+        if (started && showGain) // (round 190oa: FL's "Show analysis & gain envelopes")
         {
             g.setColour (dim (juce::Colour (maximusLook ? 0xffd6e3e6 : 0xffd5ffff)));
             g.strokePath (gain, juce::PathStrokeType (juce::jmax (1.0f, colW)));
@@ -6773,6 +7352,7 @@ private:
     ui::ValueDrag drag;
     ui::FrameTicker levelFrames { *this, [this] (double ms) { return levelFrame (ms); } };
     juce::String presetName;
+    bool presetIsOwn = false; // (round 190tn: the name shown is one of LYNX's bank, not an FL file of the same name)
     pluginheader::PresetBar bar { engine, track, slot }; // undo / redo, A / B, presets (round 129)
     peqview::Analyser eqAnalyser; // round 166f: Parametric EQ 2's spectrum and heatmap
     int eqSelected = -1;
@@ -6813,6 +7393,7 @@ private:
     float vuNeedle = 0.0f;     // the VU display's needle (dB below 0 VU, with inertia)
     std::array<skin::Ballistics, 2> ioMeters {};
     bool ioClip = false;         // the "iometer" display's clip lamp (round 135w)
+    float compHold = 0.0f, lineHold = 0.0f; // Diptych's "compander" display (round 190vk): the shown gain and line level
     skin::Ballistics outMeter;   // the "outmeter" display (round 135w): level, highest peak since the last click, clip lamp
     float outMax = 0.0f;
     bool outClip = false;
@@ -7079,6 +7660,25 @@ bool grossBeatToolsForSnapshot (juce::Component& editor, bool step, bool slide, 
     return true;
 }
 
+// round 190tn (issue #363): the preset box of a native effect's editor, for --round190tntest
+juce::PopupMenu nativePresetMenuForCheck (juce::Component& editor)
+{
+    auto* native = dynamic_cast<NativeEffectEditor*> (&editor);
+    return native != nullptr ? native->presetMenuForCheck() : juce::PopupMenu();
+}
+
+void nativePresetStepForCheck (juce::Component& editor, int delta)
+{
+    if (auto* native = dynamic_cast<NativeEffectEditor*> (&editor))
+        native->stepPresetForCheck (delta);
+}
+
+juce::String nativePresetTextForCheck (juce::Component& editor)
+{
+    auto* native = dynamic_cast<NativeEffectEditor*> (&editor);
+    return native != nullptr ? native->presetTextForCheck() : juce::String();
+}
+
 bool tickNativeEffectEditor (juce::Component& editor)
 {
     auto* native = dynamic_cast<NativeEffectEditor*> (&editor);
@@ -7099,6 +7699,17 @@ juce::String stepperSelfTest (AudioEngine& engine, int track, int slot, int page
     {
         NativeEffectEditor editor (engine, track, slot, 1.0f, page);
         report << editor.stepperSelfTest();
+    }
+    return report;
+}
+
+juce::String helpLineSelfTest (AudioEngine& engine, int track, int slot, int pages)
+{
+    juce::String report;
+    for (int page = 0; page < juce::jmax (1, pages); ++page)
+    {
+        NativeEffectEditor editor (engine, track, slot, 1.0f, page);
+        report << editor.helpLineSelfTest();
     }
     return report;
 }
@@ -7208,6 +7819,7 @@ void open (AudioEngine& engine, int track, int slot)
     open[key] = std::make_unique<NativeEffectWindow> (engine, track, slot, title);
     // FL's "Limit the number of open plugin editors" (round 189o, core/EditorLimit.h): LYNX's own effect windows count too
     auto* window = open[key].get();
+    windowplaces::tag (*window, windowplaces::slotKey (track, slot)); // (round 190oa, DF-130: its place kept with the project)
     editorlimit::opened (window, [window] {
         editorlimit::forget (window);
         juce::MessageManager::callAsync ([window] {

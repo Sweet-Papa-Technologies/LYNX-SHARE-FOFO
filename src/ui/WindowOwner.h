@@ -32,6 +32,9 @@ juce::Component* mainWindowComponent();
 // window has no native one) with its close button. `setEditorDock` names the workspace (nullptr: none, at shutdown);
 // FL's "Detach all new plugins" (`setEditorsDetached`) or LYNX_DOCKED_PLUGINS=0 keep them owned top-level windows.
 void setEditorDock (Workspace* workspace);
+// Hotfix 0.1.31.1 (round 190qp): the workspace docked editor windows live in (nullptr: none) — ui/WindowPlaces.h keeps a
+// docked window's place in its coordinates
+juce::Component* editorDockArea();
 void setEditorsDetached (bool detached);
 // Call where keepAboveMainWindow was called (after the window is visible): docks the window, or keeps it above the main
 // window when it can't be docked. True when it is docked.
@@ -73,6 +76,12 @@ void keepPressRaisedEditorsInFront (const juce::MouseEvent& press);
 // of its own then (kept above the main window like the panel). Detached panel windows carry the property "lynxPanel".
 bool openedFromFloatingPanel();
 
+// Round 190rf (UI monkey on Windows, seed 2012: an access violation while quitting): every call-out box, menu and modal
+// dialog that is still open is deleted now, its answer never given. Called while LYNX quits, before the UI and the engine
+// go: JUCE deletes what is still open in DeletedAtShutdown, after them, and their content read and wrote the freed engine
+// (the Simple layout's tuner, which stops listening when it is hidden).
+void closeModalWindows();
+
 // Keys a secondary window does not use (no component in it took them) go to the main window's global shortcuts, as in
 // FL (round 165q / issue #12: Space, F12 or a user's key did nothing while the Undo history, Settings, a plugin window...
 // had the focus). keepAboveMainWindow installs the forwarding on the window; the main window sets the handler. A window
@@ -99,6 +108,15 @@ bool runSecondaryWindowKey (const juce::KeyPress& key);
 void setPluginViewPlainKeyHandler (std::function<bool (juce::Component& window)> allows, std::function<bool (const juce::KeyPress&)> first,
                                    std::function<bool (const juce::KeyPress&)> left);
 void listenForKeysPluginLeaves (juce::Component& pluginEditor);
+// Hotfix 0.1.31.2 (round 190ra; 10.net): a docked plugin frame (issue #116) hands the keys its plugin leaves unused to the
+// typing keyboard and the shortcuts as a plugin window of its own does (keepAboveMainWindow's key listener): docked, they
+// went to the shortcuts only, and the typing keyboard played nothing over a docked plugin.
+void forwardUnusedPluginKeys (juce::Component& window);
+// Tests (hotfix 0.1.31.2, round 190ra; Windows, elsewhere false / ""): the plugin's own native view inside `window`
+// (its deepest visible child window) takes the system focus and gets `vk` pressed and released as posted keyboard
+// messages (the path real keys take through the thread's hook); and the window the hook sees the focus in ("none").
+bool postKeyToPluginViewForTest (juce::Component& window, int vk);
+juce::String focusedPluginViewForTest();
 
 // Before a drag (a sample from the Browser...): JUCE finds the drop target in its own list of windows, where the main
 // window comes first after any click in it, while the windows kept above it (channel settings, a plugin...) are on top
@@ -194,6 +212,9 @@ struct ThreadCpu
     std::uint64_t cycles = 0; // (round 190kb)
 };
 std::vector<ThreadCpu> threadCpuList();
+// Round 190os: SetThreadPriority(priority) on this process's threads whose name contains one of `nameParts` (and on the
+// calling thread with `messageThread`); how many were set. Windows only (elsewhere 0).
+int setThreadPriorities (const std::vector<std::string>& nameParts, bool messageThread, int priority);
 // Round 190kb: the CPU cycles this process has run (Windows: QueryProcessCycleTime — counted at every context switch,
 // exact, where the times above are sampled at the clock tick and miss or overcount short bursts) and the rate of
 // that count (the time-stamp counter's, measured once); 0 where the platform has no such count. ThreadCpu::cycles:

@@ -2,8 +2,10 @@
 // layouts and formulas described in that document. Section numbers (§) below refer to it.
 
 #include "core/TransistorBass.h"
+#include "core/Utf8Path.h"
 #include "core/ModelParams.h"
 #include "core/HostSlide.h"
+#include "core/NativeData.h"
 
 #include <algorithm>
 #include <array>
@@ -112,19 +114,23 @@ bool decodeWav (const std::uint8_t* p, std::size_t n, std::vector<float>& out)
     return false;
 }
 
-std::shared_ptr<const DllData> loadDll (const std::string& path)
+// the cycles of the user's own engine DLL (nullptr: no such file, or no cycles in it)
+std::shared_ptr<const DllData> loadDll (const std::string& saved)
 {
+    if (saved.empty() || nativedata::isOwn (saved))
+        return nullptr;
+    const auto path = nativedata::locate (saved); // (round 190rh: FL at another place of this computer)
     static std::mutex lock;
     static std::map<std::string, std::weak_ptr<const DllData>> cache;
     std::lock_guard<std::mutex> g (lock);
     if (auto t = cache[path].lock())
         return t;
-    std::ifstream in (path, std::ios::binary);
+    std::ifstream in (upath::fromUtf8 (path), std::ios::binary);
     if (! in)
     {
         auto local = path;
         std::replace (local.begin(), local.end(), '\\', '/');
-        in.open (local, std::ios::binary);
+        in.open (upath::fromUtf8 (local), std::ios::binary);
     }
     if (! in)
         return nullptr;
@@ -185,6 +191,39 @@ std::shared_ptr<const DllData> loadDll (const std::string& path)
         return nullptr;
     cache[path] = t;
     return t;
+}
+
+// LYNX's own cycles (core/NativeData.h), in the same two sets
+std::shared_ptr<const DllData> ownCycles()
+{
+    static const auto set = [] {
+        auto t = std::make_shared<DllData>();
+        const auto fill = [] (std::vector<Wave>& out, double rate, int count) {
+            for (auto& c : nativedata::bassPulseCycles (rate, count))
+            {
+                Wave w;
+                w.length = (int) c.size();
+                w.data = std::move (c);
+                w.data.push_back (w.data[0]);
+                out.push_back (std::move (w));
+            }
+        };
+        fill (t->recorded, 192000.0, 57);
+        fill (t->recorded2, 44100.0, 55);
+        return std::shared_ptr<const DllData> (std::move (t));
+    }();
+    return set;
+}
+
+// what a channel plays: FL's cycles; LYNX's own when its path says so, or when FL's are not on this computer. (No path
+// at all: none, FL Studio Mobile's build.)
+std::shared_ptr<const DllData> cyclesFor (const std::string& path)
+{
+    if (path.empty())
+        return nullptr;
+    if (auto fl = loadDll (path))
+        return fl;
+    return ownCycles();
 }
 
 // ----------------------------------------------------------------------------------- band-limited saw tables (§2.4)
@@ -2979,7 +3018,7 @@ public:
         dllPath = channel.samplePath;
         flmVariant = variant;
         parsed = parseState (state);
-        data = loadDll (dllPath);
+        data = cyclesFor (dllPath);
         // round 190mc: the program the new state edits is the instrument's at once — the page's follow timer must not
         // read the old engine's program (until the audio thread takes the new one) and write it into the new state
         selected.store (parsed.usable ? parsed.editProgram : -1);
@@ -3241,10 +3280,15 @@ int transistorBassOversampling (const std::vector<std::uint8_t>& state)
     return st.usable ? st.oversampling : 0;
 }
 
-// The layout of REA_rodada57 §2.2, the values of FL's own "Sequencer off" preset around the patch: wrapper version 2,
-// engine stream version 5, program 60, 128 programs (program k = patch k + sequence k), sequences of 16 gated C5 steps.
-std::vector<std::uint8_t> transistorBassWriteState (const std::array<float, 42>& patch, int oversampling, int engine)
+// The layout of REA_rodada57 §2.2 with neutral values around the patch (round 190rh: they used to follow a saved state):
+// program C5, every sequence 16 empty steps at C5, no shuffle, sequence and MIDI volume at rest: wrapper version 2,
+// engine stream version 5, program 60, 128 programs (program k = patch k + sequence k).
+// `sequence` (round 190rh): its steps as sequence 60, the sequencer on, and every program = patch 60 + sequence 60
+// transposed by its key (with the sequencer on a note picks the program of its key, §2.10: the line follows the keys)
+std::vector<std::uint8_t> transistorBassWriteState (const std::array<float, 42>& patch, int oversampling, int engine,
+                                                    const std::vector<TransistorBassProgram::Step>& sequence)
 {
+    const auto shared = ! sequence.empty();
     std::vector<std::uint8_t> e;
     const auto put = [&e] (const auto v) {
         const auto* p = (const std::uint8_t*) &v;
@@ -3254,7 +3298,7 @@ std::vector<std::uint8_t> transistorBassWriteState (const std::array<float, 42>&
     put ((std::int16_t) 5);
     put ((std::int32_t) 60), put ((std::int32_t) 60), put ((std::uint8_t) 0);
     for (std::int32_t k = 0; k < 128; ++k)
-        put ((std::int16_t) 0), name(), put (k), put (k), put ((std::int32_t) 0);
+        put ((std::int16_t) 0), name(), put (shared ? 60 : k), put (shared ? 60 : k), put (shared ? k - 60 : 0);
     for (int k = 0; k < 128; ++k)
         for (int c = 0; c < 2; ++c)
         {
@@ -3264,12 +3308,20 @@ std::vector<std::uint8_t> transistorBassWriteState (const std::array<float, 42>&
         }
     for (int k = 0; k < 128; ++k)
     {
-        put ((std::int16_t) 0), name(), put ((std::int16_t) 0), put ((std::int32_t) 16);
-        for (int s = 0; s < 32; ++s)
-            put ((std::int16_t) 1), put ((std::int8_t) 0), put ((std::int32_t) 60), put ((std::int8_t) 1), put (0.5), put (0.5f), put ((std::int8_t) 0);
-        put (125.0), put ((std::int8_t) 0), put (0.0);
+        const auto drawn = shared && k == 60;
+        put ((std::int16_t) 0), name(), put ((std::int16_t) 0), put (drawn ? (std::int32_t) std::min<std::size_t> (16, sequence.size()) : (std::int32_t) 16);
+        for (std::size_t s = 0; s < 32; ++s)
+        {
+            TransistorBassProgram::Step step;
+            step.note = 60; // (no gate: an empty step)
+            if (drawn && s < sequence.size())
+                step = sequence[s];
+            put ((std::int16_t) 1), put ((std::int8_t) (step.slide ? 1 : 0)), put ((std::int32_t) step.note), put ((std::int8_t) (step.gate ? 1 : 0));
+            put (0.0), put (0.5f), put ((std::int8_t) (step.accent ? 1 : 0));
+        }
+        put (120.0), put ((std::int8_t) 0), put (0.0); // (internal BPM, off; no shuffle)
     }
-    put ((std::int32_t) 0);                                                       // sequencer off
+    put ((std::int32_t) (shared ? 4 : 0));                                        // sequencer (stored 0 / 4)
     put ((std::int32_t) 0), put ((std::int32_t) 0), put (0.0f), put (1.0f);      // sequence transpose, …, MIDI volume
     put ((std::int32_t) oversampling);
     put ((std::int32_t) engine);
@@ -3279,7 +3331,7 @@ std::vector<std::uint8_t> transistorBassWriteState (const std::array<float, 42>&
         out.insert (out.end(), p, p + sizeof (v));
     };
     top ((std::uint32_t) 2);
-    top ((std::uint32_t) 1), top ((std::uint64_t) 8), top ((std::uint32_t) 2), top ((std::uint32_t) 2); // the editor's 8 bytes
+    top ((std::uint32_t) 1), top ((std::uint64_t) 8), top ((std::uint64_t) 0); // the editor's 8 bytes
     top ((std::uint32_t) 2), top ((std::uint64_t) (e.size() + 12)), top ((std::uint32_t) 0), top ((std::uint64_t) e.size());
     out.insert (out.end(), e.begin(), e.end());
     return out;
@@ -3405,6 +3457,49 @@ std::optional<TransistorBassProgram> transistorBassProgram (const std::vector<st
     return out;
 }
 
+std::vector<Note> transistorBassSequenceNotes (const std::vector<std::uint8_t>& state, double songTempo, std::int64_t* lengthTicks)
+{
+    std::vector<Note> out;
+    const auto st = parseState (state);
+    if (! st.usable)
+        return out;
+    const auto& pr = st.programs[(std::size_t) st.editProgram];
+    const auto& q = st.sequences[(std::size_t) pr.sequence];
+    const auto length = std::clamp (q.length, 1, (int) q.steps.size());
+    // ticks per step: 16th notes at the tempo the sequencer runs at (its own BPM makes it faster or slower than the song)
+    const auto tempo = songTempo > 0.0 ? songTempo : 120.0;
+    const auto perStep = (double) ticksPerStep * (q.internalBpm && q.bpm > 0.0 ? tempo / q.bpm : 1.0);
+    // clockSequencer's shuffle: in each pair of steps the second starts late (or early) by the swing law
+    const auto sw = -q.shuffle * 0.5 + 1.0;
+    const auto oddStart = sw >= 1.0 ? 1.0 / sw : 1.0 + (1.0 - sw) / (2.0 - sw);
+    auto startOf = [&] (int step) { return (double) (step & ~1) + ((step & 1) != 0 ? oddStart : 0.0); };
+    auto ticks = [&] (double steps) { return (std::int64_t) std::llround (steps * perStep); };
+    for (int i = 0; i < length; ++i)
+    {
+        const auto& s = q.steps[(std::size_t) i];
+        if (! s.gate)
+            continue;
+        Note n;
+        n.channel = 0;
+        n.key = std::clamp (s.note + pr.transpose, 0, 127);
+        n.start = ticks (startOf (i));
+        auto end = startOf (i) + q.gateLength;
+        if (s.slide)
+        {
+            int next = i + 1;
+            while (next < length && ! q.steps[(std::size_t) next].gate)
+                ++next;
+            end = next < length ? startOf (next) + 0.125 : (double) length;
+        }
+        n.length = std::max<std::int64_t> (1, ticks (end) - n.start);
+        n.velocity = s.accent ? 1.0f : 0.78f;
+        out.push_back (n);
+    }
+    if (lengthTicks != nullptr)
+        *lengthTicks = ticks ((double) length);
+    return out;
+}
+
 const std::vector<EngineParam>& transistorBassParams()
 {
     // parameters 0…41 of a patch (REA_rodada57 §2.2), named after the controls of FL's panel (0…1 each)
@@ -3476,11 +3571,11 @@ bool tbSetValue (ChannelDef& c, const EngineParam& p, float raw)
     if (p.index >= 0x2A)
     {
         const auto st = parseState (c.pluginState);
-        if (seqWriteInPlace (c.pluginState, st, p.index, raw))
+        if (seqWriteInPlace (c.pluginState.edit(), st, p.index, raw))
             return true;
         const auto field = (p.index - tbseq::firstStep) % 5;
         return st.usable && p.index >= tbseq::firstStep && field == 4 && std::isfinite (raw)
-            && addAccentByte (c.pluginState, st, (std::size_t) ((p.index - tbseq::firstStep) / 5), raw >= 0.5f);
+            && addAccentByte (c.pluginState.edit(), st, (std::size_t) ((p.index - tbseq::firstStep) / 5), raw >= 0.5f);
     }
     const auto at = transistorBassParamOffset (c.pluginState, p.index);
     if (at < 0 || ! std::isfinite (raw))
@@ -3552,7 +3647,7 @@ std::vector<float> renderReference (const std::vector<std::uint8_t>& state, cons
                                     double sampleRate, int length, const RefOptions& options)
 {
     const auto st = parseState (state);
-    auto data = loadDll (dll);
+    auto data = nativedata::isOwn (dll) ? cyclesFor (dll) : loadDll (dll);
     if (! st.usable || (data == nullptr && ! options.flm) || length <= 0)
         return {};
     auto plugin = std::make_unique<Plugin> (st, data, sampleRate, options.flm);

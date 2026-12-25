@@ -1,5 +1,7 @@
 #include "core/ExportOptions.h"
+#include "core/Utf8Path.h"
 #include "core/ExportNaming.h"
+#include "core/MarkerPlan.h"
 #include "core/Scheduler.h"
 
 #include <algorithm>
@@ -272,7 +274,7 @@ Options clamped (Options o)
     if ((int) o.range < 0 || (int) o.range > 2) o.range = d.range;
     o.loops = std::clamp (o.loops, 1, 16);
     if ((int) o.stems < 0 || (int) o.stems > (int) Stems::channelsDry) o.stems = d.stems;
-    if ((int) o.channels < 0 || (int) o.channels > 3) o.channels = d.channels;
+    if ((int) o.channels < 0 || (int) o.channels > (int) Channels::hardwareOutputs) o.channels = d.channels;
     o.moreFormats &= allFormatsMask & ~(1u << (int) o.format);
     if (! (o.masterLufs >= -30.0 && o.masterLufs <= -5.0)) o.masterLufs = d.masterLufs;
     return o;
@@ -287,7 +289,7 @@ std::int64_t estimatedBytes (const Options& o, double seconds) noexcept
 {
     if (seconds <= 0.0)
         return 0;
-    const auto channels = o.channels == Channels::stereo ? 2.0 : 1.0;
+    const auto channels = o.channels == Channels::stereo || o.channels == Channels::hardwareOutputs ? 2.0 : 1.0; // (hardware outputs: at least 2)
     std::int64_t total = 0; // every format the export writes (FL's disk space counts all ticked boxes)
     for (const auto f : allFormats)
         if (f == o.format || (o.moreFormats & (1u << (int) f)) != 0)
@@ -416,6 +418,7 @@ std::string toText (const Options& o)
       << "loops=" << o.loops << "\n"
       << "stems=" << (int) o.stems << "\n"
       << "stemsMaster=" << (o.stemsIncludeMaster ? 1 : 0) << "\n"
+      << "stemsCurrent=" << (o.stemsIncludeCurrent ? 1 : 0) << "\n" // (round 190vt)
       << "normalize=" << (o.normalize ? 1 : 0) << "\n"
       << "masterEffects=" << (o.masterEffects ? 1 : 0) << "\n"
       << "insertEffects=" << (o.insertEffects ? 1 : 0) << "\n"
@@ -431,6 +434,7 @@ std::string toText (const Options& o)
       << "playlistMarkers=" << (o.playlistMarkers ? 1 : 0) << "\n"
       << "masterLufs=" << o.masterLufs << "\n"
       << "sections=" << (o.sections ? 1 : 0) << "\n"
+      << "songSections=" << (o.songSections ? 1 : 0) << "\n"
       << "nameTemplate=" << o.nameTemplate << "\n"; // (issue #215, round 190ng)
     return s.str();
 }
@@ -456,6 +460,7 @@ Options fromText (const std::string& text)
     o.loops = toInt (kv, "loops", d.loops);
     o.stems = (Stems) toInt (kv, "stems", (int) d.stems);
     o.stemsIncludeMaster = toInt (kv, "stemsMaster", d.stemsIncludeMaster ? 1 : 0) != 0;
+    o.stemsIncludeCurrent = toInt (kv, "stemsCurrent", d.stemsIncludeCurrent ? 1 : 0) != 0; // (round 190vt)
     o.normalize = toInt (kv, "normalize", d.normalize ? 1 : 0) != 0;
     o.masterEffects = toInt (kv, "masterEffects", d.masterEffects ? 1 : 0) != 0;
     o.insertEffects = toInt (kv, "insertEffects", d.insertEffects ? 1 : 0) != 0;
@@ -471,6 +476,7 @@ Options fromText (const std::string& text)
     o.playlistMarkers = toInt (kv, "playlistMarkers", d.playlistMarkers ? 1 : 0) != 0;
     o.masterLufs = toDouble (kv, "masterLufs", d.masterLufs);
     o.sections = toInt (kv, "sections", d.sections ? 1 : 0) != 0;
+    o.songSections = toInt (kv, "songSections", d.songSections ? 1 : 0) != 0; // (round 190ol)
     if (const auto it = kv.find ("nameTemplate"); it != kv.end() && ! it->second.empty())
         o.nameTemplate = it->second;
     return clamped (o);
@@ -479,6 +485,62 @@ Options fromText (const std::string& text)
 bool hasSelection (const Song& song) noexcept
 {
     return song.loopEnd > song.loopStart && song.loopStart >= 0;
+}
+
+std::vector<std::pair<std::int64_t, std::int64_t>> exportSpans (const Song& song)
+{
+    auto spans = exportSpansFlActions (song);
+    // LYNX extra (issue #304, round 190sv; REAPER's =START / =END): the song range is cut to the markers named so
+    const auto from = markers::rangeMarkerStart (song), toMarker = markers::rangeMarkerEnd (song);
+    if (from < 0 && toMarker < 0)
+        return spans;
+    const auto start = std::max<std::int64_t> (from, 0);
+    const auto stop = toMarker > start ? toMarker : std::max<std::int64_t> (song.songLength(), start);
+    if (stop > song.songLength() && ! spans.empty()) // (=END after the last clip: the render goes on to it)
+        spans.back().second = std::max (spans.back().second, stop);
+    std::vector<std::pair<std::int64_t, std::int64_t>> cut;
+    for (const auto& [a, b] : spans)
+        if (std::min (b, stop) > std::max (a, start))
+            cut.push_back ({ std::max (a, start), std::min (b, stop) });
+    if (cut.empty())
+        cut.push_back ({ start, start });
+    return cut;
+}
+
+std::vector<std::pair<std::int64_t, std::int64_t>> exportSpansFlActions (const Song& song)
+{
+    const auto end = song.songLength();
+    if (! song.exportMarkers || end <= 0)
+        return { { 0, std::max<std::int64_t> (end, 0) } };
+    const auto plan = makeMarkerPlan (song, false); // (the export leaves the LYNX command markers out, issue #304)
+    std::vector<std::pair<std::int64_t, std::int64_t>> spans;
+    auto pos = std::clamp<std::int64_t> (plan.start, 0, end); // (the first Start marker; none: bar 1)
+    bool jumped = false;
+    for (int guard = 0; guard <= MarkerPlan::maxJumps && pos < end; ++guard)
+    {
+        // the next Marker skip after `pos` — or on it, when a skip landed there: skips chain (Raubana's skips at 30720,
+        // 43008 and 49152 each land on the next one; FL's render plays none of those sections). FL's render does not stop
+        // at a Marker pause [EXEC: Raubana with its pause at 53760 ticks renders as without it] and cannot follow a marker
+        // loop, which jumps back
+        const MarkerJump* next = nullptr;
+        for (int i = 0; i < plan.count && next == nullptr; ++i)
+        {
+            const auto& j = plan.jumps[(std::size_t) i];
+            if ((j.at > pos || (jumped && j.at == pos)) && j.at < end && j.kind != MarkerJump::Kind::pause && j.to > j.at)
+                next = &j;
+        }
+        if (next == nullptr)
+            break;
+        if (next->at > pos)
+            spans.push_back ({ pos, next->at });
+        pos = next->to;
+        jumped = true;
+    }
+    if (pos < end)
+        spans.push_back ({ pos, end });
+    if (spans.empty())
+        spans.push_back ({ 0, 0 });
+    return spans;
 }
 
 Song makeRenderSong (const Song& original, const Options& o, std::int64_t tailTicks, std::int64_t& musicTicks, std::int64_t& loopTicks)
@@ -492,27 +554,36 @@ Song makeRenderSong (const Song& original, const Options& o, std::int64_t tailTi
     base.auditionLane = base.auditionComp = -1; // an audition is for listening: an export renders what the song plays (round 177c)
     std::int64_t length = 0;
 
-    if (o.range == Range::selection && hasSelection (song))
+    // round 190pr (Song::exportMarkers): FL's export of the song follows its Start marker and Marker skips
+    const auto spans = o.range == Range::song ? exportSpans (song) : std::vector<std::pair<std::int64_t, std::int64_t>> {};
+    const auto rangeMarkers = o.range == Range::song && (markers::rangeMarkerStart (song) >= 0 || markers::rangeMarkerEnd (song) >= 0); // (issue #304)
+    const auto followsMarkers = spans.size() > 1 || (spans.size() == 1 && spans.front().first > 0) || rangeMarkers;
+    if ((o.range == Range::selection && hasSelection (song)) || followsMarkers)
     {
-        const auto from = song.loopStart, to = song.loopEnd;
+        const auto pieces = followsMarkers ? spans : std::vector<std::pair<std::int64_t, std::int64_t>> { { song.loopStart, song.loopEnd } };
         std::vector<Clip> cropped;
         // by start (the same start: the list's order): clips of a pattern cut at `from` all start there, and the one that
         // started last must stay the later one (FL's pattern clip takeover, issue #158)
         auto ordered = song.playlist;
         std::stable_sort (ordered.begin(), ordered.end(), [] (const Clip& a, const Clip& b) { return a.start < b.start; });
 
-        for (auto clip : ordered)
+        std::int64_t at = 0; // where the piece goes in the export
+        for (const auto& [from, to] : pieces)
         {
-            if (clip.end() <= from || clip.start >= to || clip.length <= 0)
-                continue;
-            if (clip.start < from)
-                clip = splitClip (clip, from);
-            if (clip.end() > to)
-                splitClip (clip, to); // keeps the head
-            clip.start -= from;
-            cropped.push_back (clip);
+            for (auto clip : ordered)
+            {
+                if (clip.end() <= from || clip.start >= to || clip.length <= 0)
+                    continue;
+                if (clip.start < from)
+                    clip = splitClip (clip, from);
+                if (clip.end() > to)
+                    splitClip (clip, to); // keeps the head
+                clip.start += at - from;
+                cropped.push_back (clip);
+            }
+            at += to - from;
         }
-
+        const auto from = (std::int64_t) 0, to = at;
         base.playlist = std::move (cropped);
         base.mode = PlayMode::song;
         std::int64_t ignored = 0;
@@ -571,8 +642,9 @@ Song makeRenderSong (const Song& original, const Options& o, std::int64_t tailTi
         for (auto& c : base.channels)
             c.maxPolyphony = 0;
 
-    // FL's export plays the song straight through: marker loops / skips / pauses and the Start / Loop markers act only
-    // while playing live (REA_rodada165f-markers §1.3: FL's renders of every marker action match the plain song)
+    // The rendered song plays straight through: marker loops / skips / pauses and the Start / Loop markers act only while
+    // playing live (REA_rodada165f-markers §1.3). Round 190pr (Song::exportMarkers, FL 2026's /R renders of its demos): the
+    // Start and skip markers already chose the spans above, so they too are plain markers here
     for (auto& a : base.arrangements)
         for (auto& m : a.markers)
             if (m.action == Marker::markerLoop || m.action == Marker::markerSkip || m.action == Marker::markerPause
@@ -1027,12 +1099,29 @@ Options sectionOptions (Options o)
     o.range = Range::selection;
     o.loops = 1;
     o.sections = false;
+    o.songSections = false;
     return o;
 }
 
 bool exportsSections (const Song& song, const Options& o)
 {
-    return o.sections && o.range == Range::song && ! o.master && ! markerSections (song).empty();
+    return (o.sections || o.songSections) && o.range == Range::song && ! o.master && ! exportSections (song, o).empty();
+}
+
+std::vector<Section> laneSections (const Song& song)
+{
+    std::vector<Section> out;
+    for (const auto& s : song.sections())
+        if (s.length > 0)
+            out.push_back ({ s.name.empty() ? "Section " + std::to_string (out.size() + 1) : s.name, s.start, s.end() });
+    return out;
+}
+
+std::vector<Section> exportSections (const Song& song, const Options& o)
+{
+    if (o.songSections)
+        return laneSections (song);
+    return o.sections ? markerSections (song) : std::vector<Section>();
 }
 
 std::string sectionBaseName (const std::string& base, int number, int count, const std::string& name)
@@ -1043,6 +1132,27 @@ std::string sectionBaseName (const std::string& base, int number, int count, con
     return base + " - " + digits + (clean.empty() ? "" : " " + clean);
 }
 
+bool includesCurrentStem (const Song& song, const Options& o)
+{
+    return o.stemsIncludeCurrent && o.stems == Stems::mixerTracks && mixerops::currentTrack (song) > 0;
+}
+
+Song currentStemSong (const Song& song, int source)
+{
+    const auto c = mixerops::currentTrack (song);
+    auto out = song;
+    if (c <= 0)
+        return out;
+    // FL (round 190mv): the Master is the source while the Master or the Current track itself is selected
+    const auto src = source <= 0 || source == c || source >= (int) song.mixer.size() ? 0 : source;
+    auto& chain = out.mixer[(std::size_t) src].effects;
+    for (const auto& fx : song.mixer[(std::size_t) c].effects)
+        if ((int) chain.size() < maxEffectSlots)
+            chain.push_back (fx);
+    out.mixer[(std::size_t) c].effects.clear();
+    return src > 0 ? makeBounceSong (out, src) : out;
+}
+
 int fileCount (const Song& song, const Options& o, const std::vector<int>& onlyTracks)
 {
     const auto perRender = (int) formatsOf (o).size();
@@ -1050,12 +1160,12 @@ int fileCount (const Song& song, const Options& o, const std::vector<int>& onlyT
         if (with.stems == Stems::none)
             return 1;
         const auto stems = with.stems == Stems::mixerTracks ? (int) stemTracks (s, onlyTracks).size() : (int) stemChannels (s, with.range).size();
-        return stems + (with.stemsIncludeMaster ? 1 : 0);
+        return stems + (with.stemsIncludeMaster ? 1 : 0) + (includesCurrentStem (s, with) ? 1 : 0);
     };
     if (! exportsSections (song, o))
         return parts (song, o) * perRender;
     int files = 0;
-    for (const auto& section : markerSections (song))
+    for (const auto& section : exportSections (song, o))
         files += parts (makeSectionSong (song, section), sectionOptions (o));
     return files * perRender;
 }
@@ -1153,6 +1263,19 @@ std::vector<Preset> withoutPreset (std::vector<Preset> presets, const std::strin
     return presets;
 }
 
+std::vector<Preset> withPresetRenamed (std::vector<Preset> presets, const std::string& from, const std::string& to)
+{
+    const auto name = cleanPresetName (to);
+    const auto wanted = lowerAscii (cleanPresetName (from));
+    const auto it = std::find_if (presets.begin(), presets.end(), [&] (const Preset& p) { return lowerAscii (p.name) == wanted; });
+    if (name.empty() || it == presets.end())
+        return presets;
+    auto renamed = *it;
+    renamed.name = name;
+    presets.erase (it);
+    return withPreset (std::move (presets), std::move (renamed));
+}
+
 std::string lastExportToText (const LastExport& last)
 {
     std::string file;
@@ -1241,6 +1364,7 @@ void toChannels (float* left, const float* right, int n, Channels mode) noexcept
                 left[i] = right[i];
             break;
         case Channels::stereo:
+        case Channels::hardwareOutputs: // (round 190sw: written by ExportJob's own path; anything else gets the stereo mix)
         case Channels::monoLeft: break;
     }
 }
@@ -1408,7 +1532,7 @@ bool appendWavChunks (const std::string& path, const std::vector<std::uint8_t>& 
 {
     if (chunks.empty())
         return true;
-    std::fstream f (path, std::ios::in | std::ios::out | std::ios::binary);
+    std::fstream f (upath::fromUtf8 (path), std::ios::in | std::ios::out | std::ios::binary);
     if (! f)
         return false;
     char head[12] {};
@@ -1436,7 +1560,7 @@ bool appendWavChunks (const std::string& path, const std::vector<std::uint8_t>& 
 
 std::int64_t wavDataFrames (const std::string& path)
 {
-    std::ifstream f (path, std::ios::binary);
+    std::ifstream f (upath::fromUtf8 (path), std::ios::binary);
     char head[12] {};
     f.read (head, 12);
     if (! f || std::memcmp (head, "RIFF", 4) != 0 || std::memcmp (head + 8, "WAVE", 4) != 0)

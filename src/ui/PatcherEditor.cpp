@@ -1,4 +1,5 @@
 #include "ui/VideoPlayerView.h"
+#include "core/EditorGestures.h" // (issue #290, round 190sv: gesture::pinchZoomFactor)
 #include "ui/FileChoosers.h"
 #include "ui/WaveTravellerEditor.h"
 #include "ui/DirectWaveEditor.h"
@@ -6,6 +7,7 @@
 #include "ui/FruitySlicerEditor.h"
 #include "ui/SlicexEditor.h"
 #include "ui/PatcherEditor.h"
+#include "ui/Notices.h" // round 190qx
 
 #include "core/Rack.h"
 #include "ui/RackEditor.h"
@@ -47,6 +49,7 @@
 #include "ui/SoundFontEditor.h"
 #include "ui/Theme.h"
 #include "ui/ToolWindow.h"
+#include "ui/WindowOwner.h"
 #include "ui/VfxEditors.h"
 #include "ui/ShotScale.h"
 
@@ -230,6 +233,13 @@ public:
             return;
         }
         const auto world = toWorld (e.position);
+        // round 190oa (DP-64, capture 190oa C8): FL's Alt+click on a node opens its plugin window, keeping the others open
+        if (e.mods.isAltDown() && e.mods.isLeftButtonDown() && ! e.mods.isPopupMenu())
+            if (const auto n = nodeAt (*doc, world); n >= 0)
+            {
+                openNodeEditor (n);
+                return;
+            }
         if (e.mods.isMiddleButtonDown()) // round 190ld (DP-64): FL's middle-drag pans the map
         {
             dragging = Drag::view;
@@ -333,7 +343,33 @@ public:
         }
         if (const auto* doc = currentDoc())
             if (const auto n = nodeAt (*doc, toWorld (e.position)); n >= 0)
+            {
+                closeOtherNodeEditors (n); // (round 190oa, DP-64, capture 190oa C8: FL's double-click keeps one window open)
                 openNodeEditor (n);
+            }
+    }
+
+    // the plugin windows of this map's other nodes, closed (hosted plugins' windows and the nodes' own editor windows)
+    void closeOtherNodeEditors (int keep)
+    {
+        const auto* d = currentDoc();
+        auto* graph = runningGraph();
+        if (d == nullptr)
+            return;
+        for (int m = 0; m < (int) d->nodes.size(); ++m)
+        {
+            if (m == keep)
+                continue;
+            if (graph != nullptr)
+            {
+                if (auto* fx = dynamic_cast<PluginEffect*> (graph->effectAt (m).get()); fx != nullptr && PluginWindows::isOpen (fx->getInstance()))
+                    PluginWindows::close (fx->getInstance());
+                if (auto* in = dynamic_cast<PluginInstrument*> (graph->instrumentAt (m).get()); in != nullptr && PluginWindows::isOpen (in->getInstance()))
+                    PluginWindows::close (in->getInstance());
+            }
+            if (auto* w = findToolWindow (target.key() + "-node-" + juce::String (m)))
+                delete w;
+        }
     }
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
@@ -341,10 +377,10 @@ public:
         if (surfaceView)
             return;
         // round 190ld (DP-64): FL's navigation — the wheel scrolls the map (up / down; Shift or a sideways swipe: left /
-        // right), Alt+wheel zooms around the mouse (Ctrl+wheel too, LYNX's earlier zoom gesture)
-        if (! e.mods.isAltDown() && ! e.mods.isCtrlDown() && ! e.mods.isCommandDown())
+        // right); round 190oa (capture 190oa C8): Alt+wheel scrolls it sideways too, as FL's; Ctrl+wheel zooms (LYNX)
+        if (! e.mods.isCtrlDown() && ! e.mods.isCommandDown())
         {
-            const auto sideways = e.mods.isShiftDown() || std::abs (wheel.deltaX) > std::abs (wheel.deltaY);
+            const auto sideways = e.mods.isShiftDown() || e.mods.isAltDown() || std::abs (wheel.deltaX) > std::abs (wheel.deltaY);
             const auto amount = (sideways ? (std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? wheel.deltaX : wheel.deltaY) : wheel.deltaY) * 240.0f / zoom;
             if (sideways)
                 offset.x -= amount;
@@ -358,6 +394,17 @@ public:
             return;
         const auto before = toWorld (e.position);
         zoom = std::clamp (zoom * (delta > 0 ? 1.1f : 1.0f / 1.1f), 0.25f, 3.0f);
+        offset = before - e.position / zoom;
+        repaint();
+    }
+
+    // issue #290 (round 190sv): a touchpad pinch zooms the map around the pointer, as Ctrl+wheel does
+    void mouseMagnify (const juce::MouseEvent& e, float scale) override
+    {
+        if (surfaceView)
+            return;
+        const auto before = toWorld (e.position);
+        zoom = std::clamp (zoom * (float) gesture::pinchZoomFactor (scale), 0.25f, 3.0f);
         offset = before - e.position / zoom;
         repaint();
     }
@@ -712,6 +759,7 @@ private:
     float activityPhase = 0.0f;           // px along the cables
     std::vector<float> nodeCpu;           // [node] % of real time
     std::vector<int> nodeLatencyTotal;    // [node] its output's latency (samples) along the longest path
+    std::vector<int> nodeLatencySelf; // (round 190oa: each node's own latency)
     float totalCpu = 0.0f, modulesCpu = 0.0f;
     std::vector<std::uint64_t> lastNodeNs;
     std::uint64_t lastGraphNs = 0;
@@ -869,6 +917,7 @@ private:
                 else if (const auto in = g->instrumentAt (n); in != nullptr)
                     own[(std::size_t) n] = std::max (0, in->latencySamples());
             }
+        nodeLatencySelf = own; // (round 190oa, DP-63: FL's "self:" line)
         nodeLatencyTotal.assign ((std::size_t) count, 0);
         for (int pass = 0; pass <= count; ++pass) // (longest path; the graph has no audio loops)
         {
@@ -933,6 +982,10 @@ private:
         for (int n = 0; n < (int) d.nodes.size(); ++n)
         {
             juce::StringArray lines;
+            // round 190oa (DP-63, capture 190oa C8): FL's two lines, "self: N samples" (the plugin's own latency) over
+            // "total: N samples" (the path up to and with it)
+            if (v.latency && n < (int) nodeLatencySelf.size() && nodeLatencySelf[(std::size_t) n] > 0)
+                lines.add (tr ("self: {0} samples", { juce::String (nodeLatencySelf[(std::size_t) n]) }));
             if (v.latency && n < (int) nodeLatencyTotal.size() && nodeLatencyTotal[(std::size_t) n] > 0)
                 lines.add (tr ("total: {0} samples", { juce::String (nodeLatencyTotal[(std::size_t) n]) }));
             if (v.performance)
@@ -1757,7 +1810,7 @@ public:
         builtIn ("Controller", InstrumentKind::voltage, "Voltage Controller", [] (ChannelDef& c) { c.pluginState = voltage::write (voltage::Settings {}); });
         for (const auto kind : { InstrumentKind::kick, InstrumentKind::snare, InstrumentKind::hat, InstrumentKind::clap })
             builtIn ("Drum", kind, juce::String (effectNameOf (kind)));
-        builtIn ("MIDI", InstrumentKind::midiOut, "MIDI Out", [] (ChannelDef& c) { midictl::writeMidiOut (c.pluginState, midictl::MidiOutSettings {}); });
+        builtIn ("MIDI", InstrumentKind::midiOut, "MIDI Out", [] (ChannelDef& c) { midictl::writeMidiOut (c.pluginState.edit(), midictl::MidiOutSettings {}); });
         builtIn ("Misc", InstrumentKind::layer, tr ("Layer")); // round 165c: plays the generators on its Children pin
         builtIn ("Misc", InstrumentKind::soundfont, "LYNX Soundfont", [] (ChannelDef& c) { c = sf::makeChannel(); });
         builtIn ("Visual", InstrumentKind::videoplayer, "Fruity Video Player", [] (ChannelDef& c) { c.pluginState = video::write (video::Settings {}); });
@@ -1994,6 +2047,7 @@ private:
             case EffectKind::fruityFlangus: case EffectKind::fruityFlanger: case EffectKind::fruityPhaser: case EffectKind::vintagePhaser:
             case EffectKind::orbit: case EffectKind::latticeMod: case EffectKind::pocketMultiFx: case EffectKind::pocketChorus:
             case EffectKind::pocketWowFlutter: case EffectKind::pocketPhaser: case EffectKind::pocketFlanger: case EffectKind::pocketTremolo:
+            case EffectKind::diptych: // round 190vk (a chorus)
                 return "Flanger";
             case EffectKind::patcher:
                 return "Patcher";
@@ -2649,10 +2703,11 @@ private:
                 openToolWindow (std::move (frame), title + " - " + tr ("Patcher"), target.key() + "-node-" + juce::String (n));
                 return;
             }
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, tr ("Patcher"),
-                                                node.effect.kind == EffectKind::plugin || node.channel.instrument == InstrumentKind::plugin
-                                                    ? tr ("This plugin could not be loaded (it is not installed or has not been scanned).")
-                                                    : tr ("This node has no editor of its own here."));
+        // round 190qx: notices, not boxes to click away
+        if (node.effect.kind == EffectKind::plugin || node.channel.instrument == InstrumentKind::plugin)
+            ui::pluginNotLoaded (juce::String::fromUTF8 ((node.effect.kind == EffectKind::plugin ? node.effect.plugin.name : node.channel.plugin.name).c_str()));
+        else
+            ui::notify ({ ui::Notice::Kind::info, tr ("This node has no editor of its own here."), {}, {}, {}, 0, "patcher.noEditor" });
     }
 
     void fit()
@@ -2757,6 +2812,10 @@ void open (AudioEngine& engine, Target target, const juce::String& title)
     {
         window->setResizable (true, false);
         window->setResizeLimits (480, 320, 2400, 1600);
+        // round 190sy (Discord 10.net): FL's Patcher is a plugin; its window docks in the workspace as every plugin
+        // window does (the racks too, RackEditor.cpp); LYNX_RACKS_DOCK=0 keeps the old floating window
+        if (juce::SystemStats::getEnvironmentVariable ("LYNX_RACKS_DOCK", "1") != "0")
+            dockOrKeepAbove (*window);
     }
 }
 } // namespace

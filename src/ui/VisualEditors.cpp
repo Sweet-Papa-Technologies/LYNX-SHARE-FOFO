@@ -1,4 +1,6 @@
 #include "ui/VisualEditors.h"
+#include "engine/SafeWrite.h"
+#include "ui/WindowPlaces.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +14,7 @@
 #include "core/Effects.h"
 #include "core/Patcher.h"
 #include "engine/Exporter.h"
+#include "platform/CrashGuard.h"
 #include "platform/Paths.h"
 #include "ui/ColourPicker.h"
 #include "ui/FileChoosers.h"
@@ -349,6 +352,9 @@ public:
 
     std::function<void (wc::Mode)> onModePicked;
     std::function<void()> onHoldToggled;
+    // round 190oa (DP-76): a slot that was FL's Fruity dB Meter keeps its conventions (FL manual): the dB level under
+    // the mouse, right-click resets the peak holds, a level above -6 dB in orange
+    bool dbMeterLook = false;
 
     wc::Mode shownMode() const { return wc::resolve (wc::modeOf (feed.param (wc::mode)), getWidth(), getHeight()); }
 
@@ -414,6 +420,12 @@ public:
         }
         if (! e.mods.isPopupMenu())
             return;
+        if (dbMeterLook && shownMode() == wc::Mode::peakMeter && ! e.mods.isShiftDown()) // (Shift+right-click: the mode menu)
+        {
+            meter.resetPeaks();
+            repaint();
+            return;
+        }
         juce::PopupMenu menu;
         const auto current = wc::modeOf (feed.param (wc::mode));
         for (int m = 0; m < wc::modeCount; ++m)
@@ -789,6 +801,15 @@ private:
             grad.addColour (0.82, theme::colour::meterMid);
             g.setGradientFill (grad);
             g.fillRoundedRectangle (lit, 3.0f);
+            if (dbMeterLook) // (round 190oa, DP-76, FL manual: "Any signal above -6 dB is displayed in orange")
+            {
+                const auto sixY = bar.getBottom() - y01 (-6.0f) * bar.getHeight();
+                if (lit.getY() < sixY)
+                {
+                    g.setColour (juce::Colour (0xfff0c44d)); // (capture 190oa C3: FL's 240,196,77)
+                    g.fillRect (lit.withBottom (sixY));
+                }
+            }
             const auto peakY = bar.getBottom() - y01 (meter.peakDb (ch)) * bar.getHeight();
             g.setColour (meter.peakDb (ch) > 0.0f ? theme::colour::meterClip : theme::colour::textPrimary);
             g.fillRect (bar.getX(), peakY - 1.0f, bar.getWidth(), 2.0f);
@@ -917,8 +938,27 @@ private:
                 hoverText = juce::String (ms, 1) + " ms  " + juce::String (juce::Decibels::gainToDecibels (std::abs (level)), 1) + " dB";
                 break;
             }
+            case wc::Mode::peakMeter: // (round 190oa, DP-76: FL's dB Meter shows the level at the mouse)
+            {
+                const auto bars = meterBars (getLocalBounds().toFloat());
+                const auto floor = (float) wc::meterFloorDb (feed.param (wc::meterScale));
+                if (bars.getHeight() > 0.0f && hover.y >= bars.getY() && hover.y <= bars.getBottom())
+                    hoverText = juce::String (floor * (float) (hover.y - bars.getY()) / bars.getHeight(), 1) + " dB";
+                else
+                    hoverText.clear();
+                break;
+            }
             default: hoverText.clear(); break;
         }
+    }
+    // the meter's bar area (paintMeter's layout)
+    static juce::Rectangle<float> meterBars (juce::Rectangle<float> area)
+    {
+        auto inner = area.reduced (12.0f, 14.0f);
+        inner.removeFromTop (16.0f);
+        inner.removeFromLeft (40.0f);
+        inner.removeFromBottom (22.0f);
+        return inner;
     }
 
     TapFeed& feed;
@@ -948,6 +988,8 @@ public:
         addAndMakeVisible (display);
         display.onModePicked = [this] (wc::Mode m) { setMode (m); };
         display.onHoldToggled = [this] { toggleHold(); };
+        if (const auto* fx = target.current(); fx != nullptr && fx->flOrigin.plugin == "Fruity dB Meter") // (round 190oa, DP-76)
+            display.dbMeterLook = true;
         for (int m = 0; m < wc::modeCount; ++m)
         {
             auto b = std::make_unique<SkinButton> (tr (wc::modeName ((wc::Mode) m)), accent);
@@ -1861,13 +1903,21 @@ public:
         process = pi.hProcess;
         return true;
 #else
+        // issue #359 (round 190th): close-on-exec, so that no other program started meanwhile (a plugin's helper) holds the
+        // encoder's input open (it would never see its end); dup2 below clears it on the encoder's own 0 / 1 / 2
         int fds[2];
         if (pipe (fds) != 0)
             return false;
-        const auto logFd = ::open (log.getFullPathName().toRawUTF8(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        for (const auto h : fds)
+            ::fcntl (h, F_SETFD, FD_CLOEXEC);
+        const auto logFd = ::open (log.getFullPathName().toRawUTF8(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
         std::vector<std::string> argv { exe.getFullPathName().toStdString() };
         for (const auto& a : args)
             argv.push_back (a.toStdString());
+        std::vector<char*> raw; // (made before fork: the child may only call async-signal-safe functions)
+        for (auto& s : argv)
+            raw.push_back (s.data());
+        raw.push_back (nullptr);
         child = fork();
         if (child == 0)
         {
@@ -1877,11 +1927,6 @@ public:
                 dup2 (logFd, 1);
                 dup2 (logFd, 2);
             }
-            ::close (fds[1]);
-            std::vector<char*> raw;
-            for (auto& s : argv)
-                raw.push_back (s.data());
-            raw.push_back (nullptr);
             execv (raw[0], raw.data());
             _exit (127);
         }
@@ -1893,7 +1938,7 @@ public:
             ::close (fds[1]);
             return false;
         }
-        signal (SIGPIPE, SIG_IGN);
+        crashguard::quietBrokenPipes(); // (an encoder that quits must not end LYNX; caught, not ignored: issue #359)
         fd = fds[1];
         return true;
 #endif
@@ -1971,46 +2016,6 @@ private:
 #endif
 };
 } // namespace
-
-juce::File findFfmpeg()
-{
-    const auto remembered = platform::settingsFile ("ffmpeg-location.txt");
-    if (remembered.existsAsFile())
-    {
-        const juce::File f (remembered.loadFileAsString().trim());
-        if (f.existsAsFile())
-            return f;
-    }
-#if JUCE_WINDOWS
-    const juce::String name = "ffmpeg.exe";
-    const auto sep = ';';
-#else
-    const juce::String name = "ffmpeg";
-    const auto sep = ':';
-#endif
-    juce::StringArray dirs;
-    dirs.addTokens (juce::SystemStats::getEnvironmentVariable ("PATH", {}), juce::String::charToString (sep), "\"");
-#if JUCE_WINDOWS
-    const auto local = juce::SystemStats::getEnvironmentVariable ("LOCALAPPDATA", {});
-    const auto user = juce::SystemStats::getEnvironmentVariable ("USERPROFILE", {});
-    const auto programs = juce::SystemStats::getEnvironmentVariable ("ProgramFiles", "C:\\Program Files");
-    dirs.addArray ({ local + "\\Microsoft\\WinGet\\Links", "C:\\ProgramData\\chocolatey\\bin", user + "\\scoop\\shims", "C:\\ffmpeg\\bin",
-                     programs + "\\ffmpeg\\bin", juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory().getFullPathName() });
-#else
-    dirs.addArray ({ "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/snap/bin",
-                     juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory().getFullPathName() });
-#endif
-    for (const auto& d : dirs)
-        if (d.isNotEmpty() && juce::File::isAbsolutePath (d))
-            if (const auto f = juce::File (d).getChildFile (name); f.existsAsFile())
-                return f;
-    return {};
-}
-
-void setFfmpegLocation (const juce::File& exe)
-{
-    platform::settingsFile ("ffmpeg-location.txt").replaceWithText (exe.getFullPathName());
-}
 
 namespace
 {
@@ -2259,8 +2264,8 @@ public:
         {
             // the audio next to the images, and how to join them
             wav.copyFileTo (framesFolder.getChildFile ("audio.wav"));
-            framesFolder.getChildFile ("how to make the video.txt")
-                .replaceWithText ("LYNX SHARE did not find ffmpeg, so it wrote the video's frames as PNG images and its sound as audio.wav.\n"
+            safewrite::replaceWithText (framesFolder.getChildFile ("how to make the video.txt"),
+                                "LYNX SHARE did not find ffmpeg, so it wrote the video's frames as PNG images and its sound as audio.wav.\n"
                                   "Install ffmpeg (https://ffmpeg.org) and run this in this folder:\n\n" "ffmpeg -framerate "
                                   + juce::String (settings.fps) + " -i frame_%06d.png -i audio.wav -c:v libx264 -pix_fmt yuv420p -crf "
                                   + juce::String (settings.crf) + " -c:a aac -b:a 320k -shortest video.mp4\n");
@@ -3255,8 +3260,11 @@ void open (AudioEngine& engine, int track, int slot)
     const auto name = track == 0 ? tr ("Master") : juce::String::fromUTF8 (mixer[(std::size_t) track].name.c_str());
     const auto title = juce::String (effectInfo (kind).name) + " - " + (name.isNotEmpty() ? name : tr ("Insert {0}", { juce::String (track) })) + " ("
                        + tr ("slot {0}", { juce::String (slot + 1) }) + ")";
+    const auto windowKey = "mixer-" + juce::String (track) + "-" + juce::String (slot) + "-" + juce::String ((int) kind);
     openWindow (VisualTarget::mixerSlot (engine, track, slot), kind, title,
-                "mixer-" + juce::String (track) + "-" + juce::String (slot) + "-" + juce::String ((int) kind));
+                windowKey);
+    if (auto it = visualWindows().find (windowKey); it != visualWindows().end()) // (round 190oa, DF-130: its place kept with the project)
+        windowplaces::tag (*it->second, windowplaces::slotKey (track, slot));
 }
 
 void openNode (const VisualTarget& target, const juce::String& title, const juce::String& key)
@@ -3774,7 +3782,7 @@ private:
         report << "GPU views: " << gpuViews << (visualgl::failedThisSession() ? ", GPU failed: " + visualgl::failureReason() : juce::String()) << "\n";
         gpuWindow.reset();
         report << "result=" << (ok ? "OK" : "ERROR") << "\n";
-        folder.getChildFile ("report.txt").replaceWithText (report);
+        safewrite::replaceWithText (folder.getChildFile ("report.txt"), report);
         juce::MessageManager::callAsync ([d = done, ok] { d (ok); });
     }
 

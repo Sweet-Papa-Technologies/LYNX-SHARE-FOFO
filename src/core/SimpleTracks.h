@@ -46,9 +46,24 @@ trackicons::Icon iconOf (Kind kind) noexcept;
 // The first Playlist track nothing uses yet: no clip on it in any clip list (every arrangement and the clip grid), no
 // track mode, no name. -1 when all of FL's 500 tracks are used.
 int nextEmptyTrack (const Song& song);
+// Round 190uq (Discord 12-03, sidthenugget: "since that + button is an actual track i think it creates this ghost track"):
+// the track under the last one the song uses (a clip in any clip list, a mode or a name). The Simple layout's round "+"
+// and its drop row sit there, and addTrack adds there, as BandLab adds under the last track. An empty track between
+// used ones (a clip moved two rows down) is then an ordinary empty row; it was the "+" row, drawn blank between the
+// tracks. When FL's last track (500) is used: nextEmptyTrack (-1 when all are).
+int appendTrack (const Song& song);
 // The rows the Simple layout shows (round 190jc, design190ia SG-2): every track up to the last one the song uses (a clip
-// in the Playlist, a mode or a name), then the drop lane's row (nextEmptyTrack); at least 1, at most `rows`.
+// in the Playlist, a mode or a name), then the "+" row (appendTrack; was nextEmptyTrack); at least 1, at most `rows`.
 int rowsShown (const Song& song, int rows);
+// Round 190qu (Discord 11-24, sidthenugget): the project has a track already (a clip in any clip list, a track mode or a
+// name). Then the Simple layout drops the "Drop a loop, audio or MIDI file here" strip under the tracks (unless
+// dropStripAlways) and the New-track chooser its "Start from a demo song or a template..." / tour row: both are for
+// starting a song. Files can still be dropped under the tracks, "+ Add track" stays in the title bar and (round 190uq,
+// Discord 12-03: "keeping the plus button would be nice") the round "+" stays under the last track.
+bool anyTrack (const Song& song);
+// Playlist menu › "Drop strip under the tracks, always" in the Simple layout (ui-options.txt simpleDropStrip; off: the
+// strip shows only while the project is empty).
+inline bool dropStripAlways = false;
 
 struct Request
 {
@@ -113,7 +128,8 @@ struct Result
     bool ok() const noexcept { return error == Error::none; }
 };
 
-// Adds a track of `request.kind` to the first empty Playlist track. On an error the song is left as it was.
+// Adds a track of `request.kind` under the last used track (appendTrack; before round 190uq the first empty one). On an
+// error the song is left as it was.
 Result addTrack (Song& song, const Request& request);
 
 // The pattern a Simple Instrument / Sampler track's notes are written into (round 190ds, the dock's Editor tab): the
@@ -122,6 +138,9 @@ Result addTrack (Song& song, const Request& request);
 int ensurePattern (Song& song, int track, int bars = 4, bool* made = nullptr);
 // The pattern ensurePattern would give without making one (-1: none yet)
 int patternOf (const Song& song, int track);
+// Round 190qp: the pattern the dock's Editor tab shows: the current pattern while a pattern clip on the track plays it
+// (a double-clicked clip, a clip drawn there), else patternOf. -1 as patternOf.
+int editorPattern (const Song& song, int track);
 
 // Renames a Simple track everywhere: the Playlist track, its insert and its channel (Drums: its group and its pattern
 // when they carry the old name). An empty name is ignored. Returns the name given (made unique among the tracks).
@@ -182,6 +201,47 @@ int sharedReverb (const Song& song);
 int ensureSharedReverb (Song& song);
 float reverbSend (const Song& song, int insert);
 bool setReverbSend (Song& song, int insert, float level);
+
+// Round 190ot (research190oe P5): the Simple layout's second shared send, an echo (GarageBand's Echo and Reverb sends).
+// The insert named "Echo" whose first effect is Echoform; `ensureSharedEcho` makes it the first time (a free insert,
+// Echoform fully wet, both sides a dotted quarter note at the project's tempo, 35 % feedback, darker repeats without
+// lows, to the Master). −1: none (or no free insert). A track's send to it is an ordinary FL send from the track's
+// insert (linear gain 0…1, up to 0 dB); level 0 removes the send, and a send at 0 never makes the insert.
+int sharedEcho (const Song& song);
+int ensureSharedEcho (Song& song);
+float echoSend (const Song& song, int insert);
+bool setEchoSend (Song& song, int insert, float level);
+
+// Round 190ot (research190oe P5): "Duck under..." — the track dips on every hit of another track (sidechain pumping in
+// one pick; BandLab and GarageBand have none, their users fake it with volume automation). It is FL's own way: a Fruity
+// Limiter at the end of the track's chain, its compressor keyed by the trigger's insert through a level-0 send (FL's
+// "Sidechain to this track"), the slot a one-knob effect (goals::duck) whose knob is the Amount. Every layout, the Mixer,
+// the .flp export and older LYNX releases see an ordinary Fruity Limiter with a side input.
+enum class DuckStyle : std::uint8_t
+{
+    subtle,  // a gentle dip
+    pumping, // the classic pump (a new duck's start)
+    hard     // the track nearly gone on each hit
+};
+const char* duckStyleName (DuckStyle style) noexcept; // "Subtle", "Pumping", "Hard" (English, for tr())
+float duckAmount (DuckStyle style) noexcept;          // the Amount the style sets: 0.3, 0.55, 0.85
+// The duck slot of `insert` (a Fruity Limiter whose goal is goals::duck), −1 when there is none
+int duckSlot (const Song& song, int insert);
+// The insert the duck listens to, −1 when there is no duck (or it listens to nothing)
+int duckTrigger (const Song& song, int insert);
+enum class DuckResult : std::uint8_t
+{
+    set,     // the track ducks under `trigger` (a new slot, or the old one re-keyed)
+    removed, // trigger < 0: the duck slot is gone, with the level-0 send it made when nothing else listens to it
+    cycle,   // `trigger` is fed by the track: a sidechain would make a loop; nothing changed
+    full,    // all 10 slots of the insert are taken; nothing changed
+    invalid  // no such insert, or trigger == insert
+};
+// Ducks insert `insert` under insert `trigger` (−1: no duck). `amount` < 0 keeps the slot's Amount (a new one starts at
+// Pumping). A trigger changed from another insert takes that insert's level-0 send away when nothing else listens to it.
+DuckResult setDuck (Song& song, int insert, int trigger, float amount = -1.0f);
+// Turns the duck's Amount knob; false without a duck
+bool setDuckAmount (Song& song, int insert, float amount);
 
 // "03_Lead Vox" → "Lead Vox", "01 Drums" → "Drums", "12-Bass" → "Bass"; anything else stays (a bare number too).
 std::string stemTrackName (const std::string& fileStem);

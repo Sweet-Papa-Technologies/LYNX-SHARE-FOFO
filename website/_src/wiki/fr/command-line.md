@@ -1,5 +1,5 @@
 ---
-source: a5c1d056c8
+source: 4ad450a61a
 ---
 LYNX SHARE peut aussi tourner sans ouvrir sa fenêtre. Une option rend un projet en audio, d'autres le convertissent en projet FL Studio ou en set Ableton Live, et plusieurs servent aux tests. Les vérifications du projet lui-même utilisent les mêmes options.
 
@@ -18,7 +18,7 @@ Le programme s'appelle `LYNX.exe` sous Windows et `LYNX` sous macOS et Linux. So
 LYNX.exe project.lynx
 ```
 
-Démarre LYNX SHARE avec sa fenêtre et ouvre le fichier. Il accepte `.lynx`, `.flp`, `.als`, `.flm` et `.mid`. Un chemin relatif part du dossier actuel.
+Démarre LYNX SHARE avec sa fenêtre et ouvre le fichier. Il accepte `.lynx`, `.flp`, `.als`, `.flm`, `.dawproject`, `.band`, `.blx`, `.zip` et `.mid`. Un chemin relatif part du dossier actuel.
 
 ```
 LYNX.exe --no-plugins project.lynx
@@ -30,15 +30,17 @@ Ouvre un projet `.lynx` sans charger ses plugins tiers, comme le fait `Fichier �
 
 | Option | Effet |
 |---|---|
-| `--export <project> <out>` | Rend tout le morceau avec sa queue, comme la fenêtre Export. L'extension de `<out>` choisit le format : `.wav` (24 bits), `.flac`, `.ogg` ou `.mp3` (320 kbps) |
+| `--export <project> <out>` | Rend tout le morceau avec sa queue, comme la fenêtre Export. L'extension de `<out>` choisit le format : `.wav` (24 bits), `.flac`, `.ogg`, `.mp3` (320 kbps), `.aif` / `.aiff` (24 bits) ou `.m4a` (192 kbps, pas sous Linux) |
 | `--export ... --pattern` | Rend uniquement le pattern actuel |
 | `--export ... --insert N` | Rend uniquement la sortie de l'insert N du Mixer |
 | `--export ... --rate N` | Rend à une autre fréquence d'échantillonnage, en Hz |
 | `--stems <project> <base.wav>` | Écrit un WAV par insert du Mixer qui contient des canaux : `base - 1.wav`, `base - 2.wav` et ainsi de suite |
 | `--export-flp <project> <out.flp>` | Écrit un projet FL Studio. Avec `out.zip`, il écrit un paquet de boucles zippé |
 | `--export-flp ... --substitute` | Remplace les plugins propres à LYNX par le plugin FL le plus proche au lieu de les rendre en audio |
+| `--export-flm <project> <out.flm>` | Écrit un projet FL Studio Mobile et copie les samples dans un dossier `<name> Samples` à côté |
 | `--export-als <project> <folder>` | Écrit un set Ableton Live dans `<folder>/<name> Project/<name>.als`, pour Live 12 |
 | `--export-als ... --live11` | Écrit le set pour Live 11 |
+| `--export-dawproject <project> <out.dawproject>` | Écrit un fichier DAWproject, comme le fait `Fichier › Exporter › DAWproject (.dawproject)...` |
 | `--export-bundle <project> <folder>` | Écrit dans le dossier le paquet de `Fichier › Exporter › Pour d'autres applications...` |
 | `--export-bundle ... --zip` | Zippe le dossier. Il est remplacé par `<folder>.zip` |
 | `--export-bundle ... --no-mixdown` | Laisse le mixdown hors du paquet |
@@ -47,7 +49,7 @@ Ouvre un projet `.lynx` sans charger ses plugins tiers, comme le fait `Fichier �
 | `--lang <id>` | Utilise une autre langue d'interface pour cette exécution, par exemple `--lang pt-BR` |
 | `--menu-entry on` ou `désactivé` | AppImage Linux uniquement : ajoute LYNX SHARE au menu des applications, ou l'en retire |
 
-`--export`, `--stems` et `--export-flp` acceptent un `.lynx`, `.flp` ou `.als` comme projet. `--export-als` accepte aussi `.flm`. `--export-bundle` accepte un `.lynx`, `.flp` ou `.als`.
+`--export-flp`, `--export-flm` et `--export-dawproject` acceptent tous les projets que `Fichier › Ouvrir...` ouvre : `.lynx`, `.flp`, `.als`, `.flm`, `.dawproject`, `.band`, `.blx` et les modules tracker (`.mod`, `.xm`, `.s3m`, `.it`). `--export-als` accepte la même chose, sauf `.dawproject`. `--export` accepte un `.lynx`, `.flp`, `.als` ou un module tracker, et `--stems` et `--export-bundle` un `.lynx`, `.flp` ou `.als`.
 
 Exemples :
 
@@ -88,7 +90,7 @@ LYNX --devicetest PipeWire "System default" out.txt
 
 ## À savoir
 
-- Les résultats vont dans des fichiers, pas dans le terminal. `--export` écrit `<out>.txt`, `--export-flp` écrit `<out.flp>.txt`, `--export-als` écrit `export-als.txt` dans le dossier, `--export-bundle` écrit `export-bundle.txt` dans le dossier et `--stems` écrit `<base.wav>.txt`.
+- Les résultats vont dans des fichiers, pas dans le terminal. `--export` écrit `<out>.txt`, `--export-flp` écrit `<out.flp>.txt`, `--export-als` écrit `export-als.txt` dans le dossier, `--export-bundle` écrit `export-bundle.txt` dans le dossier, `--export-dawproject` écrit `<out.dawproject>.txt` et `--stems` écrit `<base.wav>.txt`.
 - Le programme lit l'entrée standard. Dans une boucle de shell, ajoutez `< /dev/null` à chaque appel.
 - `--snapshot` dessine en 1280x720, sauf si la variable d'environnement `LYNX_SNAPSHOT_SIZE` dit autre chose, par exemple `1920x1080`.
 - `--lang` accepte les identifiants des langues listées dans `Options › Réglages généraux...`, comme `en`, `pt-BR`, `de`, `es`, `fr` ou `ja`. Un identifiant inconnu est ignoré.

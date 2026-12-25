@@ -1,6 +1,7 @@
 <p>LYNX SHARE, JUCE 8 ile C++20 olarak yazılmıştır ve CMake ile derlenir. Kaynak kodu GNU Affero General Public License v3.0 altında <a href="https://github.com/Ka1-S/LYNX-SHARE">github.com/Ka1-S/LYNX-SHARE</a> adresindedir. Sürüm dosyaları etiketli kaynaktan GitHub Actions ile derlenir; bu sayfaya yalnızca kodu değiştirmek ya da kendiniz için derlemek istiyorsanız ihtiyacınız var.</p>
 <h2 id="build-on-linux">Linux'ta derlemek</h2>
 <ol><li>Aşağıda listelenen bağımlılıkları kurun.</li><li>Kaynağı <code>git clone https://github.com/Ka1-S/LYNX-SHARE.git lynx</code> ile alın ve <code>lynx</code> klasörüne girin.</li><li><code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release</code> ile yapılandırın.</li><li><code>cmake --build build</code> ile derleyin.</li></ol>
+<p>Yalnızca uygulamayı derlemek için yapılandırırken <code>-DLYNX_BUILD_TESTS=OFF -DLYNX_BUILD_TOOLS=OFF</code> ekleyin ve <code>cmake --build build --target LYNX</code> ile derleyin. İlki test programlarını, ikincisi geliştirici araçlarını atlar. <code>-DLYNX_LTO=OFF</code> bağlama süresini de kısaltır, ancak program biraz daha yavaş olur.</p>
 <p>Ubuntu 24.04 için bağımlılıklar:</p>
 <pre><code>sudo apt install build-essential cmake ninja-build pkg-config libasound2-dev libjack-jackd2-dev libx11-dev \
   libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl-dev</code></pre>

@@ -1,4 +1,5 @@
 #include "ui/SimpleWorkflow.h"
+#include "ui/DemoMode.h"
 
 #include <algorithm>
 
@@ -166,10 +167,10 @@ public:
         text = text.withSizeKeepingCentre (text.getWidth(), juce::jmin (text.getHeight(), 20 + (int) std::ceil ((float) lines * helpFont.getHeight())));
         g.setColour (theme::colour::textPrimary);
         g.setFont (theme::font (theme::type::title, true));
-        g.drawFittedText (name, text.removeFromTop (20), juce::Justification::centredLeft, 1, 0.85f);
+        g.drawFittedText (name, text.removeFromTop (20), juce::Justification::centredLeft, 1, 1.0f);
         g.setColour (theme::colour::textSecondary);
         g.setFont (helpFont);
-        g.drawFittedText (help, text, juce::Justification::topLeft, lines, 0.85f);
+        g.drawFittedText (help, text, juce::Justification::topLeft, lines, 1.0f);
     }
 
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
@@ -393,6 +394,7 @@ public:
         auto c = ui::dialog::bodyOf (card()).reduced (20, 14);
         footer.setBounds (c.removeFromBottom (20));
         c.removeFromBottom (6);
+        if (startFrom.isVisible() || tourButton.isVisible()) // (round 190qu: not once the project has tracks)
         {
             // "Start from..." and the tour's button side by side
             auto row = c.removeFromBottom (28);
@@ -473,6 +475,13 @@ private:
             c->setVisible (! starterPage);
         tourButton.setButtonText (owner.tourCanContinue() ? tr ("Continue the tour") : tr ("First-song tour"));
         tourButton.setVisible (! starterPage && ! owner.tourRunning()); // (not while its card is up)
+        // round 190qu (Discord 11-24, sidthenugget): "Start from a demo song or a template..." and the tour start a song;
+        // once the project has a track the chooser only adds tracks (a running tour still shows its card)
+        if (simpletracks::anyTrack (owner.engine.getSong()) && ! owner.tourRunning() && ! owner.tourCanContinue())
+        {
+            startFrom.setVisible (false);
+            tourButton.setVisible (false);
+        }
         for (auto* c : std::initializer_list<juce::Component*> { &starterTitle, &back, &useTempo })
             c->setVisible (starterPage);
         for (auto& b : genreButtons)
@@ -510,13 +519,13 @@ private:
             g.setFont (theme::font (theme::type::body, true));
             if (tempo.isEmpty())
             {
-                g.drawFittedText (getName(), text, juce::Justification::centredLeft, 1, 0.85f);
+                g.drawFittedText (getName(), text, juce::Justification::centredLeft, 1, 1.0f);
                 return;
             }
-            g.drawFittedText (getName(), text.removeFromTop (text.getHeight() / 2 + 1), juce::Justification::bottomLeft, 1, 0.85f);
+            g.drawFittedText (getName(), text.removeFromTop (text.getHeight() / 2 + 1), juce::Justification::bottomLeft, 1, 1.0f);
             g.setColour (theme::colour::textSecondary);
             g.setFont (theme::font (theme::type::small));
-            g.drawFittedText (tempo, text, juce::Justification::topLeft, 1, 0.9f);
+            g.drawFittedText (tempo, text, juce::Justification::topLeft, 1, 1.0f);
         }
 
     private:
@@ -551,15 +560,18 @@ public:
 class SimpleTitleTools final : public juce::Component
 {
 public:
-    SimpleTitleTools (juce::Component& a, juce::Component& c, juce::Component& d, juce::Component& e) : add (a), lyrics (c), automation (d), loops (e)
+    SimpleTitleTools (juce::Component& a, juce::Component& c, juce::Component& d, juce::Component& e, juce::Component& f)
+        : add (a), lyrics (c), automation (d), loops (e), sections (f)
     {
         addAndMakeVisible (add);
         addAndMakeVisible (automation);
         addAndMakeVisible (lyrics);
+        addAndMakeVisible (sections);
         addAndMakeVisible (loops);
     }
-    static constexpr int automationWidth = 96;
-    static constexpr int width = 110 + 6 + automationWidth + 6 + 80 + 6 + 80 + 10; // (round 190jr: + Automation; round 190lx: + Loops)
+    static constexpr int automationWidth = 96, sectionsWidth = 86;
+    // (round 190jr: + Automation; round 190lx: + Loops; round 190ol: + Sections)
+    static constexpr int width = 110 + 6 + automationWidth + 6 + 80 + 6 + sectionsWidth + 6 + 80 + 10;
     void resized() override
     {
         auto r = getLocalBounds();
@@ -569,6 +581,8 @@ public:
         r.removeFromLeft (6);
         lyrics.setBounds (r.removeFromLeft (80));
         r.removeFromLeft (6);
+        sections.setBounds (r.removeFromLeft (sectionsWidth)); // (round 190ol: GarageBand's Arrangement track, research190oe P1)
+        r.removeFromLeft (6);
         loops.setBounds (r.removeFromLeft (80)); // (round 190lx, DS-42: BandLab's Sounds button beside Lyrics / Notes)
     }
 
@@ -577,6 +591,7 @@ private:
     juce::Component& lyrics;
     juce::Component& automation;
     juce::Component& loops;
+    juce::Component& sections;
 };
 
 SimpleWorkflow::SimpleWorkflow (AudioEngine& e, Host h) : engine (e), host (std::move (h))
@@ -602,7 +617,7 @@ SimpleWorkflow::SimpleWorkflow (AudioEngine& e, Host h) : engine (e), host (std:
     tunerButton->onClick = [this] { toggleTuner(); };
     // round 190ch: the project's Lyrics / Notes panel, docked beside the timeline
     auto lyrics = std::make_unique<juce::TextButton> (tr ("Lyrics"));
-    lyrics->setTooltip (tr ("Lyrics and notes of this project"));
+    lyrics->setTooltip (tr ("Lyrics of this project") + "\n" + tr ("The same text as Notes › Project and Project info › Comments.")); // (round 190tj)
     lyrics->setComponentID ("simple.lyrics");
     lyrics->onClick = [this] {
         if (host.toggleLyrics)
@@ -629,7 +644,17 @@ SimpleWorkflow::SimpleWorkflow (AudioEngine& e, Host h) : engine (e), host (std:
             host.setAutomation (b->getToggleState());
     };
     automationButton = std::move (automation);
-    titleTools = std::make_unique<SimpleTitleTools> (*addButton, *lyricsButton, *automationButton, *loopsButton);
+    // round 190ol (research190oe P1, owner decision O-1): the Sections lane — the first press adds the first section (the
+    // lane appears with it), later presses hide and show the lane
+    auto sectionsTool = std::make_unique<juce::TextButton> (tr ("Sections"));
+    sectionsTool->setComponentID ("simple.sections");
+    sectionsTool->setTooltip (tr ("Sections: name the parts of the song (Intro, Verse, Chorus...) and move or copy each with everything under it"));
+    sectionsTool->onClick = [this] {
+        if (host.toggleSections)
+            host.toggleSections();
+    };
+    sectionsButton = std::move (sectionsTool);
+    titleTools = std::make_unique<SimpleTitleTools> (*addButton, *lyricsButton, *automationButton, *loopsButton, *sectionsButton);
 
     // round 190dv: the Welcome screen and the first-song tour
     FirstSongTour::Host t;
@@ -991,6 +1016,27 @@ void SimpleWorkflow::showEffectsOfInsert (int insert)
         dock->setTab (SimpleDock::Tab::effects);
 }
 
+bool SimpleWorkflow::openNotesOf (int track)
+{
+    if (! active)
+        return false;
+    const auto kind = simpletracks::kindOf (engine.getSong(), track);
+    if (kind != simpletracks::Kind::instrument && kind != simpletracks::Kind::sampler)
+        return false;
+    dockTrack = track;
+    if (! SimpleDock::shownSetting)
+    {
+        SimpleDock::shownSetting = true;
+        if (host.settingsChanged)
+            host.settingsChanged();
+    }
+    updateDock();
+    if (dock == nullptr)
+        return false;
+    dock->setTab (SimpleDock::Tab::editor);
+    return true;
+}
+
 void SimpleWorkflow::toggleDock()
 {
     SimpleDock::shownSetting = ! SimpleDock::shownSetting;
@@ -1156,6 +1202,7 @@ bool SimpleWorkflow::addPads()
     q.kit = simplepads::emptyKit();
     Pattern pattern;
     pattern.lengthTicks = (std::int64_t) 4 * engine.getSong().barTicks(); // (bars of the song's meter, round 190fg)
+    pattern.draftLength = true; // (round 190uf: bars to record into; once played, the notes' length)
     q.pattern = std::move (pattern);
     if (! add (std::move (q)))
         return false;
@@ -1215,6 +1262,24 @@ void SimpleWorkflow::chooseInstrument (juce::Component& tile)
         },
         [this] { chooseSample(); }, nullptr, chooser.get());
     quickpick::showMenu (menu, juce::PopupMenu::Options().withTargetComponent (&tile), {});
+}
+
+void SimpleWorkflow::addTrackMenuItems (juce::PopupMenu& menu)
+{
+    menu.addItem (tr ("Add track..."), [this] { showChooser(); });
+    menu.addSeparator();
+    quickpick::addGeneratorMenu (
+        menu, engine,
+        [this] (ChannelDef c) {
+            simpletracks::Request q;
+            q.kind = c.instrument == InstrumentKind::sampler ? Kind::sampler : Kind::instrument;
+            q.name = trackNameFor (q.kind);
+            q.channel = std::move (c);
+            q.emptyBars = 4; // (the chooser's: a pattern to write into, round 190ds)
+            if (add (std::move (q)))
+                showKeysForNewTrack();
+        },
+        [this] { chooseSample(); }, nullptr, nullptr);
 }
 
 void SimpleWorkflow::chooseSample()
@@ -1280,6 +1345,17 @@ void SimpleWorkflow::dropFiles (const juce::StringArray& files, std::int64_t tic
     for (const auto& f : files)
         list.add (juce::File (f));
     addFiles (list, tick);
+}
+
+bool SimpleWorkflow::dropSound (ChannelDef channel, const juce::String& name, std::int64_t tick)
+{
+    simpletracks::Request q;
+    q.kind = channel.instrument == InstrumentKind::sampler ? Kind::sampler : Kind::instrument;
+    q.name = name.trim().isNotEmpty() ? name.trim().toStdString() : trackNameFor (q.kind);
+    q.channel = std::move (channel);
+    q.emptyBars = 4; // (the chooser's: a pattern to write into, round 190ds)
+    q.start = juce::jmax<std::int64_t> (0, tick);
+    return add (std::move (q));
 }
 
 void SimpleWorkflow::addFiles (const juce::Array<juce::File>& files, std::int64_t start)
@@ -1473,7 +1549,9 @@ void SimpleWorkflow::addDrums (const std::string& genre, bool steps, bool useTem
     if (sources.config == nullptr)
         return;
     const auto id = genre.empty() ? sources.config->defaultGenre : genre;
-    const auto plan = loopstarter::generate (sources, id, (std::uint64_t) juce::Random::getSystemRandom().nextInt64());
+    // (round 190np: LYNX --demo records tutorials in several languages: the same starter beat in every take)
+    const auto seed = demo::active() ? (std::uint64_t) 190 : (std::uint64_t) juce::Random::getSystemRandom().nextInt64();
+    const auto plan = loopstarter::generate (sources, id, seed);
     simpletracks::Request q;
     q.kind = Kind::drums;
     q.name = trackNameFor (Kind::drums);

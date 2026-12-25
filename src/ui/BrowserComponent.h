@@ -15,6 +15,7 @@
 #include "core/BrowserTags.h"
 #include "core/LoopKeywords.h"
 #include "core/ProjectKey.h"
+#include "core/SampleAnalysis.h"
 #include "core/BrowserView.h"
 #include "core/HotSwap.h"
 #include "engine/AudioEngine.h"
@@ -35,6 +36,10 @@ namespace lynx
 namespace loopinfo
 {
 class Shared;
+}
+namespace recentdownloads
+{
+class Service;
 }
 // File browser (like FL's Browser): drawn by LYNX itself so it can show what the mouse is over and explain it
 // in the hint bar.
@@ -64,6 +69,8 @@ class BrowserComponent final : public juce::Component,
                                private juce::Timer
 {
 public:
+    static bool listsFile (const juce::File& file); // whether the Browser lists a file of this type (round 190vh)
+    static juce::String nothingFoundText (const juce::String& query); // (round 190td: Live's "No Results" in Clip-launch)
     // Live's pad menu › Next Similar (round 190el, ui/RackEditor.cpp): the samples most like `file` in the main
     // Browser's folders, nearest first, from its "Find similar samples" index (the first use starts the analysis, as the
     // Browser's own does). `done` runs on the message thread, with an empty list when there is no Browser or no match yet.
@@ -131,6 +138,13 @@ public:
     std::function<void (ChannelDef)> onAddInstrument;
     std::function<void (EffectSlot)> onAddEffect;
     std::function<void (const juce::File&)> onSendToPlaylist; // a sample's "Send to the Playlist as an audio clip"
+    // round 190vj: a sample's "Analyse sample..." and Recent downloads' Analyse button; "Get audio from a link..."
+    std::function<void (const juce::File&)> onAnalyseSample;
+    std::function<void()> onGetFromLink;
+    // round 190vj: the LYNX extra "browser.recentDownloads" was switched (the tree shows or drops the entry)
+    void recentDownloadsSwitched();
+    static void recentDownloadsSwitchedEverywhere();
+    void openRecentDownloadsForCheck(); // (--round190vjshot: the ALL tab with Recent downloads open)
     std::function<void()> onPreviewVolumeChanged;             // the preview volume knob moved (the main window saves it)
 
     // The sample preview volume slider on the preview strip (0..125%, engine.setPreviewVolume): follows the engine.
@@ -191,6 +205,10 @@ public:
     void paintOverChildren (juce::Graphics& g) override; // the outline while a folder is dragged over
     bool folderDragOver = false;
     void reloadUserFolders() { rebuildRoots(); } // after the list changed elsewhere (Settings > Files)
+    // issue #393 (round 190uv): the texts naming a key, with the key map's keys as the platform writes them (after the keys changed)
+    void refreshKeyTexts();
+    juce::String searchPlaceholderForSnapshot() const { return searchBox.getTextToShowWhenEmpty(); } // (round 190uv's check)
+    juce::Viewport* treeViewForTests() const noexcept { return treeView.get(); } // (round 190ou: --hwheel254test)
     void setSearchForSnapshot (const juce::String& text);
     // For snapshots: selects (and "previews" without sound) the first audio file under the first folder,
     // and puts the mouse over the row after it.
@@ -201,16 +219,23 @@ public:
     // round 190my (DF-143, FL's Project picker: a right-click on a pattern tile): Current project › Patterns opened, that
     // pattern selected and in view; false when it isn't listed
     bool revealProjectPattern (int pattern);
+    // round 190oa (DF-120): Current project › Effects (`effect`: insert `index`, slot `slot`) or › Generators (channel
+    // `index`) with the entry open on its parameters, selected and in view
+    bool revealProjectParameters (bool effect, int index, int slot);
     bool historyShownForCheck() const;
     // round 190ke (--simplegb190keshot): "LYNX content" with these folders open ("lynx-content", "lynx-content/Beats"...),
     // and the rows listed now (tree / tag-filter results)
     void showFactoryContentForSnapshot (const juce::StringArray& openFolders);
     juce::StringArray rowLabelsForCheck() const;
+    int danglingRowParentsForCheck() const; // round 190rb: rows whose parent node is gone (0 = sound)
+    int pictureRowsForCheck() const;        // round 190rb: the rows that are lines of an entry's picture (DF-109)
+    void refreshProjectForCheck();          // round 190rb: Current project listed again now (as 300 ms after an edit)
     bool waitLoopInfoForSnapshot (int timeoutMs);     // round 190kx: the loop analysis of the listed files, rows filled
     juce::StringArray loopRowTextsForCheck() const;   // round 190kx: "name: 4 bars · 102 BPM · D minor" per row that has one
     std::size_t loopInfoQueuedForCheck();             // round 190kx: files the loop analysis still has to do
     juce::StringArray resultLabelsForCheck() const;
     void showPluginDatabaseForSnapshot();
+    void showJsfxForSnapshot(); // round 190pj: the Plugin database's JSFX categories (Generators and Effects) open
     std::vector<juce::PopupMenu> pluginDatabaseMenusForSnapshot(); // round 190bf: a folder's and an entry's right-click menus
     // FL's "Locate sample in browser" (the sampler's File row, round 190df): the ALL tab with the folders opened down to
     // the file, its row selected; false (and a note) when no folder the Browser shows holds it
@@ -232,6 +257,11 @@ public:
     // round 190lr (DF-96 / DL-102): the folders opened, in order; Backspace / Shift+Backspace (FL), Ctrl+[ / Ctrl+] (Live)
     void noteLocation (const juce::File& folder);
     bool walkHistory (int delta);
+    // round 190ta: FL's "Collapse structure" (the Browser's collapse button, hint "Ctrl+Up Collapse structure"): every folder closes
+    void collapseStructure();
+    // issue #366 (round 190tp): Ctrl+V's files copied in the file manager, copied into the selected folder (folders join
+    // the Browser's list), as a drop there; false when the system clipboard holds no files
+    bool pasteSystemFiles();
     int historySizeForCheck() const noexcept { return (int) locations.size(); }
     int historyAtForCheck() const noexcept { return historyAt; }
     // Issue #182: a typed character selects the next row whose name starts with it (more letters typed quickly: a
@@ -261,6 +291,12 @@ public:
                                  std::function<std::optional<EffectSlot>()> effect, const juce::String& label, const juce::Image& image,
                                  juce::Component* containerOwner = nullptr);
     static bool isAudioFile (const juce::File& file);
+    // (round 190sa, tests) the plugin a drag carries, as a drag from the Plugin database sets it
+    static void setDraggedPluginForCheck (std::function<std::optional<ChannelDef>()> generator, std::function<std::optional<EffectSlot>()> effect);
+    // The hint of a generator row (an instrument or one of LYNX's sounds) in the Plugin database / the Loops panel: in the
+    // Simple layout a sound becomes a new instrument track, dropped on the timeline (round 190sa: it named the Channel
+    // Rack, which the Simple layout doesn't show)
+    static juce::String generatorRowHint (bool simpleLayout);
 
     void resized() override;
 
@@ -306,6 +342,10 @@ public:
     // Pattern workflow keeps the "Collections" sub-menu). Set by the main window with the workflow.
     void setLiveItemMenus (bool on) noexcept { liveItemMenus = on; }
     void selectRowForSnapshot (const juce::String& label);   // --shots: the first row with this name
+    // round 190nq (#218 follow-up): the folder tree's rows, by index
+    int rowCountForSnapshot() const;
+    int selectedRowForSnapshot() const;
+    void selectRowIndexForSnapshot (int row);
     juce::PopupMenu collectionsMenuForSnapshot (const std::string& item);
 
     // The automatic preview (the reference's headphone switch, its menu "browser pre-hear"): off = selecting a file
@@ -344,6 +384,8 @@ public:
     // FL's "Tags" section of a row's menu: Tags ▸ (each tag ticked on / off), Add tag..., Edit tags...
     void addTagItems (juce::PopupMenu& menu, const std::string& item);
     void askAddTag (const std::string& item); // FL's "Add a tag": names separated by commas
+    // Round 190qi: the same for several items at once (a multi-selection: Ctrl / Shift + click in the list)
+    void askAddTag (const std::vector<std::string>& items);
     void showEditTags();                      // FL's "Edit tags": rename / delete a tag everywhere
     void setTagged (const std::string& item, const juce::String& tag, bool on);
     // The search row's TAGS button (FL's) shows the tags panel; the tags picked there filter the list, Any or All.
@@ -377,6 +419,25 @@ public:
     void hoverRowForSnapshot (const juce::String& label);
     juce::PopupMenu buildFileMenu (const juce::File& file);
     void showPreviewPlayedForSnapshot (const juce::File& file, double fromFraction);
+    // --picker190qishot (round 190qi): a file previewed as a click does (a MIDI file plays on the selected channel), files
+    // marked as by Ctrl+click, the search box typed into (its completion shown), the "File types..." window, and the
+    // MIDI preview's state
+    void previewForSnapshot (const juce::File& file) { fileSelected (file, true); }
+    void markForSnapshot (const juce::Array<juce::File>& files);
+    void typeSearchForSnapshot (const juce::String& text);
+    bool acceptSearchForSnapshot() { return acceptSearchSuggestion(); }
+    juce::String searchTextForSnapshot() const { return searchBox.getText(); }
+    juce::String searchSuggestionForSnapshot() const { return searchSuggestion; }
+    std::unique_ptr<juce::Component> makeFileTypesPanelForSnapshot();
+    bool midiPreviewPlaying() const;
+    int midiPreviewChannel() const;
+    int listedRowsForSnapshot() const;
+    juce::StringArray listedLabelsForSnapshot() const;
+    void addViewItemsForSnapshot (juce::PopupMenu& menu) { addViewItems (menu); }
+    void tagsChangedForSnapshot() { tagsChanged(); }
+    // Round 190qi: Browser ▾ › "File types..." (lower-case extensions; none = every type) and "Hide folders named..."
+    void setFileTypes (std::set<std::string> types);
+    void setHiddenFolderNames (std::vector<std::string> names);
     // --shots: the Browser's prefs file is not read (a clean look)
     static inline bool readPrefs = true;
     class TagsPanel;
@@ -419,6 +480,7 @@ private:
     void textEditorTextChanged (juce::TextEditor&) override;
     void textEditorEscapeKeyPressed (juce::TextEditor&) override;
     void textEditorReturnKeyPressed (juce::TextEditor&) override;
+    void textEditorFocusLost (juce::TextEditor&) override; // (round 190qi: the completion's greyed rest goes)
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     void runSearch (bool quiet = false); // quiet: the index changed, the results are replaced without "Searching..."
@@ -446,7 +508,26 @@ private:
     void loadView();
     void saveView() const;
     bool viewLoaded = false, viewFromFile = false;
-    bool lists (const juce::File& file) const; // a file listed under the content filter
+    bool lists (const juce::File& file) const; // a file listed under the content filter (and the user's file types)
+    // Round 190qi (core/BrowserView.h): the user's "File types..." and "Hide folders named..." (Browser ▾)
+    bool userHides (const juce::File& file) const;        // a search answer left out by them
+    bool hidesFolderNamed (const juce::String& name) const;
+    void showFileTypesDialog();
+    void askHiddenFolderNames();
+    class FileTypesPanel;
+    // Round 190qi: Tab completes the search box's last word (core/BrowserTags.h completeQuery), the rest shown greyed
+    void updateSearchSuggestion (bool evenWithoutFocus = false);
+    bool acceptSearchSuggestion();
+    std::vector<std::string> searchNames() const; // the folder names the completion offers
+    juce::String searchSuggestion;
+    class SearchGhost;
+    std::unique_ptr<SearchGhost> searchGhost;
+    std::unique_ptr<juce::KeyListener> searchKeys;
+    // Round 190qi (core/MidiPreview.h): a MIDI file played on the selected channel at the project's tempo
+    class MidiPreviewPlayer;
+    std::unique_ptr<MidiPreviewPlayer> midiPreview;
+    void startMidiPreview (const juce::File& file);
+    void stopMidiPreview();
     // round 164: a folder whose files are all left out by the content filter (from the search index; unknown: false)
     bool filterHides (const juce::File& folder) const;
     std::shared_ptr<const search::FolderMatches> filterMatches() const;
@@ -551,6 +632,13 @@ private:
     // round 190kx (core/LoopAnalysis, ui/LoopInfo): the key and tempo of the user's loops — the Simple layout's rows (as
     // BandLab's loop rows) and the Loop Browser's Tempo / Key columns where the name has none. Made on first use.
     std::shared_ptr<loopinfo::Shared> loopInfo;
+    // round 190vj: Recent downloads (made when its entry first opens; the watcher runs while it is held)
+    std::shared_ptr<recentdownloads::Service> downloads;
+    bool downloadsOpen = false;
+    bool showsRecentDownloads() const;
+    std::vector<sampleanalysis::FileInfo> recentDownloadFiles();
+    void setDownloadsOpen (bool open);
+    void setRecentDownloadsShown (bool on);
     loopinfo::Shared& loopInfoShared();
     bool showsLoopRowInfo() const; // the Simple layout's file rows show their bars, tempo and key
     void loopInfoChanged();

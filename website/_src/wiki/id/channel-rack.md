@@ -1,5 +1,5 @@
 ---
-source: 200df26182
+source: bf8ae14c75
 ---
 ![Channel Rack dengan baris-baris step](/assets/img/rack.webp)
 
@@ -8,7 +8,7 @@ Channel Rack mencantumkan setiap instrumen (channel) dalam proyek, satu per bari
 ## Membuat pattern drum
 
 1. Tekan `F6` untuk menampilkan Channel Rack.
-2. Klik kotak `+ tambah channel` di bawah baris terakhir dan pilih instrumen dari menu. Kamu juga bisa mengklik dua kali sebuah sample di [Browser](/wiki/browser/) untuk mendapatkan channel sampler baru.
+2. Klik kotak `+ tambah channel` di bawah baris terakhir dan pilih instrumen dari menu. Kamu juga bisa menyeret sebuah sample dari [Browser](/wiki/browser/) ke rack untuk mendapatkan channel sampler baru.
 3. Klik step di baris channel untuk mengaktifkannya. Seret untuk menggambar deretan step.
 4. Klik kanan sebuah step untuk menghapusnya.
 5. Tekan `Space` untuk memutar. Dalam mode Pattern, pattern diulang dalam loop.
@@ -35,7 +35,7 @@ Menu channel (klik kanan nama channel) berisi `Isi setiap 2 step`, `Isi setiap 4
 | Bagian | Fungsinya |
 |---|---|
 | Lampu mute | Klik untuk mute. `Ctrl`+klik atau klik kanan untuk solo. |
-| Knob pan dan volume | Seret atau pakai roda mouse. |
+| Knob pan dan volume | Seret atau pakai roda mouse. Dengan beberapa channel terpilih, `Shift`+seret pada salah satu knob mereka menggerakkan knob itu di setiap channel terpilih (ekstra LYNX, menyala). |
 | Kotak rute | Seret atau putar roda untuk memilih insert Mixer. Klik dua kali untuk menampilkan insert itu di Mixer. Klik kanan mengambil insert kosong berikutnya. |
 | Tombol nama | Klik membuka atau menutup editor channel. `Alt`+klik membiarkan editor lain tetap terbuka. `Ctrl`+klik untuk mendengarkan. Seret ke atas atau bawah untuk mengubah urutan. Klik kanan membuka menu channel. |
 | Pemilih | Klik memilih satu channel. `Ctrl`+klik atau klik kanan menambah atau mencabut pilihan. `Shift`+klik memilih satu rentang. Klik dua kali memilih semua. |
@@ -74,7 +74,7 @@ Ini bekerja saat Channel Rack sedang fokus.
 | Kloning | `Alt+C` | Mengkloning channel terpilih |
 | Hapus | `Alt+Del` | Menghapus channel terpilih |
 | Grup | `Alt+G` | Memasukkan channel terpilih ke grup filter baru |
-| Rutekan ke Mixer | `Ctrl+L` | Mengirim channel terpilih ke insert Mixer yang kosong |
+| Rutekan ke trek mixer kosong | `Ctrl+L` | Mengirim channel terpilih ke insert Mixer yang kosong |
 | Mute | `1` sampai `0` | Me-mute atau membatalkan mute channel 1 sampai 10 |
 | Solo | `Ctrl+1` sampai `Ctrl+0` | Solo channel 1 sampai 10 |
 | Jalur grafik | `Ctrl+K` | Menampilkan atau menyembunyikan jalur grafik |

@@ -1,5 +1,5 @@
 ---
-source: a73763934f
+source: a069aa377c
 ---
 ![Das Piano Roll](/assets/img/pianoroll.webp)
 
@@ -30,7 +30,7 @@ Jedes Werkzeug hat eine Buchstabentaste. Die Buchstaben funktionieren, solange d
 | Radierer | `D` | Klicken oder Ziehen löscht |
 | Stumm | `T` | Klicken oder Ziehen schaltet Noten stumm oder hebt es auf |
 | Messer | `C` | Eine Linie ziehen schneidet quer durch Noten, ein Klick schneidet an diesem Punkt |
-| Lasso | `E` | Ziehen zeichnet einen Auswahlrahmen. `Shift` fügt hinzu |
+| Lasso | `E` | Ziehen zeichnet einen Auswahlrahmen. `Shift` fügt hinzu, oder nimmt heraus, wenn die erste Note, die er trifft, gewählt ist |
 | Zoom | `Z` | Klick zoomt hinein, einen Bereich ziehen zoomt darauf, Rechtsklick zoomt heraus |
 | Abhören | `Y` | Klicken oder Ziehen spielt die Noten unter dem Cursor |
 
@@ -41,7 +41,8 @@ Jedes Werkzeug hat eine Buchstabentaste. Die Buchstaben funktionieren, solange d
 - Rechtsklick löscht eine Note, in jedem Werkzeug.
 - Doppelklicke eine Note, um ihre Eigenschaften zu öffnen.
 - `Alt`+Mausrad über einer Note ändert ihre Velocity.
-- `Ctrl`+Ziehen wählt aus. `Ctrl`+Klick fügt eine Note zur Auswahl hinzu oder nimmt sie heraus.
+- `Ctrl`+Ziehen wählt aus. `Ctrl`+Klick wählt eine Note allein aus, und `Ctrl+Shift`+Klick fügt sie zur Auswahl hinzu oder nimmt sie heraus, wie in FL Studio 2026.
+- Mit `Shift wählt auch mit dem Zeichenwerkzeug aus und fügt nur hinzu (LYNX)` im Ansicht-Menü (standardmäßig aus) zeichnet `Shift`+Ziehen mit dem Stift einen Auswahlrahmen, und `Shift`+Klick wählt eine Note aus.
 - Halte beim Ziehen `Alt`, um das Raster zu ignorieren. `Backspace` schaltet das Raster aus und ein.
 - Sind mehrere Noten gewählt, dehnt oder staucht der Stretch-Griff sie in der Zeit.
 
@@ -59,7 +60,7 @@ Klicke auf das Lineal, um die Position zu setzen. `Ctrl`+Ziehen, Ziehen mit rech
 |---|---|
 | Raster | „Main“ folgt dem Raster der Haupt-Werkzeugleiste, oder du wählst eines für dieses Fenster. |
 | Akkord | Ein Klick erzeugt den gewählten Akkord, mit der angeklickten Note als Grundton. `Shift+N` geht zurück zu einzelnen Noten. Dieselbe Liste ist `Akkord-Stempel` im Menü des Piano Roll. |
-| Skala | Hebt die Noten einer Skala hervor. Ein eigener Button rastet neue und verschobene Noten sowie eingehendes MIDI auf die gewählte Skala ein. Verschobene Noten bewegen sich dann in Skalenschritten, sodass ein Akkord in der Skala bleibt, und `Up` und `Down` bewegen um einen Skalenschritt. |
+| Skala | Hebt die Noten einer Skala hervor. Ein eigener Button rastet neue und verschobene Noten sowie eingehendes MIDI auf die gewählte Skala ein. Verschobene Noten bewegen sich dann in Skalenschritten, sodass ein Akkord in der Skala bleibt, und `Shift+Up` und `Shift+Down` bewegen um einen Skalenschritt. |
 | Slide (`S`) | Neue Noten sind Slide-Noten. Die gerade klingende Note gleitet zu ihnen (808-Glide). |
 | Ghost-Notes (`Alt+V`) | Zeigt die Noten der anderen Kanäle hinter deinen. |
 | Notenfarbe | Neue Noten bekommen diese Farbe. Es gibt 16. |
@@ -82,6 +83,8 @@ Das Menü `Tools` der Piano Roll öffnet die Notenwerkzeuge von FL Studio als Di
 | Werte skalieren | `Alt+X` | Skaliert einen Notenwert vom Anfang bis zum Ende der Auswahl, mit `Versatz`, `Mitte` (der Wert, um den skaliert wird) und `Spannung` |
 | LFO | `Alt+O` | Schreibt eine LFO-Form in einen Notenwert. Klicke mit rechts auf einen `Periode`-Slider für eine Liste von 1 Step bis 512 Steps |
 
+![Der Chopper der Pianorolle: ein Chop-Muster, Time mul und die Werte, die er den neuen Noten gibt](/assets/img/wiki/chopper.webp)
+
 ## MIDI-Tools und Skripte
 
 `Tools › MIDI-Werkzeuge...` im Menü des Piano Roll öffnet ein Panel mit Arpeggiate, Chop, Connect, Ornament, Quantize, Recombine, Span, Strum, Time Warp und Velocity Shaper.
@@ -97,10 +100,11 @@ Die Spalte `Skripte` im Menü `Tools` listet Piano-Roll-Skripte auf: die eigenen
 | Kopieren, Ausschneiden, Einfügen | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Kopiert, schneidet aus oder fügt Noten ein |
 | Duplizieren | `Ctrl+B` | Dupliziert die Auswahl |
 | Löschen | `Del` | Löscht die Auswahl |
-| Transponieren | `Up` / `Down` | Verschiebt die Auswahl um einen Halbton |
+| Transponieren | `Shift+Up` / `Shift+Down` | Verschiebt die Auswahl um einen Halbton |
 | Oktave transponieren | `Ctrl+Up` / `Ctrl+Down` | Verschiebt die Auswahl um eine Oktave |
-| Verschieben | `Left` / `Right` | Verschiebt die Auswahl um einen Rasterschritt |
-| Schnell quantisieren | `Ctrl+Q` | Quantisiert Anfänge und Längen |
+| Verschieben | `Shift+Left` / `Shift+Right` | Verschiebt die Auswahl um einen Rasterschritt |
+| Scrollen | `Up` / `Down` / `Left` / `Right` | Scrollt die Ansicht. Mit dem LYNX-Extra `Pfeiltasten verschieben die Auswahl ohne Umschalt (LYNX)` und im Clip-launch- und Simple-Layout verschieben sie die Auswahl |
+| Schnell quantisieren | `Ctrl+Q` (`⌥⌘Q` unter macOS) | Quantisiert Anfänge und Längen |
 | Starts quantisieren | `Shift+Q` | Quantisiert nur die Anfänge |
 | Zerhacken | `Ctrl+U` | Zerhackt die Noten am Raster |
 | Verbinden | `Ctrl+G` | Verbindet sich berührende Noten |

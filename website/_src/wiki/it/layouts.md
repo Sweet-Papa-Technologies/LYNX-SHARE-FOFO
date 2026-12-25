@@ -1,9 +1,9 @@
 ---
-source: 4ac6a04fd7
+source: 686cbe39d7
 ---
 ![Il Clip-launch workflow: una griglia di clip e scene a sinistra, il Selettore e la Playlist a destra](/assets/img/cliplaunch.webp)
 
-`Vista › Stile del layout` ha tre voci: `Flusso a pattern (predefinito)`, `Flusso a lancio di clip` e `Flusso semplice`. La stessa scelta è in `Opzioni › Impostazioni generali`, sotto Flusso di lavoro. La scelta si mantiene quando chiudi il programma.
+`Vista › Stile del layout` ha tre voci: `Flusso a pattern (predefinito)`, `Flusso a lancio di clip` e `Flusso semplice`. La stessa scelta è in `Opzioni › Impostazioni generali`, sotto Flusso di lavoro. La scelta si mantiene quando chiudi il programma. La prima volta che LYNX SHARE si avvia, una scheda di benvenuto chiede da dove vieni e sceglie il layout adatto.
 
 Il flusso a pattern, quello predefinito, funziona come FL Studio: il Channel Rack, i pattern, il Piano Roll, la Playlist e il Mixer. Il flusso a lancio di clip, nello stile di Ableton Live, aggiunge una griglia di clip con scene accanto alla Playlist, un mixer della sessione e le viste clip e dispositivo; i pattern e il Channel Rack restano disponibili. Il flusso semplice unisce lo stile accessibile a finestra unica di BandLab al modo di lavorare di FL Studio Mobile: tracce e timeline, loop, pad e registrazione rapida. Cambiare flusso sposta solo le finestre: il progetto resta lo stesso.
 
@@ -40,11 +40,12 @@ Clicca con il tasto destro su una clip per le sue impostazioni.
 | `Legato (mantieni la posizione)` | La clip prende la posizione di riproduzione della clip che suonava prima su quella traccia |
 | `Loop` | Attivo: la clip si ripete. Disattivo: suona una volta, poi la traccia si ferma |
 | `Azione successiva` | Cosa succede dopo la clip: due azioni con una probabilità ciascuna, e il tempo dopo il quale agiscono |
+| `Crea catena di azioni successive` | Con più clip selezionate: ognuna suona una volta e passa alla successiva, e l'ultima torna alla prima, come in Ableton Live |
 | `Delete` | Svuota lo slot |
 
 Clicca con il tasto destro su uno slot vuoto per `Pulsante di stop (una scena ferma questa traccia qui)`. Cliccare il quadrato a sinistra di uno slot vuoto ferma quella traccia. Clicca con il tasto destro su una scena per `Inserisci scena`, `Aggiungi scena sotto`, `Elimina scena`, `Rinomina scena...` e il tempo della scena.
 
-Le clip si possono tagliare, copiare, incollare e duplicare (`Ctrl+D`) dal loro menu, e trascinare tra gli slot e da o verso la Playlist. Un pattern o un sample trascinato dal Browser, o dei file audio rilasciati dall'esterno, riempiono lo slot su cui cadono. Il menu di una scena ha anche `Duplica` e `Cattura e inserisci scena`, che mette le clip in riproduzione in questo momento in una nuova scena. `Vista › Tempo e indicazione di tempo delle scene` mostra un tempo e un tempo in chiave per ogni scena.
+Le clip si possono tagliare, copiare, incollare e duplicare (`Ctrl+D`) dal loro menu, e trascinare tra gli slot e da o verso la Playlist. Un pattern o un sample trascinato dal Browser, o dei file audio rilasciati dall'esterno, riempiono lo slot su cui cadono, e l'audio rilasciato viene adattato al tempo del progetto. Il menu di una scena ha anche `Duplica` e `Cattura e inserisci scena`, che mette le clip in riproduzione in questo momento in una nuova scena. `Vista › Tempo e indicazione di tempo delle scene` mostra un tempo e un tempo in chiave per ogni scena.
 
 Il menu dello slot ha anche due opzioni per l'intera griglia: `Restituisci le tracce alla Playlist quando il trasporto si ferma` e `Azioni successive su tutta la griglia`.
 
@@ -53,6 +54,7 @@ Il menu dello slot ha anche due opzioni per l'intera griglia: `Restituisci le tr
 | Spostarsi | Tasti freccia | Seleziona un altro slot |
 | Lanciare una clip | `Enter` | Lancia la clip selezionata |
 | Lanciare una scena | `Ctrl+Enter` | Lancia la scena selezionata |
+| Crea catena di azioni successive | `Ctrl+Shift+Enter` | Concatena le clip selezionate |
 | Eliminare una clip | `Del` | Svuota lo slot selezionato |
 | Draw Mode | `B` | Un trascinamento in una corsia di automazione disegna gradini larghi quanto la griglia, oppure a mano libera con lo snap disattivato o `Alt` premuto, come in Ableton Live. Anche in `Opzioni` |
 
@@ -64,7 +66,7 @@ Quando apri un set di Live, le sue clip Session e le sue scene vanno nella grigl
 
 `Vista › Stile del layout › Flusso semplice` è una sola finestra con le tracce e la timeline, nello stile di BandLab e FL Studio Mobile, ed è adatto a un primo brano. `Vista › Pannello della traccia` mostra sotto la timeline un pannello per la traccia selezionata, con le schede `Effetti`, `Strumento`, `Tastiera` e `Editor`. In questo flusso, il menu `Aiuto` ha `Tour della prima canzone` e `Schermata di benvenuto...`, che offre un primo brano in sette passi, un brano dimostrativo o un progetto vuoto. Vedi [Layout Simple](/wiki/simple-layout/).
 
-`Testo e note` e `Abbinamento al riferimento...` nel menu `Vista`, e `Voce pulita` nel menu di un insert del Mixer, ci sono in ogni layout. Nel flusso Simple, `Voce pulita` è anche nel menu di una traccia.
+`Testo`, `Appunti` e `Abbinamento al riferimento...` nel menu `Vista`, e `Voce pulita` nel menu di un insert del Mixer, ci sono in ogni layout. Nel flusso Simple, `Voce pulita` è anche nel menu di una traccia.
 
 ## Tornare indietro
 
@@ -78,6 +80,7 @@ Scegli `Vista › Stile del layout › Flusso a pattern (predefinito)`. Il layou
 - Le azioni successive esistono per le clip, non per le scene.
 - Le corsie di automazione attivate a mano mentre sei nel flusso a lancio di clip non vengono mantenute quando torni indietro.
 - Con il flusso a pattern selezionato, della griglia non viene caricato nulla.
+- Nel flusso a lancio di clip il brano continua a suonare oltre la sua ultima clip, come l'Arrangement di Ableton Live, così le clip lanciate continuano a suonare. Con la regione di loop attiva, va in loop. I flussi a pattern e semplice tornano all'inizio alla fine del brano, come FL Studio.
 
 ## Correlati
 

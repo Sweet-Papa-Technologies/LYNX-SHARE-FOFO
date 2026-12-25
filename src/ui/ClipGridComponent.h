@@ -9,6 +9,7 @@
 namespace lynx
 {
 class AudioEngine;
+struct Song;
 enum class RemoteAction : std::uint8_t;
 class SessionMixerComponent;
 
@@ -33,14 +34,23 @@ void addClipGridMixerViewItems (juce::Component& grid, juce::PopupMenu& menu);
 juce::PopupMenu clipGridSlotMenu (juce::Component& grid, int track, int scene);
 // A clip dragged out of a slot (the Playlist takes it as a clip of its own): true and its slot when `description` is one.
 bool clipGridDrag (const juce::var& description, int& track, int& scene);
+// Round 190rw (Q1): the slot still holds the clip that was dragged out of it (its uid is in the description); false
+// when the song was replaced meanwhile (undo, an Online Session guest, Remote Control...) and another clip, or none, is
+// there now. A description without a uid holds.
+bool clipGridDragHolds (const Song& song, const juce::var& description);
 // The grid's selected track and scene ({ 0, 0 } before any click).
 std::pair<int, int> clipGridSelection (juce::Component& grid);
+// Hotfix 0.1.31.1 (Live: one selected track for the Session and the Arrangement): the track chosen in the Arrangement
+// becomes the grid's selected track, as a click on its column title (the pick listener hears GridPick::select, so the
+// Device View shows that track's devices)
+void selectClipGridTrack (juce::Component& grid, int track);
 // round 190lr (DL-109): the tracks selected together with Shift / Ctrl+click on their titles (one: the selected track)
 std::vector<int> clipGridSelectedTracks (juce::Component& grid);
 void clipGridSelectTracksForSnapshot (juce::Component& grid, std::vector<int> tracks);
 // Round 190dr: the Session mixer under the slots (ui/SessionMixer.h), and the column a dragged device would land in
 // (-1: none), for --liveshot190dr.
 SessionMixerComponent* clipGridMixer (juce::Component& grid);
+void syncClipGridMixerForSnapshot (juce::Component& grid); // (round 190ou: the Session mixer's columns, as the grid's timer sets them)
 void setClipGridDeviceDropForSnapshot (juce::Component& grid, int track);
 
 // Round 190ef (docs/analise/REA_rodada190ef.md): the reference's View › "Scene Tempo And Time Signature" (a preference,
@@ -49,6 +59,7 @@ void setClipGridDeviceDropForSnapshot (juce::Component& grid, int track);
 bool& clipGridSceneTempoShown();
 // Round 190ld: Live's scene-launch preferences (Main track menu): select the next scene on launch, record on launch (DL-36)
 bool& clipGridSelectNextOnLaunch();
+bool& clipGridSelectOnLaunch(); // round 190ta: Live's clip menu "Select on Launch (Pref)"
 bool& clipGridRecordOnSceneLaunch();
 // Round 190ig: View › "Classic LYNX look for the clip grid" (a preference, off by default: the grid takes Live's look in the
 // Clip-launch layout; on: round 181a's look); refreshClipGrid after a change.
@@ -98,6 +109,8 @@ int captureClipGridScene (juce::Component& grid, int scene, const std::vector<in
 // Is `component` the clip grid or inside it? (the Playlist starts a clip's drag out over it)
 bool isClipGrid (const juce::Component* component);
 // A Playlist clip dragged out of the Playlist (index into the current playlist): its drag description, and back.
-juce::String playlistClipDragDescription (int index);
+juce::String playlistClipDragDescription (int index, std::uint64_t uid = 0);
 bool playlistClipDrag (const juce::var& description, int& index);
+// Round 190rw (Q1): the Playlist clip at the description's index is still the one dragged (by uid; true without one)
+bool playlistClipDragHolds (const Song& song, const juce::var& description);
 } // namespace lynx

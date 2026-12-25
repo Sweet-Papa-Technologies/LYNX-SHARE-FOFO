@@ -137,6 +137,12 @@ int compare (const Version& a, const Version& b)
     return a.pre.size() == b.pre.size() ? 0 : (a.pre.size() < b.pre.size() ? -1 : 1);
 }
 
+std::string releaseTag (const std::string& version, const std::string& stage)
+{
+    const auto v = trim (version);
+    return "v" + v + (stage.empty() ? std::string() : "-" + stage);
+}
+
 // ================================================================================================================
 // a small JSON reader (enough for GitHub's answers)
 // ================================================================================================================
@@ -588,16 +594,17 @@ Method methodFor (Flavour f)
     return Method::none;
 }
 
-int assetFor (Flavour f, const std::vector<Asset>& assets)
+int assetFor (Flavour f, const std::vector<Asset>& assets, const char* linuxArch)
 {
-    const char* suffix = nullptr;
+    const std::string arch = linuxArch != nullptr ? linuxArch : "x86_64";
+    std::string suffix;
     switch (f)
     {
         case Flavour::windowsInstaller: suffix = "-setup-x64.exe"; break;
         case Flavour::windowsPortable: suffix = "-windows-x64.zip"; break;
         case Flavour::macos: suffix = ".dmg"; break;
-        case Flavour::linuxAppImage: suffix = "-x86_64.AppImage"; break;
-        case Flavour::linuxTarball: suffix = "-linux-x86_64.tar.gz"; break;
+        case Flavour::linuxAppImage: suffix = "-" + arch + ".AppImage"; break;
+        case Flavour::linuxTarball: suffix = "-linux-" + arch + ".tar.gz"; break;
         case Flavour::store:
         case Flavour::unknown: return -1;
     }
@@ -1056,6 +1063,26 @@ std::string formatInstalling (const InstallingNote& note)
     return out + "version=" + note.version + "\n"; // (last: see the header)
 }
 
+const std::vector<InstallEntry>& installEntries()
+{
+    static const std::vector<InstallEntry> entries {
+        { "licenses", "0.1.30" },           // third-party licence texts (round 190nk)
+        { "installed-files.txt", "0.1.31" } // the installer's own list of what it wrote (round 190nr)
+    };
+    return entries;
+}
+
+std::vector<std::string> entriesNewerThan (const Version& installed)
+{
+    std::vector<std::string> out;
+    if (! installed.valid)
+        return out;
+    for (const auto& e : installEntries())
+        if (compare (installed, parseVersion (e.since)) < 0)
+            out.emplace_back (e.name);
+    return out;
+}
+
 InstallingNote parseInstalling (const std::string& text)
 {
     InstallingNote note;
@@ -1075,6 +1102,58 @@ InstallingNote parseInstalling (const std::string& text)
             note.rollback = value == "1";
     }
     return note;
+}
+
+std::string formatAppImageNote (const AppImageNote& note)
+{
+    return "version=" + note.version + "\nfrom=" + note.from + "\nrollback=" + std::string (note.rollback ? "1" : "0") + "\nold=" + note.oldCopy + "\n";
+}
+
+AppImageNote parseAppImageNote (const std::string& text)
+{
+    AppImageNote note;
+    std::istringstream in (text);
+    std::string line;
+    while (std::getline (in, line))
+    {
+        const auto eq = line.find ('=');
+        if (eq == std::string::npos)
+            continue;
+        const auto key = trim (line.substr (0, eq));
+        auto value = line.substr (eq + 1);
+        if (! value.empty() && value.back() == '\r')
+            value.pop_back();
+        if (key == "version")
+            note.version = trim (value);
+        else if (key == "from")
+            note.from = trim (value);
+        else if (key == "rollback")
+            note.rollback = trim (value) == "1";
+        else if (key == "old")
+            note.oldCopy = value; // (a path: its spaces are kept)
+    }
+    return note;
+}
+
+AppImageNoteUse appImageNoteUse (const AppImageNote& note, const Version& running)
+{
+    const auto version = parseVersion (note.version), from = parseVersion (note.from);
+    if (! version.valid || ! running.valid)
+        return AppImageNoteUse::drop;
+    if (compare (running, version) == 0)
+        return AppImageNoteUse::show;
+    if (from.valid && compare (running, from) == 0)
+        return AppImageNoteUse::keep;
+    return AppImageNoteUse::drop;
+}
+
+std::string appImageOldCopy (bool byTool, const std::string& current, const std::string& downloaded)
+{
+    if (current.empty())
+        return {};
+    if (byTool)
+        return current + ".zs-old";
+    return downloaded == current ? std::string() : current;
 }
 
 bool cacheFresh (std::int64_t lastCheckMs, std::int64_t nowMs)

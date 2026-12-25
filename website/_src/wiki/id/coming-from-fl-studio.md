@@ -1,9 +1,22 @@
 ---
-source: 3bf7e0c0ab
+source: aa0e682efd
 ---
 LYNX SHARE mempertahankan alur kerja yang sudah kamu kenal: Channel Rack, pattern, Playlist, dan Mixer, dengan tombol yang sama. Program ini membuka proyek `.flp` secara langsung dan bisa menulisnya kembali.
 
 LYNX SHARE adalah program independen. Program ini tidak berafiliasi dengan, didukung, atau disponsori oleh Image-Line, dan tidak berisi kode Image-Line. FL Studio adalah merek dagang terdaftar milik Image-Line Software.
+
+## Langkah pertamamu
+
+1. **Pilih tata letak.** Saat LYNX SHARE pertama kali dijalankan, sebuah kartu sambutan menanyakan dari mana kamu datang. Klik `FL Studio`: kamu mendapat tata letak Pattern, yang bawaan, dengan Channel Rack, Piano roll, Playlist, dan Mixer. Tombol Lewati di kartu itu melakukan hal yang sama.
+2. **Buka proyek.** Buka salah satu proyek `.flp`-mu (di bawah), atau klik step di Channel Rack untuk membuat beat.
+3. **Temukan plugin-mu.** LYNX SHARE memindai folder plugin yang umum di latar belakang. Untuk folder milikmu sendiri, buka `Opsi › Pengelola plugin...`, klik `Folder plugin...`, tambahkan folder itu, lalu klik `Cari plugin baru`.
+
+Yang berbeda dari FL Studio:
+
+- Plugin bawaan FL Studio dimainkan di engine yang dibuat ulang LYNX SHARE, masing-masing dengan tingkat kualitas (di bawah). FL Studio sendiri tidak diperlukan untuk membuka `.flp`.
+- Tambahan khas LYNX SHARE yang mengubah fungsi tombol, klik, atau file mati sampai kamu menyalakannya di `Opsi › Ekstra LYNX...`; yang hanya mengubah tampilan menyala, dan tombol **Sama seperti FL** di halaman mematikan semuanya.
+- Dua tata letak lain bekerja di proyek yang sama: Clip-launch (kisi klip dengan scene) dan Sederhana (satu jendela dengan track, loop, dan perekaman cepat).
+- [Sesi online](/learn/online-session/) menempatkan sampai 4 orang dalam satu proyek, secara langsung.
 
 ## Membuka proyek .flp
 
@@ -22,9 +35,9 @@ LYNX SHARE adalah program independen. Program ini tidak berafiliasi dengan, didu
 | Browser | `Alt+F8` |
 | Mode Pattern / Song | `L` |
 | Urungkan | `Ctrl+Z` mengurungkan, atau mengulangi setelah sebuah urungkan. `Ctrl+Alt+Z` mengurungkan mundur |
-| Simpan versi baru | `Ctrl+Alt+S` |
+| Simpan versi baru | `Ctrl+N` (seperti di FL Studio) atau `Ctrl+Alt+S` |
 | Ekspor | `Ctrl+R`, MP3 di `Ctrl+Shift+R`, MIDI di `Ctrl+Shift+M` |
-| Insert, send, dan sidechain Mixer | Sama, dengan 10 slot efek per insert |
+| Insert, send, dan sidechain Mixer | Sama, dengan hingga 25 slot efek per insert (bawaan 10) |
 | Fruity Wrapper | Plugin pihak ketiga di-host langsung, lihat [Plugin pihak ketiga](/wiki/plugins/) |
 | Generator dan efek bawaan FL | Dimainkan di engine yang dibuat ulang LYNX SHARE, lihat di bawah |
 | File proyek `.flp` | File proyek `.lynx` |
@@ -56,9 +69,9 @@ Tingkat setiap engine, dan apa yang masih kurang dari masing-masing, ada di [PLU
 Membuka `.flp` bisa dilakukan tanpa FL Studio terpasang. Instalasi di komputer yang sama menambah dua hal:
 
 - Sample pabrikan FL Studio dan database plugin-nya, sehingga sample dan plugin ditemukan tanpa pemindaian.
-- Gelombang, sample, impulse, dan tabel bawaan yang dibutuhkan sebagian engine (FL Keys, Soundgoodizer, Maximus, dan yang lain yang bertanda belati di PLUGINS.md). Semuanya dibaca dari instalasimu saat dijalankan dan tidak disertakan dengan LYNX SHARE.
+- Gelombang, sample, impulse, dan tabel bawaan yang dibutuhkan sebagian engine (FL Keys, Soundgoodizer, Maximus, dan yang lain yang bertanda belati di PLUGINS.md). Semuanya dibaca dari instalasimu saat dijalankan dan tidak disertakan dengan LYNX SHARE. Tanpa FL Studio, engine ini memainkan set data milik LYNX SHARE sendiri (FL Keys memainkan "Rhodes", "Grand Piano", dan "Roto Organ" miliknya sendiri), jadi suaranya mirip dengan aslinya tetapi tidak sama. Preset pabrikan FL Studio, "mda Piano" milik FL Keys, tipe kompresor rack di Harmless dan Harmor, serta preset A sampai D milik Soundgoodizer tetap memerlukan instalasinya.
 
-Di Linux, LYNX SHARE mencari FL Studio Windows di bawah Wine. Di macOS, app bundle-nya dicari, tetapi ini belum dites.
+Di Linux, LYNX SHARE mencari FL Studio Windows di bawah Wine. Di macOS, app bundle-nya dicari, tetapi ini belum dites. Jika instalasimu tidak ditemukan, misalnya di drive Windows yang di-mount di Linux, pilih foldernya di `Folder FL Studio` pada `Opsi › Pengaturan file (folder pencarian)...`.
 
 ## Ekspor kembali ke .flp
 
@@ -79,7 +92,7 @@ File itu adalah proyek FL Studio 2026. Sampler, clip audio, generator dan efek b
 ## Baik diketahui
 
 - Paket FLEX dienkripsi dan tidak pernah dibuka. Channel FLEX mendapat patch synth yang dipilih berdasarkan nama preset-nya.
-- Modulator dilewati dalam ekspor `.flp`, dan laporan ekspor menyebutkannya.
+- Pada ekspor `.flp`, modulator yang mengikuti posisi lagu menjadi clip otomasi (LFO yang tersinkron menjadi LFO clip milik FL Studio). Follower, envelope, keytrack, dan velocity dilewati, dan laporan ekspor menyebutkannya.
 - Laporan impor mencantumkan apa yang diperkirakan oleh synth bawaan, apa yang tidak punya padanan, plugin mana yang ditemukan atau belum terpasang, efek mana yang dilewati atau hanya sebagian direproduksi, dan berapa banyak sample yang hilang.
 - Efek pihak ketiga yang belum terpasang diganti dengan efek LYNX SHARE yang berperan sama. Aslinya tetap ada di proyek.
 
@@ -90,3 +103,4 @@ File itu adalah proyek FL Studio 2026. Sampler, clip audio, generator dan efek b
 - [Format file](/wiki/file-formats/)
 - [Pintasan](/wiki/shortcuts/)
 - [Yang hanya dilakukan LYNX SHARE dengan pengaturan FL](/why/#fl-settings)
+- [Belajar: tutorial](/learn/)

@@ -1,9 +1,12 @@
 #include "core/FlControlMenus.h"
 #include "core/MixerOps.h"
 #include "core/PlaylistOps.h"
+#include "core/TrackClips.h"
 #include "core/QuickRender.h"
+#include "core/FadeDefaults.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <limits>
 
@@ -323,7 +326,7 @@ bool merge (Song& song, int source, MergeMode mode, std::int64_t at)
                 m.tick += length;
     }
     else if (mode == MergeMode::replace)
-        clearRange (song.playlist, at, at + length);
+        clearRange (song.playlist.edit(), at, at + length);
 
     for (auto c : incoming)
     {
@@ -346,13 +349,18 @@ void move (Song& song, int from, int to)
     song.arrangements.erase (song.arrangements.begin() + from);
     song.arrangements.insert (song.arrangements.begin() + to, std::move (item));
 
-    auto& cur = song.currentArrangement;
-    if (cur == from)
-        cur = to;
-    else if (from < cur && to >= cur)
-        --cur;
-    else if (from > cur && to <= cur)
-        ++cur;
+    const auto follow = [from, to] (int& cur) {
+        if (cur == from)
+            cur = to;
+        else if (from < cur && to >= cur)
+            --cur;
+        else if (from > cur && to <= cur)
+            ++cur;
+    };
+    follow (song.currentArrangement);
+    for (auto& t : song.playlistTracks) // round 190pe: track versions belong to their arrangement
+        if (! t.versions.empty())
+            follow (t.versionArrangement);
 }
 
 void rename (Song& song, int index, const std::string& name)
@@ -376,6 +384,9 @@ int duplicate (Song& song, int index)
     song.arrangements.insert (song.arrangements.begin() + index + 1, std::move (copy));
     if (song.currentArrangement > index)
         ++song.currentArrangement;
+    for (auto& t : song.playlistTracks) // round 190pe: track versions belong to their arrangement (not to the copy)
+        if (! t.versions.empty() && t.versionArrangement > index)
+            ++t.versionArrangement;
     return index + 1;
 }
 } // namespace lynx::arrangeops
@@ -477,6 +488,8 @@ bool makeInstrumentTrack (Song& song, int track, int channel)
     if (mixer <= 0)
         return false;
     auto* t = trackAt (song, track);
+    if (t->mode != PlaylistTrackMode::instrument) // round 190ne: a new instrument track takes the layout's "Clips own their notes"
+        t->ownClips = trackclips::defaultOn();
     t->mode = PlaylistTrackMode::instrument;
     t->channel = channel;
     t->mixerTrack = mixer;
@@ -517,7 +530,9 @@ int addMixerTrack (Song& song)
     // inserts reserved for another participant are added as plain inserts and skipped (Song::claimFreeInsert's rule)
     while (true)
     {
-        song.mixer.emplace_back().name = "Insert " + std::to_string (song.mixer.size());
+        auto& added = song.mixer.emplace_back();
+        added.name = "Insert " + std::to_string (song.mixer.size() - 1);
+        mixerops::giveNewTrackSlots (added); // (FL 2026.2's "Number of effect slots on new mixer tracks", round 190qf)
         if (const auto t = (int) song.mixer.size() - 1; ! song.session.reservedForOther (true, t))
             return t;
     }
@@ -568,6 +583,54 @@ bool linkToMixerTrack (Song& song, int track, int mixer)
             onTrack.push_back (i);
     followAudioTracks (song, onTrack);
     return true;
+}
+
+LinkedNames linkedNames (const Song& song)
+{
+    LinkedNames n;
+    for (int t = 0; t < (int) song.playlistTracks.size(); ++t)
+    {
+        const auto& pt = song.playlistTracks[(std::size_t) t];
+        if (pt.mode != PlaylistTrackMode::audio || pt.mixerTrack <= 0 || pt.mixerTrack >= (int) song.mixer.size())
+            continue;
+        const auto& mt = song.mixer[(std::size_t) pt.mixerTrack];
+        n.pairs.push_back ({ t, pt.mixerTrack, pt.name, pt.colour, mt.name, mt.colour });
+    }
+    return n;
+}
+
+int followLinkedNames (Song& song, const LinkedNames& before)
+{
+    int changed = 0;
+    for (const auto& p : before.pairs)
+    {
+        if (p.track >= (int) song.playlistTracks.size() || p.mixer >= (int) song.mixer.size())
+            continue;
+        auto& t = song.playlistTracks[(std::size_t) p.track];
+        if (t.mode != PlaylistTrackMode::audio || t.mixerTrack != p.mixer)
+            continue; // (unlinked or relinked by the edit: the link itself set both)
+        // (round 190sz: the insert is read through the const view and written only when it follows the track: this runs
+        // after every edit, and the mixer is shared with the undo history until it changes, core/CowVector.h)
+        const auto& seen = std::as_const (song.mixer)[(std::size_t) p.mixer];
+        const auto trackChanged = t.name != p.trackName || t.colour != p.trackColour;
+        const auto insertChanged = seen.name != p.insertName || seen.colour != p.insertColour;
+        if (trackChanged && ! insertChanged)
+        {
+            auto& m = song.mixer[(std::size_t) p.mixer];
+            // FUN_012e6010: the mixer track takes the track's colour and name (an unnamed track: FL's empty mixer name)
+            m.colour = t.colour;
+            m.name = t.name.empty() ? "Insert " + std::to_string (p.mixer) : t.name;
+            ++changed;
+        }
+        else if (insertChanged && ! trackChanged)
+        {
+            // FUN_012be6f0: the linked Playlist track takes the mixer track's name and colour
+            t.colour = seen.colour;
+            t.name = hasOwnName (song, p.mixer) ? seen.name : std::string();
+            ++changed;
+        }
+    }
+    return changed;
 }
 
 int assignAudioTracks (Song& song, const std::vector<int>& tracks, int mixer)
@@ -749,6 +812,43 @@ std::string describe (const Song& song, int track)
     return {};
 }
 
+RouteSummary routeSummary (const Song& song, int track)
+{
+    RouteSummary r;
+    const auto channelCount = song.channels.size();
+    std::vector<char> plays (channelCount, 0), patternSeen (song.patterns.size(), 0);
+    for (const auto& c : song.playlist)
+    {
+        if (c.track != track)
+            continue;
+        if (c.kind == ClipKind::audio)
+        {
+            r.clips = true;
+            if (c.channel >= 0 && (std::size_t) c.channel < channelCount)
+                plays[(std::size_t) c.channel] = 1;
+        }
+        else if (c.kind == ClipKind::pattern)
+        {
+            r.clips = true;
+            if (c.pattern < 0 || (std::size_t) c.pattern >= song.patterns.size() || patternSeen[(std::size_t) c.pattern])
+                continue;
+            patternSeen[(std::size_t) c.pattern] = 1;
+            for (const auto& n : song.patterns[(std::size_t) c.pattern].notes)
+                if (n.channel >= 0 && (std::size_t) n.channel < channelCount)
+                    plays[(std::size_t) n.channel] = 1;
+        }
+    }
+    for (std::size_t ch = 0; ch < channelCount; ++ch)
+        if (plays[ch])
+        {
+            r.channels.push_back ((int) ch);
+            r.inserts.push_back (std::max (0, song.channels[ch].mixerTrack));
+        }
+    std::sort (r.inserts.begin(), r.inserts.end());
+    r.inserts.erase (std::unique (r.inserts.begin(), r.inserts.end()), r.inserts.end());
+    return r;
+}
+
 int armableInsert (const Song& song, int track)
 {
     if (track < 0 || track >= (int) song.playlistTracks.size())
@@ -903,6 +1003,7 @@ bool dropOnHeader (Song& song, int track, const std::string& path, const std::st
         clip.track = track;
         clip.start = 0;
         clip.length = std::max<std::int64_t> (1, lengthTicks);
+        fadedefaults::onImported (clip, song.bpm); // round 190tr (#349, off by default)
         song.playlist.push_back (clip);
         followAudioTracks (song, { (int) song.playlist.size() - 1 });
     };
@@ -1012,6 +1113,43 @@ void loadSampleInto (ChannelDef& channel, const std::string& path, const std::st
     // FL's General › "Auto name channels" (round 190bx): off = a channel that has a name keeps it
     if (autoName || channel.name.empty())
         channel.name = name;
+}
+
+bool replaceClipSample (Song& song, int clip, const std::string& path, const std::string& name, std::int64_t oldTicks,
+                        std::int64_t newTicks, bool autoName)
+{
+    if (clip < 0 || clip >= (int) song.playlist.size() || path.empty())
+        return false;
+    const auto index = song.playlist[(std::size_t) clip].channel;
+    if (song.playlist[(std::size_t) clip].kind != ClipKind::audio || index < 0 || index >= (int) song.channels.size())
+        return false;
+    auto& channel = song.channels[(std::size_t) index];
+    if (channel.instrument != InstrumentKind::audioClip)
+        return false;
+    loadSampleInto (channel, path, name, autoName);
+    channel.zones.clear();
+    channel.sampler.slices.clear();
+    channel.sampler.loopStart = channel.sampler.loopEnd = -1;
+    channel.sampler.warp.clear();
+    channel.sampler.stretchBeats = 0.0f;
+    channel.sampler.stretchMul = 0;
+    if (oldTicks <= 0 || newTicks <= 0)
+        return true;
+    song.forEachClipList ([&] (std::vector<Clip>& clips) {
+        for (auto& c : clips)
+        {
+            if (c.kind != ClipKind::audio || c.channel != index || c.offset != 0 || std::abs (c.offsetFraction) > 1.0e-3f)
+                continue;
+            const auto stretch = c.stretch > 0.0 ? c.stretch : 1.0;
+            const auto whole = (double) oldTicks * stretch;
+            if (std::abs ((double) c.length - whole) > std::max (1.0, whole * 0.002)) // (a trimmed clip keeps its length)
+                continue;
+            c.length = std::max<std::int64_t> (1, (std::int64_t) std::llround ((double) newTicks * stretch));
+            c.fadeIn = std::min (c.fadeIn, c.length);
+            c.fadeOut = std::min (c.fadeOut, c.length - c.fadeIn);
+        }
+    });
+    return true;
 }
 } // namespace lynx::audioclips
 
@@ -1511,6 +1649,34 @@ int linkedInsertOf (const Song& song, int track)
     return -1;
 }
 
+std::vector<int> otherInsertsOnTrack (const Song& song, int track, int insert)
+{
+    std::vector<int> out;
+    const auto add = [&] (int channel) {
+        if (channel < 0 || channel >= (int) song.channels.size())
+            return;
+        const auto m = song.channels[(std::size_t) channel].mixerTrack;
+        if (m != insert && std::find (out.begin(), out.end(), m) == out.end())
+            out.push_back (m);
+    };
+    std::vector<char> seen (song.patterns.size(), 0);
+    for (const auto& clip : song.playlist)
+    {
+        if (clip.track != track || clip.length <= 0)
+            continue;
+        if (clip.kind == ClipKind::audio)
+            add (clip.channel);
+        else if (clip.kind == ClipKind::pattern && clip.pattern >= 0 && clip.pattern < (int) song.patterns.size() && ! seen[(std::size_t) clip.pattern])
+        {
+            seen[(std::size_t) clip.pattern] = 1;
+            for (const auto& n : song.patterns[(std::size_t) clip.pattern].notes)
+                add (n.channel);
+        }
+    }
+    std::sort (out.begin(), out.end());
+    return out;
+}
+
 bool isNeutral (const Song& song, int mixer)
 {
     if (! validInsert (song, mixer))
@@ -1604,9 +1770,30 @@ Snapshot snapshot (const Song& song)
         {
             const auto& pt = song.playlistTracks[(std::size_t) t];
             const auto& mt = song.mixer[(std::size_t) m];
-            s.pairs.push_back ({ t, m, pt.name, pt.colour, mt.name, mt.colour });
+            s.pairs.push_back ({ t, m, pt.name, pt.colour, mt.name, mt.colour, pt.muted, mt.muted });
         }
     return s;
+}
+
+int followMutes (Song& song, const Snapshot& before)
+{
+    if (! song.linkTracksToMixer || ! before.on)
+        return 0;
+    int followed = 0;
+    for (const auto& p : before.pairs)
+    {
+        if (linkedInsertOf (song, p.track) != p.mixer || ! validInsert (song, p.mixer))
+            continue; // (unlinked or relinked by the edit)
+        // (read through the const views: this runs after every edit and the vectors are shared with the undo history)
+        const auto insertMuted = std::as_const (song.mixer)[(std::size_t) p.mixer].muted;
+        const auto trackMuted = std::as_const (song.playlistTracks)[(std::size_t) p.track].muted;
+        if (insertMuted != p.insertMuted && trackMuted == p.trackMuted && trackMuted != insertMuted)
+        {
+            song.playlistTracks[(std::size_t) p.track].muted = insertMuted;
+            ++followed;
+        }
+    }
+    return followed;
 }
 
 int followNewContent (Song& song, const Snapshot& before)
@@ -1662,6 +1849,27 @@ int followNewContent (Song& song, const Snapshot& before)
             ++linked;
     }
     return linked;
+}
+
+int matchLinkedColours (Song& song)
+{
+    if (! song.linkTracksToMixer)
+        return 0;
+    int changed = 0;
+    for (int t = 0; t < (int) song.playlistTracks.size(); ++t)
+        if (const auto m = linkedInsertOf (song, t); validInsert (song, m))
+        {
+            auto& track = song.playlistTracks[(std::size_t) t];
+            auto& insert = song.mixer[(std::size_t) m];
+            if (track.colour == insert.colour || (track.colour != 0 && insert.colour != 0))
+                continue;
+            if (track.colour == 0)
+                track.colour = insert.colour;
+            else
+                insert.colour = track.colour;
+            ++changed;
+        }
+    return changed;
 }
 
 int pairedTakeTrack (const Song& song, int insert)

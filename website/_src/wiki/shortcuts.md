@@ -1,13 +1,13 @@
 ---
 title: Shortcuts
-summary: The default keyboard shortcuts of LYNX SHARE 0.1.26, by window.
+summary: The default keyboard shortcuts of LYNX SHARE 0.1.33, by window.
 status: full
 ---
 ![The Manage shortcuts window: a searchable list of actions with the keys of each](/assets/img/wiki/shortcuts.webp)
 
-These are the default keys in 0.1.26 alpha. `Help › Shortcuts` (`F1`) shows the shortcut sheet inside the app. `Options › Manage shortcuts...` opens the editor in the picture, where you change them.
+These are the default keys in 0.1.33 alpha. `Help › Shortcuts` (`F1`) shows the shortcut sheet inside the app. `Options › Manage shortcuts...` opens the editor in the picture, where you change them.
 
-> On macOS the app shows the keys with Mac names: Ctrl is shown as ⌘ and Alt as ⌥.
+> On macOS the app shows the keys with Mac names: Ctrl is shown as ⌘ and Alt as ⌥, in menus, hints, tooltips and search boxes alike. A text that names a shortcut shows the keys you set yourself.
 
 ## Change a shortcut
 
@@ -18,6 +18,16 @@ These are the default keys in 0.1.26 alpha. `Help › Shortcuts` (`F1`) shows th
 5. If the keys are already used in the same place, a message names the other action and lets you move them.
 
 `Remove` clears the keys of the action. `Reset to default` restores one action and `Reset all...` restores every one. Your changes are saved in `keys.json` in the settings folder (`%APPDATA%\LYNX` on Windows, `~/Library/Application Support/LYNX` on macOS, `~/.config/LYNX` on Linux). `Open keys.json` opens that file.
+
+## Keys your system keeps
+
+LYNX SHARE leaves the keys of macOS, GNOME and KDE Plasma to the system. Where the system takes one of FL Studio's keys, the action gets another one, the key of FL Studio for Mac where it has its own. Windows keeps every FL Studio key. Keys you set yourself stay yours, and `Manage shortcuts` warns before you give an action a key the system keeps.
+
+| System | What changes |
+|---|---|
+| macOS | Quick quantize `⌥⌘Q` (Piano roll and Playlist), Stop sound `⇧⌘H`, Play or pause `⇧⌘Space`, Undo history `⌥⇧⌘H`, Export › Master `⌥⇧⌘M`. Metronome and the Piano roll's Import MIDI have no key. `⌘Q`, `⌘H`, `⌘M`, `⌘W`, `⌘Space` and `⌃⌘F` do what macOS does |
+| GNOME | Browser `Shift+Alt+F8`, Touch keyboard `Shift+Alt+F7`. Capture MIDI has no key |
+| KDE Plasma | `Ctrl+Shift+F4` (next empty pattern, without naming), `Ctrl+Shift+F12` (close all windows except the focused one) and `Ctrl+Shift+Alt+L` (detail view) replace `Ctrl+F4`, `Ctrl+F12` and `Ctrl+Alt+L` |
 
 ## Transport and recording
 
@@ -44,11 +54,11 @@ Some of these keys do something else inside an editor that has focus. In the Pia
 
 | Key | What it does |
 |---|---|
-| `Ctrl+N` | New project |
+| `Ctrl+N` | Save new version in the Pattern layout (as in FL Studio); New project in the Clip-launch and Simple layouts |
 | `Ctrl+O` | Open project |
 | `Ctrl+S` | Save |
 | `Ctrl+Shift+S` | Save as |
-| `Ctrl+Alt+S` | Save new version |
+| `Ctrl+Alt+S` | Save new version (every layout) |
 | `Ctrl+R` | Export audio |
 | `Ctrl+Shift+R` | Export an MP3 file |
 | `Ctrl+Shift+M` | Export a MIDI file |
@@ -57,6 +67,7 @@ Some of these keys do something else inside an editor that has focus. In the Pia
 | `Ctrl+Y` or `Ctrl+Shift+Z` | Redo |
 | `Ctrl+Alt+H` | Undo history |
 | `Ctrl+F` | Search the Browser |
+| `Alt+F4` | Exit, asking to save the changes first (FL Studio's Close FL Studio). In a plugin or tool window it closes that window |
 
 ## Windows
 
@@ -81,7 +92,7 @@ Some of these keys do something else inside an editor that has focus. In the Pia
 
 ## Clip View and Device View
 
-These keys work in the Clip-launch workflow only.
+These keys work in the Clip-launch layout only.
 
 | Key | What it does |
 |---|---|
@@ -101,7 +112,7 @@ These keys work in the Clip-launch workflow only.
 | `F4` | Next empty pattern, and name it |
 | `Ctrl+F4` | Next empty pattern, without naming |
 | `Shift+F4` | First empty pattern, and name it |
-| `F2` | Rename and colour the pattern |
+| `F2` | Rename and color the pattern |
 | `Ctrl+Shift+C` | Clone the pattern |
 | `Ctrl+Shift+Ins` | Insert an empty pattern before the current one |
 | `Ctrl+Shift+Del` | Delete the pattern |
@@ -120,7 +131,7 @@ These keys work in the Clip-launch workflow only.
 | `Alt+C` | Clone the selected channels |
 | `Alt+Del` | Delete the selected channels |
 | `Alt+G` | Group the selected channels |
-| `Ctrl+L` | Send the selected channels to free Mixer inserts |
+| `Ctrl+L` | Route to free mixer track (the selected channels get free Mixer inserts) |
 | `Ctrl+K` | Step graph lanes on or off |
 | `1` to `0` | Mute or unmute channels 1 to 10 |
 | `Ctrl+1` to `Ctrl+0` | Solo channels 1 to 10 |
@@ -138,24 +149,25 @@ These keys work in the Clip-launch workflow only.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy, cut, paste |
 | `Ctrl+B` | Duplicate |
 | `Del` | Delete the selection |
-| `Up` / `Down` | Move the selection a semitone |
+| `Shift+Up` / `Shift+Down` | Move the selection a semitone |
 | `Ctrl+Up` / `Ctrl+Down` | Move the selection an octave |
-| `Left` / `Right` | Move the selection one grid step |
+| `Shift+Left` / `Shift+Right` | Move the selection one grid step |
+| `Up` / `Down` / `Left` / `Right` | Scroll the view. With the LYNX extra `Arrow keys move the selection without Shift (LYNX)`, and in the Clip-launch and Simple layouts, they move the selection |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Rotate the notes within the bar |
 | `Backspace` | Snap off or on |
-| `Ctrl+Q` | Quick quantize (starts and lengths) |
+| `Ctrl+Q` | Quick quantize (starts and lengths). `⌥⌘Q` on macOS |
 | `Shift+Q` | Quantize starts |
 | `Ctrl+U` | Chop to the grid |
 | `Ctrl+G` | Join touching notes |
 | `Ctrl+L` | Legato |
-| `Shift+D` | Shrink the notes to the grid |
+| `Shift+D` | Discard lengths: the notes lose their length (FL's step notes, drawn as pills) |
 | `Ctrl+P` | Porta on or off for the selection |
 | `Alt+M` / `Shift+Alt+M` | Mute, unmute the selection |
 | `Alt+V` | Ghost notes on or off |
 | `Shift+I` | Invert the selection |
 | `Shift+G` / `Alt+G` | Group, ungroup the selected notes |
-| `Alt+C` | Colour the selected notes with the note colour |
-| `Shift+C` | Select the notes of the same colour |
+| `Alt+C` | Color the selected notes with the note color |
+| `Shift+C` | Select the notes of the same color |
 | `Shift+N` | Chord stamp: none (single notes) |
 | `Ctrl+Ins` / `Ctrl+Del` | Insert, delete space (the time selection) |
 | `Ctrl+M` | Import a MIDI file |
@@ -164,7 +176,7 @@ These keys work in the Clip-launch workflow only.
 | `Shift+1` / `Shift+2` / `Shift+3` | Zoom to 1, 4, 16 bars |
 | `Shift+4` | Zoom to show everything |
 | `Shift+5` | Zoom to the selection |
-| `Shift+0` | Centre the view on the playhead |
+| `Shift+0` | Center the view on the playhead |
 
 ### Note tools
 
@@ -175,7 +187,7 @@ Each key opens the dialog of one note tool in the Piano roll.
 | `Alt+A` | Arpeggiate |
 | `Alt+S` | Strum |
 | `Alt+Y` | Flip |
-| `Alt+R` | Randomise |
+| `Alt+R` | Randomize |
 | `Alt+X` | Scale levels |
 | `Alt+K` | Limit to a range |
 | `Alt+Q` | Quantize |
@@ -200,6 +212,8 @@ Each key opens the dialog of one note tool in the Piano roll.
 | `Shift+Del` | Delete the selected clips and close the gaps |
 | `Shift+Left` / `Shift+Right` | Move the selected clips one snap step left, right |
 | `Shift+Up` / `Shift+Down` | Move the selected clips one track up, down |
+| `Up` / `Down` | Scroll the view one track up, down |
+| `Alt+Up` / `Alt+Down` | Move the selected tracks up, down (scroll the view when no track is selected) |
 | `Alt+Left` / `Alt+Right` | Nudge the selected clips left, right by a fine step, without snap. `Shift+Alt` does the same |
 | `Ctrl+D` | Deselect clips and time |
 | `Shift+I` | Invert the selection |
@@ -213,11 +227,12 @@ Each key opens the dialog of one note tool in the Piano roll.
 | `Ctrl+Shift+G` | Merge similar pattern clips |
 | `Ctrl+Alt+G` | Merge automation clips |
 | `Ctrl+Shift+B` | Clone the selected Playlist tracks |
-| `Ctrl+Q` | Quantize the clips' starts |
+| `Ctrl+Q` | Quantize the clips' starts. `⌥⌘Q` on macOS |
 | `7` / `8` | Pitch the selected audio clips one semitone down, up |
 | `9` | Reverse the selected audio clips |
 | `Ctrl+Ins` / `Ctrl+Del` | Insert, remove the time selection's length on all tracks |
 | `Ctrl+Alt+Ins` | Slice the clips and insert space |
+| `Ins` | Slice the clip under the mouse at the nearest grid line |
 | `Ctrl+Alt+Home` | Resizing clips from the left, on or off |
 | `Ctrl+Left` / `Ctrl+Right` | Select the previous, next time |
 | `Ctrl+Enter` | Select time around the selection |
@@ -231,22 +246,23 @@ Each key opens the dialog of one note tool in the Piano roll.
 | `Shift+1` / `Shift+2` / `Shift+3` | Zoom to 1, 4, 16 bars |
 | `Shift+4` | Zoom to show everything |
 | `Shift+5` | Zoom to the selection |
-| `Shift+0` | Centre the view on the playhead |
+| `Shift+0` | Center the view on the playhead |
 
 ## Mixer
 
 | Key | What it does |
 |---|---|
 | `Alt+Left` / `Alt+Right` | Move the selected inserts left, right |
-| `F2` | Rename and colour the selected insert |
+| `F2` | Rename and color the selected insert |
 | `S` | Solo the selected inserts |
 | `Alt+S` | Solo the selected inserts with the inserts that feed them |
-| `Ctrl+L` | Link the selected channels to the selected insert |
-| `Ctrl+Shift+L` | Link the selected channels to inserts starting from the selected one |
+| `Ctrl+L` | Route selected channels to this track (the selected insert) |
+| `Ctrl+Shift+L` | Route selected channels starting from this track (the selected insert) |
 | `Alt+L` | Select the channels linked to the selected insert |
 | `Del` | Delete the selected inserts. LYNX SHARE asks first |
 | `Ctrl+E` | Open the audio editor |
 | `Shift+E` | Open the audio editor and record |
+| `Ctrl+Shift+S` | Save the selected insert's state as... (a mixer track state; outside the Mixer it is Save as) |
 | `Alt+R` | Render the armed inserts to wave files |
 | `Shift+Alt+R` | Render the selected inserts to wave files |
 
@@ -259,7 +275,9 @@ Each key opens the dialog of one note tool in the Piano roll.
 | `Enter` | Load the file into the selected channel |
 | `Left` | Close the folder, or go to the parent folder |
 | `Right` | Open the folder |
-| `F2` | Rename the selected plugin (Plugin database) |
+| `F2` / `Shift+F3` | Previous search match |
+| `F3` | Next search match |
+| `Ctrl+Up` | Close every folder |
 
 ## Good to know
 

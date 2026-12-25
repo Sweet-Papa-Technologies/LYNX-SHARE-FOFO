@@ -1,5 +1,7 @@
 #include "core/Performance.h"
 #include "core/NoteEdit.h"
+#include "core/Sections.h"
+#include "core/ChordLane.h"
 
 #include <algorithm>
 #include <cmath>
@@ -456,6 +458,7 @@ void Player::process (const Song& song, const std::vector<int>& zone, Live* live
             auto& v = virtuals[(std::size_t) numVirtual++];
             v.clip = clip;
             v.playlistIndex = (std::size_t) index;
+            v.pass = (std::int64_t) std::max (0.0, k);
             v.clip.start = (std::int64_t) std::llround (vs);
             v.clip.length = std::max<std::int64_t> (1, (std::int64_t) std::llround (ve) - v.clip.start);
             v.clip.offset = clip.offset + (std::int64_t) std::llround (vs - ws);
@@ -512,14 +515,14 @@ void Player::process (const Song& song, const std::vector<int>& zone, Live* live
 }
 
 void schedulePerformance (const Song& song, const Player& player, double clock, int numSamples, double tps, EventBuffer& out,
-                          const ScheduleIndex* index) noexcept
+                          const ScheduleIndex* index, bool fill) noexcept
 {
     if (player.virtualCount() == 0)
         return;
     for (int i = 0; i < player.virtualCount(); ++i)
     {
         const auto& v = player.virtualClip (i);
-        scheduleSingleClip (song, v.clip, v.playlistIndex, clock, numSamples, tps, out, index);
+        scheduleSingleClip (song, v.clip, v.playlistIndex, clock, numSamples, tps, out, index, v.pass, fill);
     }
     out.sortByOffset();
 }
@@ -578,7 +581,9 @@ void prepareForPerformance (Song& song, int count, std::int64_t spacing)
     count = std::clamp (count, 1, 256);
     spacing = std::max<std::int64_t> (1, spacing);
     const auto zone = (std::int64_t) count * spacing;
-    noteedit::insertTime (song.playlist, song.markers(), 0, zone);
+    noteedit::insertTime (song.playlist.edit(), song.markers(), 0, zone);
+    sections::insertTime (song.sections(), 0, zone); // (round 190ol: the Sections lane follows)
+    chordlane::insertTime (song.chords(), 0, zone);  // (round 190pf: the Chord lane too)
     for (int k = 0; k < count; ++k)
     {
         Marker m;

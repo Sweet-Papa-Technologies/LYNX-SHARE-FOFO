@@ -605,6 +605,46 @@ Shape make (Icon icon)
         case Icon::punchIn:
             polyline (st, { { 1.5f, 7.5f }, { 9.5f, 7.5f }, { 14.5f, 16.5f }, { 22.5f, 16.5f } });
             break;
+        case Icon::automationArm:
+            st.addEllipse (5.0f, 13.5f, 5.5f, 5.5f);
+            st.addEllipse (13.5f, 5.0f, 5.5f, 5.5f);
+            line (st, 9.5f, 14.5f, 14.5f, 9.5f);
+            break;
+        case Icon::reEnableAutomation:
+            fi.addTriangle (4.0f, 12.0f, 11.0f, 7.0f, 11.0f, 17.0f);
+            fi.addRectangle (10.0f, 10.8f, 9.0f, 2.4f);
+            break;
+        case Icon::overflow: // round 190qg: "»", two chevrons pointing right
+            polyline (st, { { 6.0f, 7.0f }, { 11.0f, 12.0f }, { 6.0f, 17.0f } });
+            polyline (st, { { 13.0f, 7.0f }, { 18.0f, 12.0f }, { 13.0f, 17.0f } });
+            break;
+        case Icon::pin: // round 190ss: a push pin, its head, the collar and the needle
+            st.addRoundedRectangle (8.5f, 3.5f, 7.0f, 7.0f, 2.0f);
+            line (st, 6.0f, 13.0f, 18.0f, 13.0f);
+            line (st, 9.5f, 10.5f, 8.0f, 13.0f);
+            line (st, 14.5f, 10.5f, 16.0f, 13.0f);
+            line (st, 12.0f, 13.0f, 12.0f, 20.5f);
+            break;
+        case Icon::locate: // round 190tc: an arrow pointing into a ring open on its left (where a target link's control is)
+        {
+            juce::Path ring;
+            ring.addCentredArc (14.0f, 12.0f, 7.0f, 7.0f, 0.0f, 0.75f, 5.53f, true);
+            st.addPath (ring);
+            line (st, 3.0f, 12.0f, 12.5f, 12.0f);
+            juce::Path head;
+            head.addTriangle (10.0f, 8.5f, 10.0f, 15.5f, 14.0f, 12.0f);
+            fi.addPath (head);
+            break;
+        }
+        case Icon::clock: // round 190ss: a dial with its two hands
+            st.addEllipse (3.5f, 3.5f, 17.0f, 17.0f);
+            line (st, 12.0f, 12.0f, 12.0f, 7.0f);
+            line (st, 12.0f, 12.0f, 15.5f, 14.0f);
+            break;
+        case Icon::search: // round 190on: a lens and its handle
+            st.addEllipse (4.0f, 4.0f, 12.0f, 12.0f);
+            line (st, 14.3f, 14.3f, 20.0f, 20.0f);
+            break;
         case Icon::punchOut:
             polyline (st, { { 1.5f, 16.5f }, { 9.5f, 16.5f }, { 14.5f, 7.5f }, { 22.5f, 7.5f } });
             break;
@@ -1109,6 +1149,8 @@ void IconButton::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu() && onRightClick != nullptr)
         return; // handled on mouse up, without pressing the button
+    if (e.mods.isMiddleButtonDown() && onMiddleClick != nullptr)
+        return; // (round 190ss: on mouse up too, without pressing the button)
 
     juce::Button::mouseDown (e);
 }
@@ -1119,6 +1161,12 @@ void IconButton::mouseUp (const juce::MouseEvent& e)
     {
         if (getLocalBounds().contains (e.getPosition()))
             onRightClick();
+        return;
+    }
+    if (e.mods.isMiddleButtonDown() && onMiddleClick != nullptr)
+    {
+        if (getLocalBounds().contains (e.getPosition()))
+            onMiddleClick();
         return;
     }
 
@@ -1228,10 +1276,14 @@ void IconButton::paintLook (juce::Graphics& g, bool highlighted, bool down)
     else if (look == Look::liveBox)
     {
         // Live 12.4 (CL-2, ref/live-session.png): #363636 boxes, hover #464646, pressed #1e1e1e, lit #ffad56
-        const juce::Colour rest { 0xff363636 }, over { 0xff464646 }, pressed { 0xff1e1e1e }, lit { 0xffffad56 };
+        // (round 190oa, capture 190oa L1: Re-Enable Automation lights red-orange #e76942; idle, its arrow is #696969)
+        const auto reEnable = icon == Icon::reEnableAutomation;
+        const juce::Colour rest { 0xff363636 }, over { 0xff464646 }, pressed { 0xff1e1e1e }, lit { reEnable ? 0xffe76942u : 0xffffad56u };
         g.setColour (down ? pressed : on ? lit : rest.interpolatedWith (over, h));
         g.fillRect (area);
-        fg = on && ! down ? juce::Colour (0xff070707) : juce::Colour (0xffb5b5b5).interpolatedWith (juce::Colours::white, h * 0.35f);
+        fg = on && ! down ? juce::Colour (0xff070707)
+             : reEnable   ? juce::Colour (0xff696969).interpolatedWith (juce::Colours::white, h * 0.35f)
+                          : juce::Colour (0xffb5b5b5).interpolatedWith (juce::Colours::white, h * 0.35f);
     }
     else if (look == Look::liveSelector)
     {
@@ -1268,7 +1320,7 @@ void IconButton::paintLook (juce::Graphics& g, bool highlighted, bool down)
     }
     g.setColour (fg);
     g.setFont (f);
-    g.drawFittedText (text, content.toNearestInt(), icon == Icon::none ? juce::Justification::centred : juce::Justification::centredLeft, 1, 0.8f);
+    g.drawFittedText (text, content.toNearestInt(), icon == Icon::none ? juce::Justification::centred : juce::Justification::centredLeft, 1, 1.0f);
 }
 
 // Round 190ki: whether the FL tiles' bodies come from the parent's atlas. LYNX_TILE_MODE=2: everywhere (opt-in on the
@@ -1387,9 +1439,10 @@ void IconButton::paintFlTile (juce::Graphics& g, bool highlighted, bool down)
     const auto enabled = isEnabled();
     const auto h = ! enabled ? 0.0f : isTimerRunning() ? hover : (highlighted ? 1.0f : 0.0f);
 
-    // the fill: the tile at rest, then the state over it
-    auto fill = colour::bg3;
-    auto edge = colour::border;
+    // the fill: the tile at rest, then the state over it (round 190qw: the Soft look has no tile at rest, as 0.1.29's flat
+    // toolbar icons; hover, pressed and on still show one)
+    auto fill = theme::soft() ? colour::bg3.withAlpha (0.0f) : colour::bg3;
+    auto edge = theme::soft() ? colour::border.withAlpha (0.0f) : colour::border;
     if (down && enabled)
     {
         fill = colour::bg0;
@@ -1402,10 +1455,9 @@ void IconButton::paintFlTile (juce::Graphics& g, bool highlighted, bool down)
     }
     else if (h > 0.0f)
     {
-        if (hoverShowsOn) // a switch: its "on" look, a little lighter
+        if (hoverShowsOn) // a switch: an outline only, so hover cannot read as "on" (owner 2026-12-02)
         {
-            fill = fill.interpolatedWith (colour::accentMuted, 0.7f * h);
-            edge = edge.interpolatedWith (fill.overlaidWith (colour::accent.withAlpha (0.5f)), h);
+            edge = edge.interpolatedWith (colour::accent, h);
         }
         else
         {
@@ -1560,6 +1612,39 @@ bool IconButton::tileCacheUsable (juce::Graphics& g, int& scale) const
 
 void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
+    paintButtonBody (g, highlighted, down);
+    if (badge.isNotEmpty()) // (round 190pa)
+        paintBadge (g);
+}
+
+void IconButton::setBadge (const juce::String& newBadge, juce::Colour colour)
+{
+    if (newBadge == badge && colour == badgeColour)
+        return;
+    badge = newBadge;
+    badgeColour = colour;
+    repaint();
+}
+
+void IconButton::paintBadge (juce::Graphics& g)
+{
+    // a pill in the top-right corner: 10 px high at 100 %, the text in the band's darkest colour on the badge colour. A
+    // small box (Live's 17 px control-bar boxes) gets a smaller pill in its bottom-right corner, off the glyph's centre
+    const auto small = getHeight() < 22;
+    const auto font = theme::font (small ? 7.0f : 8.5f, true);
+    const auto h = small ? 8.0f : juce::jmin (10.0f, (float) getHeight() * 0.42f);
+    const auto w = juce::jmax (h, juce::GlyphArrangement::getStringWidth (font, badge) + (small ? 2.0f : 4.0f));
+    const auto r = small ? juce::Rectangle<float> ((float) getWidth() - w, (float) getHeight() - h, w, h)
+                         : juce::Rectangle<float> ((float) getWidth() - w - 1.0f, 1.0f, w, h);
+    g.setColour (badgeColour);
+    g.fillRoundedRectangle (r, h * 0.5f);
+    g.setColour (theme::colour::bg0);
+    g.setFont (font);
+    g.drawText (badge, r, juce::Justification::centred, false);
+}
+
+void IconButton::paintButtonBody (juce::Graphics& g, bool highlighted, bool down)
+{
     using namespace theme;
     if (look == Look::flTile)
     {
@@ -1579,7 +1664,9 @@ void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
     const auto isSwitch = actsAsSwitch();
 
     // one state rule for every button kind (round 190je, core/ThemePalette.h buttonLook)
-    const auto kind = ! flat ? themes::ButtonKind::secondary : isSwitch ? themes::ButtonKind::flatToggle : themes::ButtonKind::flatMomentary;
+    // (round 190qw: in the Soft look an icon-only button is flat at rest too, as 0.1.29 drew the panels' tool icons)
+    const auto flatNow = flat || (theme::soft() && text.isEmpty() && ! primary);
+    const auto kind = ! flatNow ? themes::ButtonKind::secondary : isSwitch ? themes::ButtonKind::flatToggle : themes::ButtonKind::flatMomentary;
     auto state = buttonColours (kind, on, h, down, enabled);
     const auto ownOn = onColour != colour::accent; // a button with "on" colours of its own (bg6 + a red icon, a wash)
     if (on && enabled && (ownOn || flat))
@@ -1591,9 +1678,9 @@ void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
         state.fill = onColour.withMultipliedAlpha (0.5f);
     else if (enabled && ! on && ! down && isSwitch && flat && ownOn)
     {
-        // the preview of this switch's own "on" look (bg6 with a red icon, a wash)
-        state.fill = onColour.withMultipliedAlpha (0.7f * h);
-        state.edge = iconOnColour.withAlpha (0.5f * h);
+        // hover: an accent outline only, so it cannot read as "on" (owner 2026-12-02: the 70 % wash looked pressed)
+        state.fill = juce::Colours::transparentBlack;
+        state.edge = iconOnColour.withAlpha (0.7f * h);
     }
 
     // the icon / text: as at rest before (a light grey), towards white under the mouse, towards the "on" colour on a switch
@@ -1645,7 +1732,17 @@ void IconButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
     content.removeFromLeft (gap);
     g.setColour (fg);
     g.setFont (font);
-    g.drawFittedText (text, content.toNearestInt(), juce::Justification::centredLeft, 1, 0.85f);
+    // issue #416 (round 190vm, yannikthegenius): the box reaches the text's right end. Rounded to the nearest pixel it could
+    // end a fraction of a pixel before it, and drawFittedText then cut a word that fits ("So..." on a button as wide as
+    // "Pattern"'s). The text starts where it did.
+    g.drawFittedText (text, textBox (content), juce::Justification::centredLeft, 1, 1.0f);
+}
+
+juce::Rectangle<int> IconButton::textBox (juce::Rectangle<float> content) noexcept
+{
+    auto box = content.toNearestInt();
+    box.setRight (juce::jmax (box.getRight(), (int) std::ceil (content.getRight())));
+    return box;
 }
 
 juce::String flTileCacheSelfTest()

@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![Het venster Opname vraagt wat er opgenomen moet worden: audio, noten en automatisering, alles, of audio in de audio-editor](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ De opnameknop in het transport, of de toets `R`, zet opnemen aan. De eerste keer
 1. Open `Opties › Audio-instellingen...` en kies een ingangsapparaat.
 2. Open de [Mixer](/wiki/mixer/) (`F9`) en selecteer een lege insert.
 3. Klik op het ingangsvak boven de effectslots van de insert en kies een ingang. Stereoparen staan eerst, losse kanalen zijn gemarkeerd met `(mono)`.
-4. Klik op de opname-armknop naast het ingangsvak.
+4. Klik op de opname-armknop naast het ingangsvak, of op de stip in de rij pictogrammen onder de strip van de insert.
 5. Druk op `R` en kies `Audio, in de Playlist als audioclip`.
 6. Druk op afspelen als het afspelen niet vanzelf begon, en speel.
 7. Druk op stop. De take is een audioclip op de Playlist.
 
 `Shift+R` doet stap 4 tot 6 met één toets: het armt de geselecteerde insert, neemt alleen audio op en start het afspelen. Druk er nogmaals op om te stoppen.
+
+Een gearmde insert heeft geen ingang nodig. Zonder ingang neemt hij de audio op die erheen wordt gestuurd (samples, instrumenten, andere inserts), op de positie die in het menu van het ingangsvak is gekozen, standaard `Na de EQ`, zodat je een insert naar een clip kunt bouncen terwijl je luistert. Met ook een ingang bevat de take de ingang en de gestuurde audio samen, zoals in FL Studio.
 
 Wanneer je een ingang kiest voor een insert die meer opneemt dan alleen die ingang (andere kanalen die er naartoe sturen worden ook opgenomen), vraagt LYNX SHARE, zoals FL Studio doet, of hij moet omschakelen naar `Alleen externe ingang`. Antwoord `Ja` om de ingang alleen op die insert op te nemen.
 
@@ -81,13 +83,13 @@ De opties staan in `Opties › Opname` en in het rechtsklikmenu van de opnamekno
 
 `Lage latentie tijdens opnemen` staat in het rechtsklikmenu van de opnameknop en in het insertmenu van de Mixer onder `Opnemen naar schijf`. Het staat standaard uit. Zolang een insert met een ingang is scherpgesteld, of zijn monitoring `Aan` staat, worden de effecten die latentie toevoegen op zijn weg naar de Master gebypasst. Dit verandert alleen wat je hoort: een insert houdt al zijn effecten als de take erachter wordt afgetapt, bijvoorbeeld met `Na de effecten`. De effecten komen terug als de insert niet meer is scherpgesteld.
 
-`Latentiecompensatie` zit in hetzelfde menu `Opnemen naar schijf` en staat standaard aan, zoals in FL Studio. Het verschuift elke take terug met de round trip van het audioapparaat, de waarde `Fijnafstelling (samples)` van de audio-instellingen en de vertragingscompensatie van de plugins. Zet het uit om de takes te houden waar ze zijn opgenomen.
+`Opnames uitlijnen op de audiolatentie` (FL Studio: Latency compensation) zit in hetzelfde menu `Opnemen naar schijf` en staat standaard aan, zoals in FL Studio. Het verschuift elke take terug met de round trip van het audioapparaat, de waarde `Fijnafstelling (samples)` van de audio-instellingen en de vertragingscompensatie van de plugins. Zet het uit om de takes te houden waar ze zijn opgenomen.
 
 `Extra › Opname annuleren` gooit weg wat de huidige opnamedoorgang schreef (de noten, automatisering en audiotakes) en zet opnemen uit. Het afspelen gaat door en de scherpgestelde inserts blijven scherpgesteld.
 
 ## Opnemen in clipslots
 
-In de [Clip-launch-werkwijze](/wiki/layouts/) kunnen takes in het clipraster in plaats van de Playlist, zoals in Ableton Live.
+In de [Clipstart-lay-out](/wiki/layouts/) kunnen takes in het clipraster in plaats van de Playlist, zoals in Ableton Live.
 
 - Armeer een track met zijn arm-knop in de Sessiemixer. Zijn lege slots tonen dan een ronde opnameknop in plaats van het stopvierkant. Klik erop om in dat slot op te nemen.
 - `Sessie-opname`, onder het raster, neemt de gearmeerde tracks op in de geselecteerde scene. Terwijl hun clips spelen, worden nieuwe noten eraan toegevoegd (overdub).

@@ -182,7 +182,7 @@ Each interaction has an ID, which section 3 uses for the gap matrix.
 | G8 | Tempo: drag to change; fine digits; right-click for type-in, tap tempo, nudge, presets, half speed, automation | [DOC][tb] |
 | G9 | **Global snap** in the toolbar, used by every editor whose own snap is set to "Main"; it also sets record quantise; Backspace toggles it; Alt while dragging bypasses snap | [DOC][tb-snap] [DOC][sc] |
 | G10 | Right-click on snap sets the default note length | [DOC][tb-snap] |
-| G11 | Pattern selector: +/− (numpad) next/previous, numpad 1–9 picks a pattern, right-click lists all; F4 next empty pattern; F2 rename/colour; Alt+C clone; Shift+Ctrl+Ins insert; Del delete; "split by channel" | [DOC][tb] [DOC][pat-menu] [DOC][sc] |
+| G11 | Pattern selector: +/− (numpad) next/previous, numpad 1–9 picks a pattern, right-click lists all; F4 next empty pattern; F2 rename/colour; Shift+Ctrl+C clone; Shift+Ctrl+Ins insert; Del delete; "split by channel" | [DOC][tb] [DOC][pat-menu] [DOC][sc] |
 | G12 | Hint bar: hover description + live value + capability icons | [DOC][tb] |
 | G13 | Undo/redo with a clickable history list; maximum levels; knob tweaks optionally undoable | [DOC][edit] [DOC][envgen] |
 | G14 | Ctrl+N saves a *new version* (MyProj_2…), not a new project; Ctrl+S/Ctrl+Shift+S save/save-as; Ctrl+R export WAV; Alt+0..9 recent files | [DOC][sc] [DOC][file] |
@@ -462,7 +462,7 @@ gesture or reduced scope · **No** = absent (searched, not found). Locations are
 | R19 | Partial | Ctrl+A, Esc. No invert/random/off-grid selection |
 | R20 | No | — |
 | R21 | Partial | Alt+M mutes, Shift+Alt+M unmutes the selection (FL keys, round 167j); no note grouping |
-| R22 | Yes | One undo step each, on the selection or all notes (`core/NoteEdit.cpp`): Ctrl+U chop to grid, Ctrl+G join touching notes, Ctrl+L legato, Shift+D shrink to grid, Shift+Q quantise starts, Ctrl+Q (and Ctrl+Alt+Q) quantise starts and lengths; also in the roll's … menu |
+| R22 | Yes | One undo step each, on the selection or all notes (`core/NoteEdit.cpp`): Ctrl+U chop to grid, Ctrl+G join touching notes, Ctrl+L legato, Shift+D discard lengths (FL's, round 190tc; Shrink to grid keeps a menu item and no key), Shift+Q quantise starts, Ctrl+Q (and Ctrl+Alt+Q) quantise starts and lengths; also in the roll's … menu |
 | R23 | Partial (first set) | **Arpeggiate (Alt+A), Strum (Alt+S), Flip (Alt+Y), Randomise (Alt+R), Scale levels (Alt+X), Limit (Alt+K)** in `ui/NoteToolDialogs.*` (maths in `core/NoteTools.cpp`, unit-tested): live preview on the pattern, Accept = one undo step, Cancel/close restores. Not done: chop, quantise, articulate, flam, period slicing, LFO, melody/chord generators (dialogs) |
 | R24 | **Done** | Wheel / Shift+wheel scroll (**smooth: glides at the display rate; trackpad deltas scroll proportionally; a horizontal wheel scrolls sideways**), Ctrl+wheel horizontal zoom **anchored at the mouse**, **Ctrl+Alt+wheel vertical zoom, Shift+Alt+wheel nudges the selection by the grid, PageUp/PageDown, Shift+1/2/3 (1, 4, 16 bars), Shift+4 all, Shift+5 selection, Shift+0 centre on the playhead, middle-drag pans, middle-drag on the keyboard zooms vertically around the clicked key**. The editors paint opaque (no flicker of what is behind) |
 | R25 | Yes | Keyboard click auditions (drag glides over the keys); clicking/moving a note also auditions (a LYNX choice, R26). The keyboard is wider (72 px), labels every C with its octave in a font that follows the row height, names every white key when rows are ≥ 16 px, tints scale keys and lights the hovered key and its grid row; notes show their name whenever it fits |
@@ -579,7 +579,7 @@ may keep it. All key bindings should live in one remappable table (see P1-14).
 Status: items 1, 4, 5, 6, 7, 8, 14 and 15 were built on `feature/wf-shell`; items 2, 3, 9–13 on `feature/wf-editors` (merged into
 `feature/wf-shell`). Remaining gaps inside the shell items: no right-click on Stop (remember seek time), tempo nudge or
 temporary half speed; no channel zip/unzip. Closed on `feature/wf-p2`: detached windows snap, F8 opens the quick-add
-palette, numpad 1–9 picks patterns, patterns move up/down (Shift+Ctrl+Up/Down) and clone (Alt+C), channels sort and
+palette, numpad 1–9 picks patterns, patterns move up/down (Shift+Ctrl+Up/Down) and clone (Ctrl+Shift+C), channels sort and
 select-unused, ripple editing and Shift+drag time-selection move/copy.
 
 1. **Workspace desktop (G1, G3, G4, G5, G17).** Replace the tab bar with a *workspace*: Playlist, Channel
@@ -654,7 +654,7 @@ select-unused, ripple editing and Shift+drag time-selection move/copy.
 12. **Quick note operations (R22, R18).** Add one-key note operations, each one undo step and acting on the
     selection (or all notes when nothing is selected):
     - *Chop to grid* (Ctrl+U), *Join touching notes* (Ctrl+G), *Make legato* (Ctrl+L inside the roll),
-      *Shrink to grid* (Shift+D), *Quantise starts* (Shift+Q) and *Quantise* (Ctrl+Q, starts + lengths).
+      *Discard lengths* (Shift+D, FL's), *Shrink to grid* (no key), *Quantise starts* (Shift+Q) and *Quantise* (Ctrl+Q, starts + lengths).
     - Rotate within the bar (Ctrl+Shift+Left/Right).
    - **Status:** Done (core/NoteEdit.cpp, unit-tested).
 13. **Playlist time selection (P13, P14, P15, A1).** Ctrl+drag on the ruler makes a *time selection* that also

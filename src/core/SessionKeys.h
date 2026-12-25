@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/ModifierMap.h"
+
 // Round 190cm (the 0.1.27 rollup, coordinator's decision): the Ableton-style keys must not hide FL-layout globals.
 // Three of the reference DAW's keys clash with a global shortcut of LYNX's key map (core/KeyMap.cpp):
 //   Ctrl+Shift+M  new empty MIDI clip in the clip grid (round 190bv)      × file.exportMidi
@@ -18,6 +20,12 @@
 // Round 190im adds two more of the reference's keys (its Keyboard Shortcuts: "Deactivate Selected Clip 0", "Split Ctrl+E"):
 //   0             Deactivate / Activate the selected clip, clip grid focused    (free in the key map today)
 //   Ctrl+E        Split the Playlist's selected clips                           × record.stepEdit
+// Round gap190og adds the reference's Crop Clip key (its clip menu shows it [SHOT details2_190ld/shots/ref/live-clip-menu.png]):
+//   Ctrl+Shift+J  Crop Clip on the selected MIDI clip, clip grid focused         (free in the key map today)
+// Round 190ug adds the reference's Create Follow Action Chain key (its clip menu with several clips selected shows it
+// [LIVE 12.4.16, /mnt/e/lynx-work/ableton034_190ug/raw/l08c.png]):
+//   Ctrl+Shift+Enter  Create Follow Action Chain on the selected clips, clip grid focused (Ctrl+Enter keeps launching
+//                     the scene; free in the key map today)
 // They act as default keys only in the Clip-launch (Ableton-style) layout: there the panel's key wins, as in the
 // reference. In FL's Pattern layout and in the Simple layout the commands stay in their menus without a key, the
 // chord is not taken and falls through to the key map — "Recording waits for input" keeps Ctrl+I and "Export a MIDI
@@ -34,7 +42,13 @@ enum class Command
     drawMode, midiMapMode, keyMapMode,                   // round 190ef
     freezeTrack,                                         // round 190ff: Freeze / Unfreeze Track, the clip grid focused
     gridDeactivateClip, // round 190im (R12): 0 = Deactivate / Activate the selected clip, the clip grid focused
-    splitClips          // round 190im (R12): Ctrl+E = Split the Playlist's selected clips (at the time selection's edges / the playhead)
+    splitClips,         // round 190im (R12): Ctrl+E = Split the Playlist's selected clips (at the time selection's edges / the playhead)
+    gridCropClip,       // round gap190og (detail-020): Ctrl+Shift+J = Crop Clip on the selected MIDI clip, the clip grid focused
+    // round 190rs (G-30, coordinator 11-26): Live's track keys, the clip grid focused. With a track's title selected Ctrl+D
+    // duplicates the track and Del deletes it (a selected clip keeps its own Ctrl+D / Del); Ctrl+Shift+T inserts a MIDI
+    // track and Ctrl+Alt+T a return track. Live's Insert Audio Track key, Ctrl+T, stays LYNX's typing keyboard (global).
+    gridDuplicateTrack, gridDeleteTrack, gridInsertMidiTrack, gridInsertReturnTrack,
+    gridFollowChain // round 190ug (session-048): Ctrl+Shift+Enter = Create Follow Action Chain on the selected clips
 };
 
 constexpr bool defaultKeyActs (Command, layoutstyle::Style style) noexcept { return style == layoutstyle::Style::clipLaunch; }
@@ -55,11 +69,18 @@ inline const char* menuKey (Command c, layoutstyle::Style style) noexcept
         case Command::gridCaptureInsertScene: return "\tCtrl+Shift+I";
         case Command::gridRename: return "\tCtrl+R";
         case Command::drawMode: return "\tB";
-        case Command::midiMapMode: return "\tCtrl+M";
+        // (round 190uk, issue #378: on a Mac ⌘M is macOS's Minimize; the toolbar's MIDI button switches the mode there)
+        case Command::midiMapMode: return modmap::hostOs() == modmap::Os::mac ? "" : "\tCtrl+M";
         case Command::keyMapMode: return "\tCtrl+K";
         case Command::freezeTrack: return "\tCtrl+Shift+Alt+F";
         case Command::gridDeactivateClip: return "\t0";
         case Command::splitClips: return "\tCtrl+E";
+        case Command::gridCropClip: return "\tCtrl+Shift+J";
+        case Command::gridDuplicateTrack: return "\tCtrl+D";
+        case Command::gridDeleteTrack: return "\tDel";
+        case Command::gridInsertMidiTrack: return "\tCtrl+Shift+T";
+        case Command::gridInsertReturnTrack: return "\tCtrl+Alt+T";
+        case Command::gridFollowChain: return "\tCtrl+Shift+Enter";
     }
     return "";
 }

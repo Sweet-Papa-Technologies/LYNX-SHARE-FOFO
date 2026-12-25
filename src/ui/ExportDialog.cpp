@@ -1,5 +1,7 @@
 #include "ui/ExportDialog.h"
+#include "engine/SafeWrite.h"
 
+#include "core/ExportDone.h"
 #include "core/PatternBlocks.h"
 #include "core/ExportNaming.h"
 #include "core/ProjectKey.h"
@@ -22,18 +24,25 @@
 #include "core/HardwareInsert.h"
 #include "platform/Paths.h"
 #include "ui/FileChoosers.h"
+#include "ui/WorkflowExtras.h"
+#include "core/SaveExtras.h"
 #include "ui/WindowOwner.h"
 
 #include "engine/AacEncoder.h"
 #include "engine/Exporter.h"
 #include "engine/Text.h"
+#include "ui/DemoMode.h"
 #include "ui/HintBar.h"
 #include "ui/I18n.h"
 #include "ui/SettingsPages.h"
 #include "ui/Theme.h"
+#include "ui/TextCache.h" // round 190td (#355)
 #include "ui/VideoTracks.h"
 
 #include <thread>
+
+#include "core/LayoutStyle.h" // round 190vt
+#include "core/MixerOps.h"   // round 190vt (the Current track)
 
 namespace lynx
 {
@@ -73,6 +82,29 @@ void writeVideoWithMix (const Song& song, const exportopts::Options& o, const ju
     }).detach();
 }
 
+// Issue #280 (round 190qr, LYNX extras, off by default; core/ExportDone.h): the window that says an export finished,
+// and the chime. The chime plays once the render has given the plugins back (the caller posts it after its own delete).
+void showExportDoneWindow (const juce::String& title, const juce::String& text, const juce::File& folderOf)
+{
+    auto* w = new juce::AlertWindow (title, text, juce::MessageBoxIconType::InfoIcon);
+    w->addButton (tr ("Show in folder"), 2);
+    w->addButton (tr ("OK"), 1, juce::KeyPress (juce::KeyPress::returnKey), juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([folderOf] (int result) {
+                            if (result == 2)
+                                folderOf.revealToUser();
+                        }),
+                        true);
+}
+
+void playExportDoneSoundLater()
+{
+    if (exportdone::sound())
+        juce::MessageManager::callAsync ([] {
+            if (exportdone::playSound)
+                exportdone::playSound();
+        });
+}
+
 class ExportThread final : public juce::ThreadWithProgressWindow
 {
 public:
@@ -103,6 +135,16 @@ public:
 
             onDone (ok);
         }
+        else if (ok && exportdone::window()) // issue #280 (round 190qr, LYNX extra): a window says it is done
+        {
+            showExportDoneWindow (tr ("Export complete"),
+                                  file.getFullPathName() + "\n\n" + tr ("Peak: {0} dBFS", { juce::String (juce::Decibels::gainToDecibels (job->getPeak()), 1) })
+                                      + (job->getInfo().isEmpty() ? juce::String() : "\n" + job->getInfo())
+                                      + (job->getNotice().isEmpty() ? juce::String() : "\n\n" + job->getNotice()),
+                                  file);
+            if (reveal)
+                file.revealToUser();
+        }
         else if (ok && reveal)
             file.revealToUser(); // "Show the file(s) when complete"
         else if (ok && job->getNotice().isEmpty())
@@ -126,6 +168,8 @@ public:
             then();
         // the export engine is torn down on the UI thread (plugins require this)
         juce::MessageManager::callAsync ([this] { delete this; });
+        if (ok && ! onDone)
+            playExportDoneSoundLater(); // (issue #280: after the delete above, so the plugins play again)
     }
 
 private:
@@ -159,18 +203,25 @@ private:
 // one render of the song, as FL makes them (engine/Exporter.h, StemPass); what one render cannot make exactly (channel
 // stems, an insert whose own render hears something else) gets its own render, as before. Plugins are created and
 // destroyed on the UI thread, so the background thread asks it to do that.
+// round 190vt (QW-F10): the options with the Current track's source (the Mixer's selected track) for its stem
+exportopts::Options withCurrentSource (exportopts::Options o, const AudioEngine& e)
+{
+    o.currentSource = e.getCurrentTrackSource();
+    return o;
+}
+
 class StemsThread final : public juce::ThreadWithProgressWindow
 {
 public:
     StemsThread (const AudioEngine& e, exportopts::Options o, juce::File base, const std::vector<int>& onlyTracks = {},
-                 std::function<void (const std::vector<juce::File>&)> done = {})
+                 TrackRenderDone done = {})
         : juce::ThreadWithProgressWindow (exportopts::exportsSections (e.getSong(), o) && o.stems == exportopts::Stems::none ? tr ("Exporting sections...")
                                                                                                                          : tr ("Exporting stems..."),
                                           true, true),
           afterRender (std::move (done)),
           options (o),
           baseFile (std::move (base)),
-          plan (planStemExport (e.getSong(), o, baseFile, onlyTracks))
+          plan (planStemExport (e.getSong(), withCurrentSource (o, e), baseFile, onlyTracks))
     {
         made.assign (plan.items.size(), 0);
     }
@@ -196,8 +247,16 @@ public:
     {
         const auto sectioned = plan.sectioned;
         if (! cancelled && written > 0 && afterRender)
-            afterRender (files);
-        if (! cancelled && options.showWhenDone && written > 0)
+            afterRender (files, options);
+        if (! cancelled && written > 0 && exportdone::window()) // issue #280 (round 190qr, LYNX extra)
+        {
+            showExportDoneWindow (sectioned ? tr ("Sections exported") : tr ("Stems exported"),
+                                  tr ("{0} file(s) in {1}", { juce::String (written), baseFile.getParentDirectory().getFullPathName() }),
+                                  files.empty() ? baseFile : files.front());
+            if (options.showWhenDone)
+                baseFile.getParentDirectory().startAsProcess();
+        }
+        else if (! cancelled && options.showWhenDone && written > 0)
             baseFile.getParentDirectory().startAsProcess();
         else if (! cancelled && written > 0)
             ui::postHint ({ (sectioned ? tr ("Sections exported") : tr ("Stems exported")) + ": "
@@ -209,6 +268,8 @@ public:
                                                     tr ("{0} file(s) in {1}", { juce::String (written), baseFile.getParentDirectory().getFullPathName() }));
 
         juce::MessageManager::callAsync ([this] { delete this; });
+        if (! cancelled && written > 0)
+            playExportDoneSoundLater(); // (issue #280)
     }
 
 public:
@@ -216,7 +277,7 @@ public:
     std::shared_ptr<LiveExportHold> liveHold;
 
 private:
-    std::function<void (const std::vector<juce::File>&)> afterRender;
+    TrackRenderDone afterRender;
     exportopts::Options options;
     juce::File baseFile;
     StemPlan plan;
@@ -284,6 +345,12 @@ public:
     }
 
     void setSelected (int index) { if (auto* b = buttons[index]) b->setToggleState (true, juce::dontSendNotification); }
+    // round 190pl: component IDs for --demo ("<prefix><id>" per button, in order)
+    void setIds (const juce::String& prefix, const juce::StringArray& ids)
+    {
+        for (int i = 0; i < buttons.size() && i < ids.size(); ++i)
+            buttons[i]->setComponentID (prefix + ids[i]);
+    }
     int getSelected() const
     {
         for (int i = 0; i < buttons.size(); ++i)
@@ -371,6 +438,10 @@ public:
         additions = clip == nullptr && onlyTracks.empty();
         if (! additions)
             options.sections = false;
+        // round 190ol: "One file per section" only when the song has sections in its Sections lane
+        songSectionsShown = additions && ! engine.getSong().sections().empty();
+        if (! songSectionsShown)
+            options.songSections = false;
         if (persistent && additions)
         {
             presets = exportopts::presetsFromText (exportPresetsFile().loadFileAsString().toStdString());
@@ -378,8 +449,13 @@ public:
         }
         rememberedStems = options.stems;
         rememberedStemsMaster = options.stemsIncludeMaster;
+        remembered = options;
         if (! onlyTracks.empty())
         {
+            // FL's "Rendering mixer track" window (round 190ri, live check of FL 2026): WAV, the files in the recordings folder
+            // under FL's recording name ("<project>_<yyyy-mm-dd hh-mm-ss>_<insert>"), no file dialog
+            options = withSingleFormat (options, Format::wav);
+            options.nameTemplate = "$project_$date $hour-$minute-$second_$track";
             options.stems = Stems::mixerTracks;
             options.stemsIncludeMaster = std::find (onlyTracks.begin(), onlyTracks.end(), 0) != onlyTracks.end();
         }
@@ -417,14 +493,29 @@ public:
         combo (tailLengthLabel, tr ("Longest tail"), tailLengthBox, { "3 s", "6 s", "12 s", "30 s" }, tr ("The tail stops earlier when the sound has faded out"));
         combo (stemsLabel, tr ("Files"), stemsBox, { tr ("One file (the mix)"), tr ("One per mixer insert (stems)"), tr ("One per channel (stems)"), tr ("One per channel, instruments only (no sends or buses)") },
                tr ("Stems: a file for each mixer insert that gets sound, or for each channel that plays"));
-        stemsMaster.setButtonText (tr ("Also the full mix"));
+        // round 190vt (QW-F10): FL 2026 26.1.6's two boxes in the Pattern layout (TRENDERFORM SplitMasterBox "Master",
+        // SplitCurrentBox "Current", their hints FL's); the other layouts keep "Also the full mix" and no Current box
+        const auto flLook = layoutstyle::current() == layoutstyle::Style::pattern;
+        stemsMaster.setButtonText (flLook ? tr ("Master") : tr ("Also the full mix"));
+        if (flLook)
+            stemsMaster.setTooltip (tr ("Include the Master track when splitting mixer tracks"));
         stemsMaster.onClick = [this] { readControls(); };
         addAndMakeVisible (stemsMaster);
+        stemsCurrent.setButtonText (tr ("Current"));
+        stemsCurrent.setTooltip (tr ("Include the Current track when splitting mixer tracks"));
+        stemsCurrent.onClick = [this] { readControls(); };
+        addChildComponent (stemsCurrent);
+        stemsCurrent.setVisible (flLook);
         // round 190ap: the song cut at its Playlist markers, a file (or a set of stems) per section
         sectionsToggle.setButtonText (tr ("One file per marker section"));
         sectionsToggle.onClick = [this] { readControls(); };
         addChildComponent (sectionsToggle);
         sectionsToggle.setVisible (additions);
+        // round 190ol: the same, cut at the Sections lane's sections (named after them)
+        songSectionsToggle.setButtonText (tr ("One file per section"));
+        songSectionsToggle.onClick = [this] { readControls(); };
+        addChildComponent (songSectionsToggle);
+        songSectionsToggle.setVisible (songSectionsShown);
         // round 190ap: named presets of these choices, and the last export again without the file dialog
         settingsui::styleLabel (presetLabel, tr ("Preset"));
         presetBox.setTextWhenNothingSelected (tr ("Choose a preset..."));
@@ -435,12 +526,27 @@ public:
         deletePresetButton.setTooltip (tr ("Removes the chosen preset"));
         savePresetButton.onClick = [this] { savePreset(); };
         deletePresetButton.onClick = [this] { deletePreset(); };
+        // issue #355 (round 190td): Update and Rename..., as the toolbar presets have them (#297, round 190ss), and a
+        // small "modified" mark while the window's choices differ from the chosen preset (Update would change it)
+        updatePresetButton.setTooltip (tr ("Saves the choices of this window into the chosen preset"));
+        renamePresetButton.setTooltip (tr ("Rename the preset"));
+        updatePresetButton.onClick = [this] { updatePreset(); };
+        renamePresetButton.onClick = [this] { renamePreset(); };
+        modifiedMark.setText (tr ("modified"), juce::dontSendNotification);
+        modifiedMark.setFont (theme::font (theme::type::small).italicised());
+        modifiedMark.setColour (juce::Label::textColourId, theme::colour::textSecondary);
+        modifiedMark.setJustificationType (juce::Justification::centredLeft);
+        modifiedMark.setBorderSize ({ 0, 2, 0, 2 });
+        modifiedMark.setTooltip (tr ("The choices differ from the chosen preset: Update keeps them in it"));
+        modifiedMark.setInterceptsMouseClicks (false, false);
         sameAsLastButton.onClick = [this] { exportSameAsLast(); };
-        for (auto* c : std::initializer_list<juce::Component*> { &presetLabel, &presetBox, &savePresetButton, &deletePresetButton, &sameAsLastButton })
+        for (auto* c : std::initializer_list<juce::Component*> { &presetLabel, &presetBox, &savePresetButton, &updatePresetButton, &renamePresetButton,
+                                                                 &deletePresetButton, &sameAsLastButton })
         {
             addChildComponent (c);
             c->setVisible (additions);
         }
+        addChildComponent (modifiedMark); // (over the preset box)
         fillPresets ({});
         if (! onlyTracks.empty())
         {
@@ -452,7 +558,7 @@ public:
                 names.add (juce::String (t) + " " + juce::String::fromUTF8 (song.mixer[(std::size_t) t].name.c_str()));
             tracksText.setText (names.joinIntoString (", "), juce::dontSendNotification);
             tracksText.setTooltip (names.joinIntoString ("\n"));
-            tracksText.setMinimumHorizontalScale (0.7f);
+            tracksText.setMinimumHorizontalScale (1.0f);
             tracksText.setFont (theme::font (theme::type::small));
             tracksText.setColour (juce::Label::textColourId, theme::colour::textPrimary);
             addAndMakeVisible (tracksText);
@@ -460,6 +566,13 @@ public:
 
         formatButtons.onChange = [this] (int) { readControls(); };
         addAndMakeVisible (formatButtons);
+        // round 190pl: the window's controls by component ID (--demo, docs/DEMO_MODE.md)
+        setComponentID ("export.window");
+        formatButtons.setIds ("export.format.", { "wav", "mp3", "ogg", "flac", "aiff", "m4a" });
+        exportButton.setComponentID ("export.start");
+        cancelButton.setComponentID ("export.cancel");
+        rangeBox.setComponentID ("export.range");
+        mp3Box.setComponentID ("export.mp3Bitrate");
         // FL ticks several format boxes at once (REA round 139): the other formats written from the same render
         settingsui::styleLabel (alsoLabel, tr ("Also save"));
         addAndMakeVisible (alsoLabel);
@@ -496,7 +609,10 @@ public:
         for (auto r : sampleRates())
             rateItems.add (juce::String ((int) r) + " Hz");
         combo (rateLabel, tr ("Sample rate"), rateBox, rateItems);
-        combo (channelsLabel, tr ("Channels"), channelsBox, { tr ("Stereo"), tr ("Mono (both sides mixed)"), tr ("Mono (left only)"), tr ("Mono (right only)") });
+        // issue #289 (round 190sw, a LYNX extra): the hardware outputs as one file with a channel per output
+        combo (channelsLabel, tr ("Channels"), channelsBox, { tr ("Stereo"), tr ("Mono (both sides mixed)"), tr ("Mono (left only)"), tr ("Mono (right only)"),
+                                                            tr ("Hardware outputs, one channel each (LYNX)") },
+               tr ("Hardware outputs: one file with a channel for each audio device output, as the Mixer's output boxes send the inserts there (5.1 / 7.1 beds, stems for a live rig). WAV or AIFF; the Master goes to its own outputs"));
         combo (ditherLabel, tr ("Dither"), ditherBox, { tr ("Off"), tr ("TPDF"), tr ("TPDF + noise shaping") },
                tr ("Hides the rounding noise of 16 and 24 bit files (noise shaping moves it where the ear is least sensitive)"));
 
@@ -553,8 +669,8 @@ public:
         addAndMakeVisible (infoLabel);
         warningLabel.setFont (theme::font (theme::type::small));
         warningLabel.setColour (juce::Label::textColourId, theme::colour::warning);
-        infoLabel.setMinimumHorizontalScale (0.7f); // (round 165c: the real-time line is longer)
-        warningLabel.setMinimumHorizontalScale (0.7f);
+        infoLabel.setMinimumHorizontalScale (1.0f); // (round 165c: the real-time line is longer)
+        warningLabel.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (warningLabel);
 
         // issue #215 (round 190ng): the file name with wildcards (core/ExportNaming.h), the list to click, the name it gives
@@ -564,7 +680,7 @@ public:
         nameEditor.setIndents (6, 0);
         nameEditor.setJustification (juce::Justification::centredLeft);
         nameEditor.setTextToShowWhenEmpty (exportnaming::defaultTemplate, theme::colour::textSecondary);
-        nameEditor.setTooltip (tr ("The exported file's name. Wildcards such as $project, $date or $bpm are filled in when you export"));
+        nameEditor.setTooltip (tr ("The exported file's name. Wildcards such as $project, $date or $bpm are filled in when you export. A / puts the file in a folder of that name inside the export folder (made when needed)"));
         nameEditor.onTextChange = [this] {
             options.nameTemplate = nameEditor.getText().toStdString();
             refreshName();
@@ -572,14 +688,20 @@ public:
         wildcardButton.setButtonText (tr ("Wildcards"));
         wildcardButton.setTooltip (tr ("Insert a wildcard at the cursor"));
         wildcardButton.onClick = [this] { showWildcards(); };
+        // round 190qp (#215 follow-up): the folder the export goes to, chosen here; with a folder in the file name
+        // (a typed /) Export... writes there without the file dialog (REAPER's render directory + file name)
+        folderButton.setButtonText (tr ("Folder..."));
+        folderButton.onClick = [this] { chooseExportFolder(); };
         namePreview.setFont (theme::font (theme::type::small));
         namePreview.setColour (juce::Label::textColourId, theme::colour::textSecondary);
-        namePreview.setMinimumHorizontalScale (0.7f);
-        for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &nameEditor, &wildcardButton, &namePreview })
+        namePreview.setMinimumHorizontalScale (1.0f);
+        for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &nameEditor, &wildcardButton, &folderButton, &namePreview })
             addChildComponent (c);
-        for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &nameEditor, &wildcardButton, &namePreview })
+        for (auto* c : std::initializer_list<juce::Component*> { &nameLabel, &nameEditor, &wildcardButton, &folderButton, &namePreview })
             c->setVisible (naming);
 
+        if (! onlyTracks.empty())
+            exportButton.setButtonText (trc ("@render button: Start")); // (FL's button; no file dialog follows)
         exportButton.setColour (juce::TextButton::buttonColourId, theme::colour::accent);
         exportButton.setColour (juce::TextButton::textColourOffId, theme::colour::onAccent);
         addAndMakeVisible (exportButton);
@@ -591,7 +713,7 @@ public:
         {
             // what FL locks for a render to an audio clip: the format (WAV), the range, the split into stems
             rangeBox.setItemEnabled (3, true);
-            for (auto* c : std::initializer_list<juce::Component*> { &rangeBox, &loopsBox, &stemsBox, &stemsMaster, &formatButtons })
+            for (auto* c : std::initializer_list<juce::Component*> { &rangeBox, &loopsBox, &stemsBox, &stemsMaster, &stemsCurrent, &formatButtons })
                 c->setEnabled (false);
             for (auto& t : alsoToggles)
                 t.setEnabled (false);
@@ -669,11 +791,14 @@ public:
         stemsLabel.setVisible (false);
         stemsBox.setVisible (false);
         stemsMaster.setVisible (false);
+        stemsCurrent.setVisible (false);
         realtimeToggle.setVisible (false);
         // (the Master export keeps its own window: no presets row, no sections; round 190ap)
         additions = false;
         options.sections = false;
-        for (auto* c : std::initializer_list<juce::Component*> { &sectionsToggle, &presetLabel, &presetBox, &savePresetButton, &deletePresetButton, &sameAsLastButton })
+        options.songSections = false;
+        for (auto* c : std::initializer_list<juce::Component*> { &sectionsToggle, &songSectionsToggle, &presetLabel, &presetBox, &savePresetButton,
+                                                                 &updatePresetButton, &renamePresetButton, &deletePresetButton, &sameAsLastButton })
             c->setVisible (false);
         writeControls();
         setSize (620, wantedHeight());
@@ -688,11 +813,23 @@ public:
             presetLabel.setBounds (row.removeFromLeft (theme::labelColumnWidth ({ &presetLabel }, 50, 110)));
             sameAsLastButton.setBounds (row.removeFromRight (juce::jlimit (130, 200, sameAsLastButton.getBestWidthForHeight (26))));
             row.removeFromRight (14);
-            deletePresetButton.setBounds (row.removeFromRight (72));
-            row.removeFromRight (6);
-            savePresetButton.setBounds (row.removeFromRight (72));
-            row.removeFromRight (8);
+            // (round 190oo WG-13: the buttons grow by what their translation needs, ru "Сохранить..." was "Сохранит..."
+            // in 72 px; English keeps 72)
+            const auto buttonFont = theme::font (theme::type::body);
+            // (issue #355, round 190td: Save as... | Update | Rename... | Delete, the toolbar presets' row; a little narrower)
+            const auto button = [&] (juce::Button& b, const char* english, int base) {
+                b.setBounds (row.removeFromRight (base + juce::jmin (48, theme::translationExtra (buttonFont, { english }))));
+                row.removeFromRight (4);
+            };
+            button (deletePresetButton, "Delete", 56);
+            button (renamePresetButton, "Rename...", 66);
+            button (updatePresetButton, "Update", 58);
+            button (savePresetButton, "Save as...", 66);
+            row.removeFromRight (4);
             presetBox.setBounds (row);
+            // the mark sits under the box, in the row's gap, so the preset's name stays whole
+            const auto markWidth = juce::jmax (row.getWidth(), 12 + juce::roundToInt (textcache::stringWidth (modifiedMark.getFont(), modifiedMark.getText())));
+            modifiedMark.setBounds (row.getX() + 2, row.getBottom(), markWidth, presetRowHeight - 26);
             area.removeFromTop (presetRowHeight - 26);
         }
         auto buttons = area.removeFromBottom (32);
@@ -747,6 +884,8 @@ public:
             auto row = block.removeFromTop (26);
             nameLabel.setBounds (row.removeFromLeft (theme::labelColumnWidth ({ &nameLabel }, 92, 150)));
             wildcardButton.setBounds (row.removeFromRight (juce::jlimit (96, 160, wildcardButton.getBestWidthForHeight (26))));
+            row.removeFromRight (6);
+            folderButton.setBounds (row.removeFromRight (juce::jlimit (80, 140, folderButton.getBestWidthForHeight (26))));
             row.removeFromRight (8);
             nameEditor.setBounds (row);
             block.removeFromTop (2);
@@ -779,11 +918,25 @@ public:
             row (left, masterLabel, masterBox);
         else
             row (left, stemsLabel, stemsBox);
-        stemsMaster.setBounds (left.removeFromTop (22).withTrimmedLeft (labelWidth));
+        {
+            auto boxes = left.removeFromTop (22).withTrimmedLeft (labelWidth);
+            if (stemsCurrent.isVisible()) // (round 190vt: FL's Master and Current side by side)
+            {
+                stemsMaster.setBounds (boxes.removeFromLeft (juce::jmin (boxes.getWidth() / 2, 140)));
+                stemsCurrent.setBounds (boxes.removeFromLeft (140));
+            }
+            else
+                stemsMaster.setBounds (boxes);
+        }
         if (sectionsToggle.isVisible())
         {
             left.removeFromTop (2);
             sectionsToggle.setBounds (left.removeFromTop (22).withTrimmedLeft (labelWidth));
+        }
+        if (songSectionsToggle.isVisible())
+        {
+            left.removeFromTop (2);
+            songSectionsToggle.setBounds (left.removeFromTop (22).withTrimmedLeft (labelWidth));
         }
         if (! onlyTracks.empty())
         {
@@ -847,8 +1000,19 @@ public:
         g.setColour (theme::colour::border);
         const auto top = 22 + (additions ? presetRowHeight : 0);
         g.fillRect (x, top, 1, juce::jmax (0, columnsBottom - top - 8));
-        if (additions) // (and one under the presets row)
-            g.fillRect (16, 12 + 26 + (presetRowHeight - 26) / 2, getWidth() - 32, 1);
+        if (additions) // (and one under the presets row; issue #355: it leaves a gap for the "modified" mark)
+        {
+            const auto y = 12 + 26 + (presetRowHeight - 26) / 2;
+            if (modifiedMark.isVisible())
+            {
+                const auto from = modifiedMark.getX() - 4;
+                const auto to = modifiedMark.getX() + 8 + juce::roundToInt (textcache::stringWidth (modifiedMark.getFont(), modifiedMark.getText()));
+                g.fillRect (16, y, juce::jmax (0, from - 16), 1);
+                g.fillRect (to, y, juce::jmax (0, getWidth() - 16 - to), 1);
+            }
+            else
+                g.fillRect (16, y, getWidth() - 32, 1);
+        }
     }
 
 private:
@@ -858,7 +1022,7 @@ private:
     int columnsHeight()
     {
         constexpr int rowHeight = 26, gap = 7;
-        const auto leftHeight = 26 + 8 + 5 * (rowHeight + gap) + 22 + (sectionsToggle.isVisible() ? 24 : 0) + (onlyTracks.empty() ? 0 : gap + rowHeight + gap);
+        const auto leftHeight = 26 + 8 + 5 * (rowHeight + gap) + 22 + (sectionsToggle.isVisible() ? 24 : 0) + (songSectionsToggle.isVisible() ? 24 : 0) + (onlyTracks.empty() ? 0 : gap + rowHeight + gap);
         const auto columnWidth = (620 - 32 - 24) / 2;
         const auto layout = alsoLayout (columnWidth);
         // the most rows a format has: FLAC (bit depth, compression) + rate, channels, dither
@@ -941,9 +1105,23 @@ private:
         updatePresetButtons();
     }
 
+    // issue #355: the window's choices differ from what the chosen preset sets
+    bool presetModified() const
+    {
+        const auto* p = chosenPreset();
+        return p != nullptr && ! (fitted (p->options) == options);
+    }
+
     void updatePresetButtons()
     {
         deletePresetButton.setEnabled (chosenPreset() != nullptr);
+        renamePresetButton.setEnabled (chosenPreset() != nullptr); // (issue #355)
+        updatePresetButton.setEnabled (presetModified());
+        if (const auto shown = additions && presetModified(); shown != modifiedMark.isVisible())
+        {
+            modifiedMark.setVisible (shown);
+            repaint (0, 12 + 20, getWidth(), presetRowHeight - 14); // (the line under the row leaves the mark its gap)
+        }
         const auto target = sameAsLastTarget();
         sameAsLastButton.setEnabled (target != juce::File());
         sameAsLastButton.setTooltip (target != juce::File()
@@ -954,7 +1132,7 @@ private:
     void storePresets()
     {
         if (persistent)
-            exportPresetsFile().replaceWithText (juce::String::fromUTF8 (exportopts::presetsToText (presets).c_str()));
+            safewrite::replaceWithText (exportPresetsFile(), juce::String::fromUTF8 (exportopts::presetsToText (presets).c_str()));
     }
 
     void savePreset()
@@ -978,6 +1156,70 @@ private:
                             true);
     }
 
+    // issue #355 (round 190td): the window's choices into the chosen preset, under its name
+    void updatePreset()
+    {
+        readControls();
+        if (const auto* p = chosenPreset())
+        {
+            const auto name = p->name;
+            presets = exportopts::withPreset (std::move (presets), { name, options });
+            storePresets();
+            fillPresets (juce::String::fromUTF8 (name.c_str()));
+        }
+    }
+
+    // issue #355: a new name for the chosen preset (a preset that already has that name is replaced, as Save as does)
+    void renamePreset()
+    {
+        const auto* chosen = chosenPreset();
+        if (chosen == nullptr)
+            return;
+        const auto old = chosen->name;
+        auto* w = new juce::AlertWindow (tr ("Rename the preset"), {}, juce::MessageBoxIconType::NoIcon);
+        w->addTextEditor ("name", juce::String::fromUTF8 (old.c_str()));
+        w->addButton (tr ("OK"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton (tr ("Cancel"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([w, old, safe = juce::Component::SafePointer<ExportPanel> (this)] (int result) {
+                                if (result == 1 && safe != nullptr)
+                                    safe->renamePresetTo (old, w->getTextEditorContents ("name"));
+                            }),
+                            true);
+    }
+
+public:
+    void renamePresetTo (const std::string& old, const juce::String& typed)
+    {
+        const auto keptOptions = options; // (the window's choices stay as they are, modified or not)
+        const auto name = exportopts::cleanPresetName (typed.toStdString());
+        if (name.empty())
+            return;
+        presets = exportopts::withPresetRenamed (std::move (presets), old, name);
+        storePresets();
+        fillPresets (juce::String::fromUTF8 (name.c_str()));
+        options = keptOptions;
+        updatePresetButtons();
+    }
+    // tests (issue #355): the presets and the chosen one
+    void setPresetsForCheck (std::vector<exportopts::Preset> list, const juce::String& chosen)
+    {
+        presets = std::move (list);
+        fillPresets (chosen);
+        applyPreset();
+    }
+    const std::vector<exportopts::Preset>& presetsForCheck() const noexcept { return presets; }
+    juce::String chosenPresetForCheck() const { return presetBox.getText(); }
+    bool modifiedShownForCheck() const { return modifiedMark.isVisible(); }
+    bool updateEnabledForCheck() const { return updatePresetButton.isEnabled(); }
+    void updatePresetForCheck() { updatePreset(); }
+    void setNormalizeForCheck (bool on)
+    {
+        normalizeToggle.setToggleState (on, juce::dontSendNotification);
+        readControls();
+    }
+    exportopts::Options optionsForCheck() const { return options; }
+
+private:
     void deletePreset()
     {
         if (const auto* p = chosenPreset())
@@ -1065,7 +1307,9 @@ private:
             masterBox.setSelectedId (best, n);
         }
         stemsMaster.setToggleState (options.stemsIncludeMaster, n);
+        stemsCurrent.setToggleState (options.stemsIncludeCurrent, n);
         sectionsToggle.setToggleState (options.sections, n);
+        songSectionsToggle.setToggleState (options.songSections, n);
         formatButtons.setSelected ((int) options.format);
         depthBox.setSelectedItemIndex (options.format == Format::flac   ? (options.flacBits == 16 ? 0 : 1)
                                        : options.format == Format::aiff ? (options.aiffBits == 16 ? 0 : 1)
@@ -1105,6 +1349,8 @@ private:
     // the folder the file dialog opens in (and where $take looks)
     juce::File exportFolder() const
     {
+        if (! onlyTracks.empty()) // (round 190ri: FL renders mixer tracks into the recordings folder)
+            return trackFolder != juce::File() ? trackFolder : engine.getRecordingFolder();
         return lastFolder.isDirectory() ? lastFolder
                : suggestedFolder.isDirectory() ? suggestedFolder
                                                : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
@@ -1116,6 +1362,8 @@ private:
         const auto& song = engine.getSong();
         exportnaming::Context c;
         c.project = suggestedName.toStdString();
+        if (! onlyTracks.empty() && engine.getRecordingStem().isNotEmpty())
+            c.project = engine.getRecordingStem().toStdString();
         const auto now = nowForNaming != juce::Time() ? nowForNaming : juce::Time::getCurrentTime();
         c.year = now.getYear();
         c.month = now.getMonth() + 1;
@@ -1156,20 +1404,67 @@ private:
         return juce::String::fromUTF8 (exportnaming::resolve (options.nameTemplate, namingContext(), stems).c_str());
     }
 
+    // Round 190qp (#215 follow-up: "/BOUNCE/..." still opened the file manager): a file name with a folder part names the
+    // folder and the file, so Export... writes there at once (a file already there: asked once, as Same as last time).
+    // A plain name keeps FL's order: the file dialog, opening in the export folder. (Not for track renders straight to
+    // their "Record to" files, nor the demo takes: chooseFile handles those first.)
+    // Round 190qo's LYNX extra "Export to the File name's folder without asking" (issue #215, off by default) does the same
+    // for every name (rollup 0.1.32 step 2: one path for both).
+    bool writesWithoutDialog() const
+    {
+        if (! onlyTracks.empty())
+            return true;
+        return naming && (exportnaming::hasFolders (options.nameTemplate) || (saveextras::exportNoDialog() && exportFolder().isDirectory()));
+    }
+    juce::File directTarget() const { return exportFolder().getChildFile (resolvedName() + juce::String (exportopts::extension (options.format))); }
+
+    void chooseExportFolder()
+    {
+        folderChooser = lynx::ui::makeFileChooser (tr ("Select the folder where output should be rendered..."), exportFolder(), {});
+        lynx::ui::launchChooser (folderChooser, juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                 [safe = juce::Component::SafePointer<ExportPanel> (this)] (const juce::FileChooser& fc) {
+                                     if (safe == nullptr)
+                                         return;
+                                     if (const auto dir = fc.getResult(); dir.isDirectory())
+                                         safe->setExportFolder (dir);
+                                 });
+    }
+
+public:
+    void setExportFolder (const juce::File& dir)
+    {
+        (onlyTracks.empty() ? lastFolder : trackFolder) = dir;
+        refreshName();
+    }
+    bool writesWithoutDialogForCheck() { readControls(); return writesWithoutDialog(); }
+    void clickExportForCheck() { chooseFile(); }
+    juce::File directTargetForCheck() const { return directTarget(); }
+    juce::File exportFolderForCheck() const { return exportFolder(); }
+    // the Export button's path without the system dialog: true when it wrote / would write without asking (the file is
+    // `*started`); false when it would open the file dialog
+    std::function<void (const juce::File&)> startExportForCheck;
+    static juce::File baseFolderAfterForCheck() { return lastFolder; }
+
+private:
     void refreshName()
     {
         if (! naming)
             return;
         const auto ext = juce::String (exportopts::extension (options.format));
-        auto text = tr ("File:") + " " + resolvedName() + ext;
+        // round 190qp: with folders in the name Export... writes straight there, so the line shows the whole path
+        auto text = tr ("File:") + " " + (writesWithoutDialog() ? directTarget().getFullPathName() : resolvedName() + ext);
         if (options.stems != exportopts::Stems::none)
         {
             const auto base = resolvedName().toStdString();
             const auto example = juce::String::fromUTF8 (exportopts::stemFileName (base, 1, "Kick", exportopts::extension (options.format)).c_str());
             text = tr ("Stems:") + " " + example + ", ...";
+            if (writesWithoutDialog())
+                text = tr ("Stems:") + " " + exportFolder().getChildFile (example).getFullPathName() + ", ...";
         }
         namePreview.setText (text, juce::dontSendNotification);
         namePreview.setTooltip (text);
+        folderButton.setTooltip (tr ("The folder the export goes to: {0}. With a folder in the file name (a /), Export... writes there without asking for the file",
+                                     { exportFolder().getFullPathName() }));
     }
 
     void showWildcards()
@@ -1182,6 +1477,13 @@ private:
             const auto token = juce::String (std::string (w.token));
             menu.addItem (id++, token + "   " + tr (juce::String (std::string (w.meaning))));
         }
+        // issue #215 (round 190qo, LYNX extra): Export... without the file dialog
+        menu.addSeparator();
+        menu.addItem (tr ("Export to the File name's folder without asking"), true, saveextras::exportNoDialog(), [safe = juce::Component::SafePointer<ExportPanel> (this)] {
+            workflowextras::setExtra ("export.noDialog", ! saveextras::exportNoDialog());
+            if (safe != nullptr)
+                safe->refreshName();
+        });
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&wildcardButton), [safe = juce::Component::SafePointer<ExportPanel> (this)] (int chosen) {
             if (safe != nullptr && chosen > 0 && chosen <= (int) std::size (exportnaming::wildcards))
                 safe->insertWildcard (juce::String (std::string (exportnaming::wildcards[(std::size_t) chosen - 1].token)));
@@ -1220,7 +1522,9 @@ private:
         options.maxTailSeconds = tails[juce::jlimit (0, 3, tailLengthBox.getSelectedItemIndex())];
         options.stems = (Stems) juce::jmax (0, stemsBox.getSelectedItemIndex());
         options.stemsIncludeMaster = stemsMaster.getToggleState();
+        options.stemsIncludeCurrent = stemsCurrent.isVisible() && stemsCurrent.getToggleState(); // (round 190vt)
         options.sections = additions && sectionsToggle.getToggleState();
+        options.songSections = songSectionsShown && songSectionsToggle.getToggleState(); // (round 190ol)
         if (naming) // (round 190ng)
             options.nameTemplate = nameEditor.getText().toStdString();
         options.format = (Format) formatButtons.getSelected();
@@ -1267,9 +1571,9 @@ private:
             if (i != (int) previousFormat && alsoToggles[(std::size_t) i].getToggleState())
                 options.moreFormats |= 1u << i;
         options = clamped (options); // (the main format is not "more")
-        // (round 190ap: the preset's name stays only while the choices are still the preset's)
-        if (const auto* p = chosenPreset(); p != nullptr && ! (fitted (p->options) == options))
-            presetBox.setSelectedId (0, juce::dontSendNotification);
+        // (round 190ap: the preset's name stayed only while the choices were still the preset's; issue #355, round 190td:
+        // it stays, with the "modified" mark, so Update can keep the change)
+        updatePresetButtons();
 
         if (options.format != previousFormat)
             writeControls(); // the bit depth list changes with the format
@@ -1298,6 +1602,16 @@ private:
                                                            : tr ("The song is cut at its Playlist markers and each section becomes a file named after its marker; with stems, each section gets its stems. Sections: {0}",
                                                                  { names.joinIntoString (", ") }));
         }
+        if (songSectionsShown) // (round 190ol)
+        {
+            const auto lane = laneSections (songNow);
+            songSectionsToggle.setEnabled (! realtime && options.range == Range::song && ! lane.empty());
+            juce::StringArray names;
+            for (const auto& section : lane)
+                names.add (juce::String::fromUTF8 (section.name.c_str()));
+            songSectionsToggle.setTooltip (tr ("The song is cut at the sections of its Sections lane and each section becomes a file named after it; with stems, each section gets its stems. Sections: {0}",
+                                               { names.joinIntoString (", ") }));
+        }
         updatePresetButtons();
         loopsBox.setEnabled (! realtime && clip == nullptr && ! sectioned);
         // a real-time bounce (round 165c): the device's rate, the song or the selection once, the Master's effects, the
@@ -1319,6 +1633,8 @@ private:
                     rateBox.setSelectedItemIndex (i, juce::dontSendNotification);
         }
         stemsMaster.setEnabled (! realtime && options.stems != Stems::none && clip == nullptr);
+        // (round 190vt: FL's Current box splits mixer tracks only; greyed without a Current track in the Mixer)
+        stemsCurrent.setEnabled (! realtime && options.stems == Stems::mixerTracks && clip == nullptr && mixerops::currentTrack (engine.getSong()) > 0);
         normalizeToggle.setEnabled (! masterMode); // (the mastering sets the level)
         const auto ditherable = (options.format == Format::wav && options.wavBits != 32) || options.format == Format::flac || options.format == Format::aiff;
         ditherBox.setEnabled (ditherable);
@@ -1386,7 +1702,7 @@ private:
     void renderClip()
     {
         readControls();
-        clipRenderSettingsFile().replaceWithText (juce::String (exportopts::toText (options)));
+        safewrite::replaceWithText (clipRenderSettingsFile(), juce::String (exportopts::toText (options)));
         auto mode = clip;
         const auto o = options;
         close(); // deletes this panel: no `this` after this point
@@ -1399,20 +1715,23 @@ private:
     {
         if (persistent)
         {
-            auto remembered = options; // (the locked stem choice of a track render is not remembered)
+            auto kept = options; // (the locked stem choice, the format and the name of a track render are not remembered)
             if (! onlyTracks.empty())
             {
-                remembered.stems = rememberedStems;
-                remembered.stemsIncludeMaster = rememberedStemsMaster;
+                kept.stems = rememberedStems;
+                kept.stemsIncludeMaster = rememberedStemsMaster;
+                kept.format = remembered.format;
+                kept.moreFormats = remembered.moreFormats;
+                kept.nameTemplate = remembered.nameTemplate;
             }
             if (masterMode)
             {
-                remembered.master = false;
-                remembered.stems = beforeMaster.stems;
-                remembered.stemsIncludeMaster = beforeMaster.stemsIncludeMaster;
-                remembered.normalize = beforeMaster.normalize;
+                kept.master = false;
+                kept.stems = beforeMaster.stems;
+                kept.stemsIncludeMaster = beforeMaster.stemsIncludeMaster;
+                kept.normalize = beforeMaster.normalize;
             }
-            exportSettingsFile().replaceWithText (juce::String (exportopts::toText (remembered)));
+            safewrite::replaceWithText (exportSettingsFile(), juce::String (exportopts::toText (kept)));
         }
     }
 
@@ -1448,35 +1767,105 @@ private:
             }
         }
 
+        // round 190pl (--demo ui.export): a take writes the file its script gave, without the system's file dialog
+        if (demo::active())
+            if (auto target = demo::takeExportTarget(); target != juce::File())
+            {
+                target.getParentDirectory().createDirectory();
+                startExport (target.hasFileExtension (extension) ? target : target.withFileExtension (extension));
+                return;
+            }
+
         auto folder = exportFolder();
+        // round 190qp (#215 follow-up): a folder in the file name: written there, no file dialog
+        if (writesWithoutDialog())
+        {
+            const auto target = directTarget();
+            const auto write = [folder, target] (ExportPanel& panel) {
+                if (! panel.onlyTracks.empty())
+                    folder.createDirectory(); // (the recordings folder is made with the first recording)
+                makeFoldersFor (target, folder);
+                panel.startExport (target, folder);
+            };
+            if (target.existsAsFile())
+            {
+                auto* w = new juce::AlertWindow (tr ("Export audio"), tr ("{0} already exists. Replace it?", { target.getFullPathName() }),
+                                                 juce::MessageBoxIconType::QuestionIcon);
+                w->addButton (tr ("Replace"), 1, juce::KeyPress (juce::KeyPress::returnKey));
+                w->addButton (tr ("Cancel"), 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                w->enterModalState (true, juce::ModalCallbackFunction::create ([write, safe = juce::Component::SafePointer<ExportPanel> (this)] (int result) {
+                                        if (result == 1 && safe != nullptr)
+                                            write (*safe);
+                                    }),
+                                    true);
+                return;
+            }
+            write (*this);
+            return;
+        }
         // issue #215 (round 190ng): the name the template gives ("$project" = the project's name, as before)
         const auto name = naming ? resolvedName() : suggestedName;
-        chooser = lynx::ui::makeFileChooser (tr ("Export audio"), folder.getChildFile (name + extension), "*" + extension);
+        // issue #215 follow-up (round 190qb): a template with folders ("BOUNCE/$project") makes them inside the export
+        // folder, so the file dialog opens there; folders made for a dialog that is cancelled are taken away again
+        const auto target = folder.getChildFile (name + extension);
+        const auto made = makeFoldersFor (target, folder);
+        chooser = lynx::ui::makeFileChooser (tr ("Export audio"), target, "*" + extension);
         lynx::ui::launchChooser (chooser, juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting,
-                              [this, extension] (const juce::FileChooser& fc) {
+                              [this, extension, made, folder, offered = target.getParentDirectory()] (const juce::FileChooser& fc) {
                                   auto file = fc.getResult();
 
                                   if (file == juce::File())
+                                  {
+                                      for (const auto& dir : made) // (innermost first; only while still empty)
+                                          if (dir.isDirectory() && dir.getNumberOfChildFiles (juce::File::findFilesAndDirectories | juce::File::ignoreHiddenFiles) == 0)
+                                              dir.deleteFile();
                                       return;
+                                  }
 
                                   if (! file.hasFileExtension (extension))
                                       file = file.withFileExtension (extension);
-                                  startExport (file);
+                                  // round 190qp: the file kept in the folder the template made: the export folder stays
+                                  // the one above it (it became ".../BOUNCE", so the next export went to BOUNCE/BOUNCE)
+                                  startExport (file, file.getParentDirectory() == offered ? folder : juce::File());
                               });
     }
 
-    // Renders to `file` with the window's choices (the file dialog's result, or "Same as last time"). Closes the window.
-    void startExport (juce::File file)
+    // issue #215 follow-up (round 190qb): makes the folders between `base` and `file` that don't exist yet; the ones it
+    // made, innermost first (nothing for a file right in `base`, or one outside it)
+    static juce::Array<juce::File> makeFoldersFor (const juce::File& file, const juce::File& base)
     {
+        juce::Array<juce::File> missing;
+        for (auto dir = file.getParentDirectory(); dir != base && dir.isAChildOf (base); dir = dir.getParentDirectory())
+            if (! dir.isDirectory())
+                missing.add (dir);
+        juce::Array<juce::File> made;
+        for (int i = missing.size(); --i >= 0;)
+            if (missing[i].createDirectory().wasOk())
+                made.insert (0, missing[i]);
+        return made;
+    }
+
+    // Renders to `file` with the window's choices (the file dialog's result, or "Same as last time"). Closes the window.
+    // `base`: the export folder for next time when the name's own folders put the file below it (none: the file's folder)
+    void startExport (juce::File file, juce::File base = {})
+    {
+        if (startExportForCheck)
+        {
+            if (onlyTracks.empty())
+                lastFolder = base != juce::File() ? base : file.getParentDirectory();
+            startExportForCheck (file);
+            return;
+        }
         const auto o = options;
         auto& engineRef = engine;
         const auto tracks = onlyTracks;
         const auto after = afterRender;
         const auto inRealTime = realtime;
-        lastFolder = file.getParentDirectory();
+        if (onlyTracks.empty())
+            lastFolder = base != juce::File() ? base : file.getParentDirectory();
         // round 190ap: what "Same as last time" repeats (the plain Export window only)
         if (persistent && additions)
-            exportLastFile().replaceWithText (juce::String::fromUTF8 (exportopts::lastExportToText ({ o, file.getFullPathName().toStdString() }).c_str()));
+            safewrite::replaceWithText (exportLastFile(), juce::String::fromUTF8 (exportopts::lastExportToText ({ o, file.getFullPathName().toStdString() }).c_str()));
         engineRef.capturePluginStates(); // the copy carries the current plugin state
 
         if (inRealTime) // round 165c: through the device, in real time
@@ -1514,7 +1903,7 @@ private:
     }
 
 public:
-    std::function<void (const std::vector<juce::File>&)> afterRender; // showExportDialogForTracks: once the files are written
+    TrackRenderDone afterRender; // showExportDialogForTracks: once the files are written
 
 private:
     AudioEngine& engine;
@@ -1529,6 +1918,8 @@ private:
     juce::ComboBox masterBox;
     exportopts::Stems rememberedStems = exportopts::Stems::none;
     bool rememberedStemsMaster = false;
+    exportopts::Options remembered; // what the window opened with (a track render keeps the last export's format and name)
+    juce::File trackFolder;         // "Folder..." of a track render (this window only; none = the recordings folder)
     exportopts::Options options;
     juce::Label tracksLabel, tracksText;
 
@@ -1536,12 +1927,17 @@ private:
     juce::Label rangeLabel, loopsLabel, tailLabel, tailLengthLabel, stemsLabel;
     juce::ComboBox rangeBox, loopsBox, tailBox, tailLengthBox, stemsBox;
     juce::ToggleButton stemsMaster;
+    juce::ToggleButton stemsCurrent; // round 190vt (QW-F10): FL's "Current" box
     // round 190ap: "One file per marker section", the presets row and "Same as last time"
     bool additions = false;
     juce::ToggleButton sectionsToggle;
+    juce::ToggleButton songSectionsToggle; // round 190ol: "One file per section" (the Sections lane)
+    bool songSectionsShown = false;
     juce::Label presetLabel;
     juce::ComboBox presetBox;
-    juce::TextButton savePresetButton { tr ("Save...") }, deletePresetButton { tr ("Delete") }, sameAsLastButton { tr ("Same as last time") };
+    juce::TextButton savePresetButton { tr ("Save as...") }, deletePresetButton { tr ("Delete") }, sameAsLastButton { tr ("Same as last time") };
+    juce::TextButton updatePresetButton { tr ("Update") }, renamePresetButton { tr ("Rename...") }; // (issue #355)
+    juce::Label modifiedMark; // (issue #355)
     std::vector<exportopts::Preset> presets;
     exportopts::LastExport lastExport;
     bool snapshotLast = false; // --versionsshot: the last export's folder need not exist
@@ -1562,6 +1958,8 @@ private:
     juce::Label nameLabel, namePreview;
     juce::TextEditor nameEditor;
     juce::TextButton wildcardButton;
+    juce::TextButton folderButton; // round 190qp
+    std::unique_ptr<juce::FileChooser> folderChooser;
     juce::Time nowForNaming; // (--issues190ngshot: a fixed time; else now)
 
     static inline juce::File lastFolder;
@@ -2254,6 +2652,18 @@ void consolidatePlaylistSelection (AudioEngine& engine, const std::vector<int>& 
     consolidate (engine, plan, renderFolder());
 }
 
+void consolidatePlaylistRange (AudioEngine& engine, const std::vector<int>& clips, int topTrack, std::int64_t from, std::int64_t to)
+{
+    quickrender::Plan plan;
+    const auto r = quickrender::planRange (engine.getSong(), clips, topTrack, from, to, plan);
+    if (r != quickrender::Result::ok)
+    {
+        explain (r);
+        return;
+    }
+    consolidate (engine, plan, renderFolder());
+}
+
 void renderPatternAsAudioClip (AudioEngine& engine, int pattern, int how)
 {
     const auto& song = engine.getSong();
@@ -2442,7 +2852,7 @@ int writeProjectBones (const Song& song, const juce::File& dir, juce::StringArra
         if (bone.kind == quickrender::Bone::Kind::mixer)
         {
             file = folder.getChildFile (name + ProjectFile::mixerTrackStateExtension);
-            ok = file.replaceWithText (ProjectFile::mixerTrackStateToJson (song.mixer[(std::size_t) bone.track]));
+            ok = safewrite::replaceWithText (file, ProjectFile::mixerTrackStateToJson (song.mixer[(std::size_t) bone.track]));
         }
         else if (bone.kind == quickrender::Bone::Kind::effect)
         {
@@ -2457,10 +2867,10 @@ int writeProjectBones (const Song& song, const juce::File& dir, juce::StringArra
                 juce::MemoryBlock state;
                 if (state.fromBase64Encoding (juce::String (slot.plugin.state)))
                     preset.state.assign ((const std::uint8_t*) state.getData(), (const std::uint8_t*) state.getData() + state.getSize());
-                ok = ! preset.state.empty() && file.replaceWithText (juce::String::fromUTF8 (pluginpresets::toText (preset).c_str()));
+                ok = ! preset.state.empty() && safewrite::replaceWithText (file, juce::String::fromUTF8 (pluginpresets::toText (preset).c_str()));
             }
             else
-                ok = file.replaceWithText (juce::String::fromUTF8 (presets::toText (slot.kind, bone.name, slot.params).c_str()));
+                ok = safewrite::replaceWithText (file, juce::String::fromUTF8 (presets::toText (slot.kind, bone.name, slot.params).c_str()));
         }
         else
         {
@@ -2543,6 +2953,123 @@ std::unique_ptr<juce::Component> makeExportPanelForTracks (AudioEngine& engine, 
     return std::make_unique<ExportPanel> (engine, juce::File(), "LYNX SHARE", false, 0, tracks);
 }
 
+juce::String exportFolderTemplateCheck (AudioEngine& engine, const juce::File& folder, const juce::String& shotPrefix)
+{
+    juce::StringArray failed;
+    const auto expect = [&failed] (const char* what, bool ok, const juce::String& detail = {}) {
+        if (! ok)
+            failed.add (juce::String (what) + (detail.isEmpty() ? juce::String() : " (" + detail + ")"));
+    };
+    folder.createDirectory();
+    const auto before = ExportPanel::baseFolderAfterForCheck();
+    {
+        ExportPanel panel (engine, folder, "Song", false, 0);
+        panel.setSize (620, panel.getHeight());
+        panel.setExportFolder (folder);
+        std::vector<juce::File> started;
+        panel.startExportForCheck = [&started] (const juce::File& f) { started.push_back (f); };
+        const auto when = juce::Time (2026, 10, 23, 22, 21, 0, 0, true);
+        panel.setNameTemplateForSnapshot ("/BOUNCE/$project_D$day-M$month-Y$year", when);
+        const auto wanted = folder.getChildFile ("BOUNCE").getChildFile ("Song_D23-M11-Y2026.wav");
+        expect ("folder template writes without the dialog", panel.writesWithoutDialogForCheck());
+        expect ("its target", panel.directTargetForCheck() == wanted, panel.directTargetForCheck().getFullPathName());
+        expect ("the preview shows the whole path", panel.namePreviewForSnapshot().contains (wanted.getFullPathName()), panel.namePreviewForSnapshot());
+        if (shotPrefix.isNotEmpty())
+            for (const auto scale : { 1.0f, 1.5f })
+            {
+                const juce::File png (shotPrefix + (scale > 1.0f ? "-export-folder-name@150.png" : "-export-folder-name.png"));
+                png.deleteFile();
+                juce::FileOutputStream out (png);
+                juce::PNGImageFormat().writeImageToStream (panel.createComponentSnapshot (panel.getLocalBounds(), true, scale), out);
+            }
+        // Export...: no file dialog, the file in BOUNCE (made), the export folder stays the one above it
+        panel.clickExportForCheck();
+        expect ("Export... started the export at once", started.size() == 1 && started.front() == wanted,
+                started.empty() ? juce::String ("nothing") : started.front().getFullPathName());
+        expect ("the BOUNCE folder was made", folder.getChildFile ("BOUNCE").isDirectory());
+        expect ("the export folder stays (no BOUNCE/BOUNCE next time)", ExportPanel::baseFolderAfterForCheck() == folder,
+                ExportPanel::baseFolderAfterForCheck().getFullPathName());
+        panel.clickExportForCheck();
+        expect ("a second export goes to the same file", started.size() == 2 && started.back() == wanted);
+        // the file is there: asked first (Replace / Cancel), nothing started until then
+        safewrite::replaceWithText (wanted, "x");
+        panel.clickExportForCheck();
+        auto* modal = juce::Component::getCurrentlyModalComponent();
+        expect ("an existing file asks first", started.size() == 2 && dynamic_cast<juce::AlertWindow*> (modal) != nullptr);
+        if (auto* alert = dynamic_cast<juce::AlertWindow*> (modal))
+            delete alert;
+        wanted.deleteFile();
+        // a plain name keeps FL's order: the file dialog
+        panel.setNameTemplateForSnapshot ("$project_$bpm", when);
+        expect ("a plain name opens the file dialog", ! panel.writesWithoutDialogForCheck());
+        expect ("its preview is the name alone", ! panel.namePreviewForSnapshot().contains (folder.getFullPathName()), panel.namePreviewForSnapshot());
+        // rollup 0.1.32 step 2: round 190qo's extra (issue #215) takes every name the same way
+        {
+            const auto kept = saveextras::exportNoDialog();
+            saveextras::setExportNoDialog (true);
+            panel.setNameTemplateForSnapshot ("$project_$bpm", when);
+            expect ("with the extra on a plain name writes without the dialog", panel.writesWithoutDialogForCheck());
+            const auto before2 = started.size();
+            panel.clickExportForCheck();
+            expect ("Export... started it in the export folder", started.size() == before2 + 1 && started.back().getParentDirectory() == folder,
+                    started.size() > before2 ? started.back().getFullPathName() : juce::String ("nothing"));
+            saveextras::setExportNoDialog (kept);
+        }
+        panel.setExportFolder (before);
+    }
+    folder.getChildFile ("BOUNCE").deleteRecursively();
+    return failed.isEmpty() ? juce::String ("OK") : "ERROR " + failed.joinIntoString ("; ");
+}
+
+juce::String exportTracksWindowCheck (AudioEngine& engine, const juce::File& recordings, const juce::String& shotPrefix)
+{
+    juce::StringArray failed;
+    const auto expect = [&failed] (const char* what, bool ok, const juce::String& detail = {}) {
+        if (! ok)
+            failed.add (juce::String (what) + (detail.isEmpty() ? juce::String() : " (" + detail + ")"));
+    };
+    engine.setRecordingTarget (recordings, "Song");
+    const auto before = ExportPanel::baseFolderAfterForCheck();
+    {
+        ExportPanel panel (engine, juce::File(), "LYNX SHARE", false, -1, { 5, 2 });
+        panel.setSize (620, panel.getHeight());
+        std::vector<juce::File> started;
+        panel.startExportForCheck = [&started] (const juce::File& f) { started.push_back (f); };
+        expect ("no file dialog", panel.writesWithoutDialogForCheck());
+        const auto target = panel.directTargetForCheck();
+        expect ("WAV", target.hasFileExtension ("wav"), target.getFileName());
+        expect ("the recordings folder", target.getParentDirectory() == recordings, target.getFullPathName());
+        // "Song_2026-11-25 15-20-58_$track" ($track is each file's insert)
+        expect ("FL's recording name", target.getFileNameWithoutExtension().startsWith ("Song_2") && target.getFileNameWithoutExtension().endsWith ("_$track")
+                                           && target.getFileNameWithoutExtension().length() == juce::String ("Song_2026-11-25 15-20-58_$track").length(),
+                target.getFileName());
+        if (shotPrefix.isNotEmpty())
+            for (const auto scale : { 1.0f, 1.5f })
+            {
+                const juce::File png (shotPrefix + (scale > 1.0f ? "-1-render-window@150.png" : "-1-render-window.png"));
+                png.deleteFile();
+                juce::FileOutputStream out (png);
+                juce::PNGImageFormat().writeImageToStream (panel.createComponentSnapshot (panel.getLocalBounds(), true, scale), out);
+            }
+        panel.clickExportForCheck();
+        expect ("Start started it", started.size() == 1 && started.front().getParentDirectory() == recordings);
+        expect ("the recordings folder was made", recordings.isDirectory());
+        expect ("the Export window's folder is left alone", ExportPanel::baseFolderAfterForCheck() == before);
+        // the files: one per insert, the Master's too, "_2" for a second insert of the same name
+        auto song = engine.getSong();
+        song.mixer[2].name = song.mixer[5].name = "Vox";
+        exportopts::Options o;
+        o.stems = exportopts::Stems::mixerTracks;
+        o.stemsIncludeMaster = true;
+        const auto plan = planStemExport (song, o, recordings.getChildFile ("Song_x_$track.wav"), { 0, 2, 5 });
+        juce::StringArray names;
+        for (const auto& i : plan.items)
+            names.add (i.file.getFileName());
+        expect ("the files' names", names == juce::StringArray { "Song_x_Master.wav", "Song_x_Vox.wav", "Song_x_Vox_2.wav" }, names.joinIntoString (" | "));
+    }
+    return failed.isEmpty() ? juce::String ("OK") : "ERROR " + failed.joinIntoString ("; ");
+}
+
 std::unique_ptr<juce::Component> makeClipRenderPanel (AudioEngine& engine)
 {
     auto mode = std::make_shared<ClipRenderMode>();
@@ -2554,7 +3081,7 @@ std::unique_ptr<juce::Component> makeClipRenderPanel (AudioEngine& engine)
 }
 
 void showExportDialogForTracks (AudioEngine& engine, const juce::File& suggestedFolder, const juce::String& suggestedName,
-                                const std::vector<int>& tracks, std::function<void (const std::vector<juce::File>&)> afterRender)
+                                const std::vector<int>& tracks, TrackRenderDone afterRender)
 {
     juce::DialogWindow::LaunchOptions options;
     auto panel = std::make_unique<ExportPanel> (engine, suggestedFolder, suggestedName.isNotEmpty() ? suggestedName : "LYNX SHARE", true, -1, tracks);
@@ -2590,6 +3117,29 @@ void showMasterDialog (AudioEngine& engine, const juce::File& suggestedFolder, c
         keepAboveMainWindow (*dialog);
 }
 
+juce::String exportAudioNow (AudioEngine& engine, int format, const juce::File& file, double& seconds, float& peak)
+{
+    using namespace exportopts;
+    if (format < 0 || format >= offeredFormats())
+        return "That format cannot be written on this system";
+    // the Export window's remembered choices for that one format, the range as the window would pick it
+    auto o = withSingleFormat (withOfferedFormats (fromText (exportSettingsFile().loadFileAsString().toStdString())), (Format) format);
+    const auto& song = engine.getSong();
+    o.stems = Stems::none;
+    o.sections = o.songSections = false;
+    o.range = song.mode == PlayMode::song && (! song.playlist.empty() || patternblocks::active (song)) ? Range::song : Range::pattern;
+    o.showWhenDone = false;
+    file.getParentDirectory().createDirectory();
+    engine.capturePluginStates(); // (new plugin instances from the saved states, as the command-line exports render)
+    ExportJob job (song, o, file);
+    juce::String error;
+    if (! job.run ([] (double) { return true; }, error))
+        return error.isNotEmpty() ? error : juce::String ("The export failed");
+    seconds = job.getMusicSeconds();
+    peak = job.getPeak();
+    return {};
+}
+
 void showExportDialog (AudioEngine& engine, const juce::File& suggestedFolder, const juce::String& suggestedName, int format)
 {
     juce::DialogWindow::LaunchOptions options;
@@ -2601,5 +3151,57 @@ void showExportDialog (AudioEngine& engine, const juce::File& suggestedFolder, c
     options.escapeKeyTriggersCloseButton = true;
     if (auto* dialog = options.launchAsync())
         keepAboveMainWindow (*dialog);
+}
+} // namespace lynx
+
+namespace lynx
+{
+// Issue #355 (round 190td): the preset row's Update and Rename..., and the "modified" mark (also --selftest "details190td")
+juce::String exportPresets355Check (AudioEngine& engine, const juce::String& shotPrefix)
+{
+    juce::StringArray failed;
+    const auto expect = [&failed] (const char* what, bool ok, const juce::String& detail = {}) {
+        if (! ok)
+            failed.add (juce::String (what) + (detail.isEmpty() ? juce::String() : " (" + detail + ")"));
+    };
+    ExportPanel panel (engine, juce::File(), "Song", false, 0);
+    panel.setAdditionsForSnapshot(); // (two presets, "Stems for mixing" chosen; nothing is written: not persistent)
+    panel.setSize (620, panel.getHeight());
+    const auto stems = panel.presetsForCheck();
+    expect ("the preset is chosen", panel.chosenPresetForCheck() == "Stems for mixing", panel.chosenPresetForCheck());
+    expect ("not modified: no mark, Update off", ! panel.modifiedShownForCheck() && ! panel.updateEnabledForCheck());
+    const auto normalizeBefore = panel.optionsForCheck().normalize;
+    panel.setNormalizeForCheck (! normalizeBefore);
+    expect ("a changed choice keeps the preset chosen", panel.chosenPresetForCheck() == "Stems for mixing", panel.chosenPresetForCheck());
+    expect ("... with the modified mark and Update on", panel.modifiedShownForCheck() && panel.updateEnabledForCheck());
+    if (shotPrefix.isNotEmpty())
+        for (const auto scale : { 1.0f, 1.5f })
+        {
+            const juce::File png (shotPrefix + (scale > 1.0f ? "-355-modified@150.png" : "-355-modified.png"));
+            png.deleteFile();
+            juce::FileOutputStream out (png);
+            juce::PNGImageFormat().writeImageToStream (panel.createComponentSnapshot (panel.getLocalBounds(), true, scale), out);
+        }
+    panel.updatePresetForCheck();
+    const auto& after = panel.presetsForCheck();
+    const auto it = std::find_if (after.begin(), after.end(), [] (const exportopts::Preset& p) { return p.name == "Stems for mixing"; });
+    expect ("Update keeps the change in the preset", it != after.end() && it->options.normalize == ! normalizeBefore);
+    expect ("... the other preset untouched", after.size() == stems.size());
+    expect ("... and the mark goes", ! panel.modifiedShownForCheck() && ! panel.updateEnabledForCheck());
+    panel.renamePresetTo ("Stems for mixing", "  Stems (final)  ");
+    const auto& renamed = panel.presetsForCheck();
+    expect ("Rename: the new name, the same choices",
+            std::any_of (renamed.begin(), renamed.end(), [&] (const exportopts::Preset& p) { return p.name == "Stems (final)" && p.options.normalize == ! normalizeBefore; })
+                && std::none_of (renamed.begin(), renamed.end(), [] (const exportopts::Preset& p) { return p.name == "Stems for mixing"; }));
+    expect ("... still chosen", panel.chosenPresetForCheck() == "Stems (final)", panel.chosenPresetForCheck());
+    if (shotPrefix.isNotEmpty())
+        for (const auto scale : { 1.0f, 1.5f })
+        {
+            const juce::File png (shotPrefix + (scale > 1.0f ? "-355-renamed@150.png" : "-355-renamed.png"));
+            png.deleteFile();
+            juce::FileOutputStream out (png);
+            juce::PNGImageFormat().writeImageToStream (panel.createComponentSnapshot (panel.getLocalBounds(), true, scale), out);
+        }
+    return failed.isEmpty() ? juce::String ("OK") : "ERROR " + failed.joinIntoString ("; ");
 }
 } // namespace lynx

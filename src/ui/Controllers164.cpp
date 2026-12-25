@@ -1,4 +1,6 @@
 #include "ui/Controllers164.h"
+#include "ui/FlMods.h" // (issue #393: FL's Ctrl role, ⌘ on a Mac, as the texts say)
+#include "ui/WindowPlaces.h"
 
 #include <algorithm>
 #include <cmath>
@@ -251,7 +253,7 @@ private:
     }
     juce::Rectangle<int> readoutArea() const { return curveArea().translated (0, curveArea().getHeight() + 4).withHeight (18); }
 
-    const EffectSlot* current() const { return locate (const_cast<Song&> (engine.getSong())); }
+    const EffectSlot* current() const { return cowRead ([&] { return locate (const_cast<Song&> (engine.getSong())); }); }
     double value (int param) const
     {
         const auto* fx = current();
@@ -552,9 +554,11 @@ public:
             case SurfaceControl::Kind::knob:
             case SurfaceControl::Kind::slider:
             {
-                const auto range = e.mods.isCtrlDown() || e.mods.isShiftDown() ? 1000.0f : 200.0f; // (fine: Ctrl, as every LYNX knob)
+                const auto range = flmods::ctrl (e.mods) || e.mods.isShiftDown() ? 1000.0f : 200.0f; // (fine: Ctrl, as every LYNX knob)
                 setValue (i, grab.x + (grabAt.y - e.position.y) / range, c.valueY);
-                ui::showValueTip (*this, r.toNearestInt(), juce::String (juce::roundToInt ((*controls)[(std::size_t) i].value * 100.0f)) + "%");
+                // (round 190sz: the controls found again after the edit: the list before may be the undo history's copy now)
+                if (const auto* now = locate (engine.getSong()); now != nullptr && i < (int) now->size())
+                    ui::showValueTip (*this, r.toNearestInt(), juce::String (juce::roundToInt ((*now)[(std::size_t) i].value * 100.0f)) + "%");
                 break;
             }
             case SurfaceControl::Kind::xy:
@@ -594,7 +598,7 @@ public:
         }
         const auto& c = (*controls)[(std::size_t) i];
         if (c.kind == SurfaceControl::Kind::knob || c.kind == SurfaceControl::Kind::slider)
-            setValue (i, c.value + wheel.deltaY * (e.mods.isCtrlDown() ? 0.01f : 0.05f), c.valueY);
+            setValue (i, c.value + wheel.deltaY * (flmods::ctrl (e.mods) ? 0.01f : 0.05f), c.valueY);
     }
 
 private:
@@ -1018,7 +1022,7 @@ std::unique_ptr<juce::Component> dashboardEditor (AudioEngine& engine, std::func
     midi.set = [&engine, locate] (const surface::DashboardMidi& m) {
         engine.editSong ([locate, m] (Song& s) {
             if (auto* c = locate (s); c != nullptr && c->instrument == InstrumentKind::dashboard)
-                surface::writeDashboardMidi (c->pluginState, m);
+                surface::writeDashboardMidi (c->pluginState.edit(), m);
         });
     };
     return std::make_unique<SurfacePanel> (
@@ -1094,6 +1098,7 @@ void open (AudioEngine& engine, int track, int slot)
                                           },
                                           target);
     open[key] = std::make_unique<ControllerWindow> (engine, track, slot, utf8 (effectInfo (kind).name) + " - " + where, std::move (content));
+    windowplaces::tag (*open[key], windowplaces::slotKey (track, slot)); // (round 190oa, DF-130: its place kept with the project)
 }
 
 void closeAll()

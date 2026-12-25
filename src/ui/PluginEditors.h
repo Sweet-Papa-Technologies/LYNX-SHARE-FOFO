@@ -31,6 +31,9 @@ std::unique_ptr<juce::Component> makeNativeEffectEditor (AudioEngine& engine, in
 // Round 170c (#14): drives every stepper of the slot's editor (all pages) with synthetic clicks, drags, wheel notches and
 // trackpad scrolls; one "OK" / "FAIL <why>" line per stepper.
 juce::String stepperSelfTest (AudioEngine& engine, int track, int slot, int pages);
+// Round 190rb: the help line of every control with a parameter painted with that control under the mouse (all pages):
+// a line per control past the plain parameters ("OK" / "FAIL ..."), then "<effect> checked N"
+juce::String helpLineSelfTest (AudioEngine& engine, int track, int slot, int pages);
 // The same editor on an effect node inside a Patcher (round 165c: the Hardware Insert): `locate` finds the node's slot in
 // the song, `running` its running instance (live meters); `name` is shown where a mixer editor names its insert.
 std::unique_ptr<juce::Component> makeNodeEffectEditor (AudioEngine& engine, std::function<EffectSlot* (Song&)> locate,
@@ -51,6 +54,10 @@ bool limiterKneeHeldForSnapshot (juce::Component& editor, bool held);
 // round 190mk: 1 = Prepare for smooth editing, 2 = points 2-3 copied and pasted (insert), 3 = View gradient on / grid inverted, 0 = views back
 bool grossBeatEditForSnapshot (juce::Component& editor, int what);
 bool grossBeatToolsForSnapshot (juce::Component& editor, bool step, bool slide, bool frozen, juce::PopupMenu* optionsMenu);
+// Round 190tn (issue #363): a native effect editor's preset box (the list it opens, ◀ / ▶, its text), for the checks
+juce::PopupMenu nativePresetMenuForCheck (juce::Component& editor);
+void nativePresetStepForCheck (juce::Component& editor, int delta);
+juce::String nativePresetTextForCheck (juce::Component& editor);
 // round 190ld (--details190ldshot): Fruity Delay 3's Time-knob menu while TEMPO SYNC is on (empty otherwise); the
 // Vocoder's band columns as Vocoder::controlOutput 0…7 packs them; Fruity Limiter's graph fed `steps` synthetic frames
 // and paused (false: not a Limiter / Maximus monitor)

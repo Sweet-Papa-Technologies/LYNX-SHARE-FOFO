@@ -1,5 +1,5 @@
 ---
-source: 7ca5e689db
+source: 37d38b692d
 ---
 ![快速新增面板：樂器在左，效果器在右，每項都標有內建或內建 FL 引擎](/assets/img/wiki/quickadd.webp)
 
@@ -56,14 +56,14 @@ FL Studio 的原生外掛從不會被載入。LYNX SHARE 為每一個都準備�
 
 ## 需要你的 FL Studio 安裝的引擎
 
-LYNX SHARE 不含任何 Image-Line 的程式碼、音訊或波形資料。有些引擎需要原版外掛所附的波形、取樣、脈衝響應或波表，它們在執行時從你自己的 FL Studio 安裝中讀取。
+LYNX SHARE 不含任何 Image-Line 的程式碼、音訊或波形資料。有些引擎需要原版外掛所附的波形、取樣、脈衝響應或波表，它們在執行時從你自己的 FL Studio 安裝中讀取。沒有 FL Studio 時，它們會播放 LYNX SHARE 自己的資料集，因此能在任何電腦上執行，但聽起來與原版並不完全相同。這時 FL Keys 播放它自己的「Rhodes」、「Grand Piano」和「Roto Organ」；它的「mda Piano」需要 FL Studio。
 
 | 類型 | 引擎 |
 |---|---|
 | 樂器 | FL Keys, DirectWave, BassDrum, Toxic Biohazard, FL Slayer, MiniSynth, Kepler, Transistor Bass, Sawer, Autogun, Fruity DrumSynth Live, BooBass, Harmor, Harmless, GMS, Morphine |
 | 效果器 | Hardcore, Maximus, Soundgoodizer, Fruity Convolver, Distructor, Vocodex |
 
-如果找不到這些檔案，新增此類引擎可能會失敗，並提示找不到 FL Studio 安裝的資料檔，或無法讀取。
+通道視窗的選單可以用 `使用 FL Studio 的資料` 和 `使用 LYNX SHARE 自己的資料` 在兩者之間切換通道使用的資料。FL Studio 的原廠預設集、Harmless 和 Harmor 的機架壓縮器類型，以及 Soundgoodizer 的預設集 A 到 D 需要安裝 FL Studio。
 
 ## 第三方外掛的替身
 
@@ -81,7 +81,7 @@ LYNX SHARE 不含任何 Image-Line 的程式碼、音訊或波形資料。有些
 - 缺少的樂器目前不會被替代。缺少的樂器外掛會變成依通道名稱選出的內建合成器。
 - 原外掛參數的自動化會保留，但不會驅動替身。
 - FLEX 包是加密的，不會被開啟。FLEX 通道會得到依其預設集名稱選出的合成器音色。
-- 一個插入軌有 10 個效果插槽。
+- 一個插入軌最多有 25 個效果插槽（顯示十列，清單可捲動）。
 
 ## 相關頁面
 

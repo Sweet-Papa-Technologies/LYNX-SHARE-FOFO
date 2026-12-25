@@ -130,6 +130,22 @@ enum class Action
 
 // The action of a left press with `tool` on `target`. `playlist` selects the Playlist's extras
 // (slip, fades, inline automation, clip menu). Mirrors the editors' mouseDown.
+// Issue #273 (round 190sr): the LYNX extra "editing.selectToolResizes" (Settings › LYNX extras, ui-options.txt
+// "selectToolResizes", off by default): the Select tool resizes a clip or a note from its edges, as the Pencil does (a
+// press anywhere else still selects). FL Studio 2026's Select tool only selects there (checked live in the Playlist and
+// the Piano roll: shots/273-fl2026-*.png of round 190sr), so FL-exact keeps it off.
+inline bool& selectToolResizes() noexcept
+{
+    static bool on = false;
+    return on;
+}
+
+// the Select tool's press on an item's edge resizes it (the extra on, no Shift / Ctrl)
+constexpr bool selectResizesAt (EditTool tool, bool extraOn, bool onEdge, bool shift, bool ctrl) noexcept
+{
+    return tool == EditTool::lasso && extraOn && onEdge && ! shift && ! ctrl;
+}
+
 inline Action leftAction (EditTool tool, Target target, Mods mods, bool playlist)
 {
     const auto onItem = target != Target::empty;
@@ -137,13 +153,20 @@ inline Action leftAction (EditTool tool, Target target, Mods mods, bool playlist
     if (target == Target::clipMenu)
         return Action::openMenu;
 
-    // every tool: Ctrl+click toggles an item in the selection; Ctrl+drag on empty space selects
+    // every tool: Ctrl+press draws a selection box, on an item too, and a Ctrl+click selects that item alone; Ctrl+Shift+click
+    // toggles it (FL 2026, checked live: the Piano roll in round 190up, the Playlist in round 190ut raw/e03-e05, e10, f01)
     if (mods.ctrl)
-        return onItem ? Action::toggleSelect : Action::boxSelect;
+        return onItem && mods.shift ? Action::toggleSelect : Action::boxSelect;
 
     const auto painter = tool == EditTool::brush || tool == EditTool::drumPaint;
 
-    if (tool == EditTool::lasso || (! onItem && mods.shift && ! painter))
+    if (selectResizesAt (tool, selectToolResizes(), target == Target::rightEdge || target == Target::leftEdge, mods.shift, mods.ctrl))
+        return target == Target::rightEdge ? Action::resizeRight : Action::resizeLeft; // (issue #273, LYNX extra)
+    // FL 2026's Playlist (round 190ut, raw/f02, g03, g14): Shift on empty space with the Draw tool paints ("(Shift) add in
+    // Paint mode") and with the Slice tool slices along a slanted line; neither draws a selection box there
+    if (playlist && ! onItem && mods.shift && tool == EditTool::pencil)
+        return Action::paint;
+    if (tool == EditTool::lasso || (! onItem && mods.shift && ! painter && ! (playlist && tool == EditTool::knife)))
         return Action::boxSelect;
 
     switch (tool)
@@ -301,6 +324,22 @@ inline WheelDelta normaliseWheel (double deltaX, double deltaY, bool smooth, boo
         return { deltaX, deltaY, smooth };
     return { deltaX / windowsWheelNotch / 7.0, deltaY / windowsWheelNotch / 7.0, true };
 }
+
+// --- the horizontal wheel (issue #254, round 190ou) ---------------------------------------------------------------
+// One notch of a tilt wheel or of a mouse's second (horizontal) wheel: Windows' WM_MOUSEHWHEEL, X11's buttons 6 / 7
+// (JUCE patch fix 49), a mouse's horizontal wheel on macOS. It comes as deltaX alone and not smooth. A trackpad's
+// sideways swipe is smooth and keeps its own path, and macOS turns Shift+wheel into deltaX with Shift held: that stays
+// Shift+wheel. +1 = a notch to the right (the view goes later), -1 to the left, 0 = not a horizontal wheel's notch.
+inline int horizontalWheelNotch (double deltaX, double deltaY, bool smooth, bool shift) noexcept
+{
+    if (smooth || shift || deltaY != 0.0 || deltaX == 0.0)
+        return 0;
+    return deltaX < 0.0 ? 1 : -1; // (JUCE: a tilt to the right is a negative deltaX, as on a trackpad)
+}
+
+// FL 2026 (round 190ou, Thief: the Playlist at 15.5 px a bar and the Piano roll at 384 px a bar): a notch of the
+// horizontal wheel moves the view 1.5 beats, whatever the zoom
+constexpr double horizontalWheelBeats = 1.5;
 
 // The zoom factor of one trackpad pinch event (macOS magnifyWithEvent, Windows GID_ZOOM: JUCE's mouseMagnify `scale`,
 // 1 = no change), limited so that one event never jumps more than x2.
@@ -529,11 +568,21 @@ inline OverviewWindow overviewDrag (OverviewGrab grab, OverviewWindow from, doub
     return w;
 }
 
-// The window centred on content position `at` (a click outside the window jumps there).
+// The window centred on content position `at` (a drag that starts outside the window jumps there first).
 inline OverviewWindow overviewCentredOn (double at, OverviewWindow w, double total)
 {
     w.start = std::clamp (at - w.length / 2.0, 0.0, std::max (0.0, total - w.length));
     return w;
+}
+
+// Round 190uo (issue #383, yannikthegenius): a press outside the window moves nothing until the mouse has travelled
+// `slopPixels` from the press, so a click meant for the ruler just under the strip no longer scrolls the view. FL 2026
+// (live look 12-03, Playlist and Piano roll): a plain click outside the window leaves the view where it is (≤ 2 px), as
+// does a click inside it; LYNX keeps its own "drag from anywhere": once the press becomes a drag the window centres on
+// the press and follows the mouse.
+inline bool overviewPressBecomesDrag (double dx, double dy, double slopPixels = 4.0)
+{
+    return dx * dx + dy * dy >= slopPixels * slopPixels;
 }
 
 // FL 2026 [SHOT, round 165z-b]: a double right-click held down is the Mute tool. The first right-click already deleted

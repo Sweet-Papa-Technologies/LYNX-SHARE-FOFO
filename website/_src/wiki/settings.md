@@ -12,6 +12,7 @@ The Settings window has eight pages: Audio, MIDI, General, Theme, Files, LYNX ex
 1. Open the `Options` menu and choose a page, for example `General settings...`.
 2. Click another tab along the top to move to another page.
 3. Change the setting. It applies at once, except the language and the interface font, which apply when LYNX SHARE restarts.
+4. To start a page over, click `Reset this page` at the bottom of the window and confirm. `Undo` takes it back for a few seconds. What makes the setup yours stays: the language and the layout style, the audio and MIDI devices, the controller links and your saved theme presets. The Project, Info and Files pages have no reset.
 
 `F10` opens the MIDI page and `F11` the Info page.
 
@@ -49,12 +50,12 @@ The Settings window has eight pages: Audio, MIDI, General, Theme, Files, LYNX ex
 
 | Setting | What it does |
 |---|---|
-| `Layout style` | Pattern workflow (default), Clip-launch workflow or Simple workflow |
+| `Layout style` | Pattern layout (default), Clip-launch layout or Simple layout |
 | `Default template`, `Startup project` | The template that opens with `File › New`, and what opens at start-up: `Empty project`, `Default template` or `Last used project`. `File › Save as template...` adds your own |
 | `Session clips of Live sets` | Where the session clips of an imported Live set go: the clip grid, or the Playlist after the arrangement |
-| `Language`, `Interface font` | Applied at the next start |
-| `Interface size`, `Menu density` | Scale of the whole interface, and compact or comfortable menus |
-| `Waveforms` | Clean (the clip colour) or spectral colours, optionally with stereo channels apart |
+| `Language`, `Interface font` | Applied at the next start. The font list shows each font in its own typeface |
+| `Interface size`, `Menu spacing` | Scale of the whole interface, and compact or comfortable menus |
+| `Waveforms` | Clean (the clip color) or spectral colors, optionally with stereo channels apart |
 | `Note names`, `Black notes` | English, Germanic or solfège names, with sharps or flats |
 | `Plugin style` | The look of the built-in plugin windows: automatic, or one style for every plugin |
 | `Animations`, `Animation rate` | Interface animations, and how often the playhead and meters move |
@@ -67,7 +68,7 @@ The Settings window has eight pages: Audio, MIDI, General, Theme, Files, LYNX ex
 | `Disable typing keyboard priority by default` | For plugins you add from then on. Off by default |
 | `Maximum undo levels` | 25 to 1000 |
 | `Manage messages` | Under `Hints and warnings`. Ticked messages are shown. Untick one to skip its question |
-| Backup | How often a backup copy is saved, how many are kept per project, and `Open backup folder` |
+| Backup | How often a backup copy is saved, how many are kept per project, and `Open backup folder`. `Ask for a name and location when saving a new project (FL's Save as window)` turns the Save as window back on after `Don't show this in the future` |
 | `Run plugins in a separate process` | A crashing plugin does not take LYNX SHARE down. Off by default |
 | `Substitute missing plugins with LYNX SHARE equivalents` | On by default. When a project uses a third-party plugin that is not installed, LYNX SHARE's stand-in loads with matching settings where it has one. The project keeps the original plugin and uses it again once it is installed |
 | `Limit the number of open plugin editors` | At most 25 plugin editor windows stay open. On by default |
@@ -80,10 +81,10 @@ The Settings window has eight pages: Audio, MIDI, General, Theme, Files, LYNX ex
 
 | Setting | What it does |
 |---|---|
-| Theme box | Picks a preset. `Import...` and `Export...` read and write `.lynxtheme` files, `Save preset...` keeps the current theme, `Default` resets it |
-| `Accent color`, `Background`, `Workspace` | The three colours of a theme. The workspace colour can follow the background automatically |
-| Workspace image | A PNG, JPEG or GIF behind the windows, with `Image fit`, `Image opacity` and `Dim` |
-| Startup sound | Your own sound of 30 seconds or less, or LYNX SHARE's own |
+| Theme box | Picks a preset. `Import...` and `Export...` read and write `.lynxtheme` files, `Save preset...` keeps the current theme, `Default theme` puts the default theme back |
+| `Accent color`, `Background`, `Workspace` | The three colors of a theme. The workspace color can follow the background automatically |
+| Workspace image | A PNG, JPEG or GIF behind the windows, with `Image fit`, `Image opacity` and `Darken image` |
+| Startup sound | Your own sound of 30 seconds or less, or LYNX SHARE's own (`Default sound`) |
 
 ## Files
 
@@ -97,13 +98,13 @@ The Settings window has eight pages: Audio, MIDI, General, Theme, Files, LYNX ex
 
 ## LYNX extras
 
-`Options › LYNX extras...`. LYNX SHARE's own additions in one place. All are off by default. Each switch is the same setting as in the menu or page its line names.
+`Options › LYNX extras...`. LYNX SHARE's own additions in one place. Some that only change the look are on by default, and so are a few small additions: MIDI files dropped on the Playlist become pattern clips, the clip gain handle stays in view, new Clip-launch projects get a mixer track for every track, the Recent list and one row per plugin in the plugin lists, the MIDI preview, the Tab completion and Recent downloads in the Browser, and in the Clip-launch layout audio dropped in follows the tempo. Two that are on change the sound: stretched pattern clips loop their pattern, and in the Simple layout a dropped loop takes the tempo and key found in its audio. The rest are off. **FL-exact** turns every extra off except two that FL Studio does too, Esc closing the focused window and the start page. **Recommended** puts each one back at its default. Each switch is the same setting as in the menu or page its line names, and the line of each one on by default says so.
 
 | Setting | What it does |
 |---|---|
 | `Loudness meter beside the Master (LYNX)` | Short-term and integrated loudness (LUFS) and the true peak of the Master, with a Reset button |
 | `Show only used inserts` | Hides the Mixer inserts nothing uses |
-| `Keep links to deleted inserts, greyed (LYNX)` | Deleting an insert keeps the links that went into it, so they can be connected again |
+| `Keep links to deleted inserts, grayed (LYNX)` | Deleting an insert keeps the links that went into it, so they can be connected again |
 | `Mixer groups follow the Playlist (LYNX)` | The Mixer's groups mirror the Playlist's track groups |
 | `Automation lanes` | Automation can sit in lanes under a Playlist track |
 | `Ruler: song bars (LYNX)` | The Piano roll's ruler shows the bar numbers of the place in the song where the pattern plays |
@@ -112,6 +113,15 @@ The Settings window has eight pages: Audio, MIDI, General, Theme, Files, LYNX ex
 | `W shows or hides the selected device's window` | A key for the Device view |
 | `Selecting a device selects its insert in the Mixer` | The Mixer follows the device picked in the Device view |
 | `Use a game controller` | The same switch as on the MIDI page |
+| `Drag a track header to move the track (LYNX)` | On. A plain drag on a Playlist track header moves the track. Off, only `Alt`+drag does, as in FL Studio |
+| `Ctrl+V pastes files copied in the file manager (LYNX)` | On. Audio or MIDI files copied in your file manager are pasted as a drop would place them: in the Playlist, the Channel rack or the Browser |
+| `Drag an effect slot onto another insert to copy it (LYNX)` | On. A slot's name dragged out of the effects panel onto a strip copies the effect with its settings |
+| `Save as and Save to new project folder use the Save as window (LYNX)` | Off. A saved project's Save as uses the Save as window instead of the file dialog |
+| `Shift+drag a selected channel's volume or pan knob: every selected channel follows (LYNX)` | On. With several channels selected in the Channel rack, the knob moves on each of them |
+| `Knobs and mute switches of a selected channel change every selected channel (LYNX)` | Off. The same without `Shift`, also for a reset and the mute switch, as in Ableton Live's mixer |
+| `Recent downloads in the Browser (LYNX)` | On. The Browser lists the audio files that arrive in your Downloads folder, each with an `Analyze` button, and a notice offers to analyse a new one. See [Browser](/wiki/browser/#recent-downloads) |
+| `Audio dropped in the Clip-launch layout follows the tempo` | On. Audio dropped in the Clip-launch layout is warped to the project's tempo (Auto-warp), in the same undo step as the drop |
+| `Audio dropped on the Playlist follows the tempo (Pattern layout, LYNX)` | Off. The same in the Pattern layout, where FL Studio leaves a dropped clip as it is |
 
 ## Project
 
@@ -125,10 +135,25 @@ The Settings window has eight pages: Audio, MIDI, General, Theme, Files, LYNX ex
 | `Tempo`, `Beats per bar` | The project's tempo and the beats in a bar |
 | `Swing`, `Master pitch` | The global swing amount and the master pitch in cents |
 | `Automatic crossfades` | Overlapping audio clips on a track crossfade over the overlap |
+| `Default fade`, `Default crossfade` | Under `Clip fades and crossfades`: the length and shape of the fades LYNX SHARE adds (5 ms, S curve or straight) and of its crossfades (10 ms, S curve or equal power). These are your settings, not the project's |
+| `Imported and dropped audio clips get a fade in and out (LYNX)`, `Recorded audio clips get a fade in and out (LYNX)`, `A cut gives both pieces a fade at the cut (LYNX)` | Off by default, as FL Studio has none of them. They are also in LYNX extras |
+| `Crossfade at a cut` | No crossfade, or one left of the cut, right of it or centred on it |
+| `FL's (no fades)` | Turns every switch off and puts the lengths and shapes back |
 | `Comp crossfade` | The crossfade length used when comping takes, in milliseconds |
 | `Play truncated notes in clips` | A note that starts before a pattern clip plays from the clip's start |
 | `Fast declick for cut groups` | Faster ramping when cut groups cut notes |
-| `Panning law` | Circular (centre at 0 dB, +3 dB on the side panned to) or Triangular (the louder side keeps its level). For Mixer inserts and Sampler channels |
+| `Panning law` | Circular (center at 0 dB, +3 dB on the side panned to) or Triangular (the louder side keeps its level). For Mixer inserts and Sampler channels |
+
+## Customize
+
+The `Customize` window is not a Settings page. Right-click the toolbar and choose `Customize toolbar...`, or right-click a Playlist track header and choose `Track header elements...`.
+
+| Tab | What it does |
+|---|---|
+| `Toolbar` | Which toolbar panels show, their order and widths, and your own toolbar presets |
+| `Pinned actions` | The commands you pinned to the toolbar from the command palette |
+| `Track header` | The controls the linked Playlist track headers show, and volume as a fader or a knob |
+| `Menus` | Pick a main menu or a right-click menu, then hide, move or color its items and add separators. `Reset this menu` and `Reset all menus` go back. A hidden item still works from the command palette and its shortcut |
 
 ## Info
 

@@ -1,5 +1,5 @@
 ---
-source: 200df26182
+source: bf8ae14c75
 ---
 ![Das Channel Rack mit Step-Zeilen](/assets/img/rack.webp)
 
@@ -8,7 +8,7 @@ Das Channel Rack listet jedes Instrument (jeden Kanal) des Projekts auf, eines p
 ## Ein Drum-Pattern bauen
 
 1. Drücke `F6`, um das Channel Rack anzuzeigen.
-2. Klicke auf das Feld `+ Kanal hinzufügen` unter der letzten Zeile und wähle im Menü ein Instrument. Du kannst auch im [Browser](/wiki/browser/) ein Sample doppelklicken, um einen neuen Sampler-Kanal zu erhalten.
+2. Klicke auf das Feld `+ Kanal hinzufügen` unter der letzten Zeile und wähle im Menü ein Instrument. Du kannst auch ein Sample aus dem [Browser](/wiki/browser/) auf das Rack ziehen, um einen neuen Sampler-Kanal zu erhalten.
 3. Klicke in der Zeile des Kanals auf Steps, um sie einzuschalten. Ziehe, um eine Reihe von Steps zu zeichnen.
 4. Klicke mit rechts auf einen Step, um ihn zu löschen.
 5. Drücke `Space`, um abzuspielen. Im Pattern-Modus läuft das Pattern in einer Schleife.
@@ -35,7 +35,7 @@ Das Kanalmenü (Rechtsklick auf den Kanalnamen) enthält `Jeden 2. Step füllen`
 | Teil | Was er bewirkt |
 |---|---|
 | Stumm-Lämpchen | Klick schaltet stumm. `Ctrl`+Klick oder Rechtsklick schaltet auf Solo. |
-| Regler für Pan und Lautstärke | Ziehen oder das Mausrad benutzen. |
+| Regler für Pan und Lautstärke | Ziehen oder das Mausrad benutzen. Sind mehrere Kanäle gewählt, bewegt `Shift`+Ziehen an einem ihrer Regler diesen Regler auf jedem gewählten Kanal (ein LYNX extra, eingeschaltet). |
 | Routing-Feld | Ziehen oder Mausrad wählt das Mixer-Insert. Doppelklick zeigt dieses Insert im Mixer. Rechtsklick nimmt den nächsten freien Insert. |
 | Namenstaste | Klick öffnet oder schließt den Editor des Kanals. `Alt`+Klick lässt die anderen Editoren offen. `Ctrl`+Klick hört vor. Ziehen nach oben oder unten ordnet um. Rechtsklick öffnet das Kanalmenü. |
 | Auswahlfeld | Klick wählt einen Kanal. `Ctrl`+Klick oder Rechtsklick fügt hinzu oder entfernt. `Shift`+Klick wählt einen Bereich. Doppelklick wählt alle. |
@@ -74,7 +74,7 @@ Diese gelten, solange das Channel Rack den Fokus hat.
 | Klonen | `Alt+C` | Klont die gewählten Kanäle |
 | Löschen | `Alt+Del` | Löscht die gewählten Kanäle |
 | Gruppieren | `Alt+G` | Legt die gewählten Kanäle in eine neue Filtergruppe |
-| Zum Mixer routen | `Ctrl+L` | Schickt die gewählten Kanäle auf freie Mixer-Inserts |
+| Zu freier Mixerspur leiten | `Ctrl+L` | Schickt die gewählten Kanäle auf freie Mixer-Inserts |
 | Stummschalten | `1` bis `0` | Schaltet die Kanäle 1 bis 10 stumm oder wieder laut |
 | Solo | `Ctrl+1` bis `Ctrl+0` | Schaltet die Kanäle 1 bis 10 solo |
 | Graph-Spur | `Ctrl+K` | Blendet die Graph-Spur ein oder aus |

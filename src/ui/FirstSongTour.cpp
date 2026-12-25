@@ -1,7 +1,9 @@
 #include "ui/FirstSongTour.h"
+#include "engine/SafeWrite.h"
 
 #include "engine/AudioEngine.h"
 #include "platform/Paths.h"
+#include "ui/CoachFind.h"
 #include "ui/DialogFrame.h"
 #include "ui/I18n.h"
 #include "ui/Motion.h"
@@ -15,53 +17,16 @@ namespace
 constexpr const char* layerId = "tour.layer";
 constexpr const char* cardId = "tour.card";
 
-// The first component with this ID that is on screen inside `root` (the tour's own parts left out)
-juce::Component* findShowingIn (juce::Component& root, const juce::String& id)
-{
-    for (auto* c : root.getChildren())
-    {
-        if (c->getComponentID() == layerId || c->getComponentID() == cardId || ! c->isVisible())
-            continue;
-        if (c->getComponentID() == id && ! c->getLocalBounds().isEmpty()) // (its parents up to the window are visible: checked on the way down)
-            return c;
-        if (auto* inner = findShowingIn (*c, id))
-            return inner;
-    }
-    return nullptr;
-}
-
-// The same in the window and in the panels that are native child windows of it (issue #116: the Playlist, Channel rack,
-// Piano roll and Mixer frames are not its child components then; round 190fc)
+// The first component with this ID that is on screen in the window or in its attached native panels (the tour's own
+// parts left out); round 190vg: ui/CoachFind.h has the search, shared with the Tools guide's Show me
 juce::Component* findShowing (juce::Component& window, const juce::String& id)
 {
-    if (auto* c = findShowingIn (window, id))
-        return c;
-    if (auto* peer = window.getPeer())
-        for (auto* attached : nativechild::attachedChildren (peer->getNativeHandle()))
-            if (attached != nullptr && attached->isVisible() && attached->getComponentID() != layerId && attached->getComponentID() != cardId)
-                if (auto* c = attached->getComponentID() == id ? attached : findShowingIn (*attached, id))
-                    return c;
-    return nullptr;
+    return coach::findShowing (window, [&id] (juce::Component& c) { return c.getComponentID() == id; }, { layerId, cardId });
 }
 
-// `c`'s bounds in `window`'s coordinates, also for a component inside an attached native child window (whose bounds
-// are kept in the main window's client coordinates, ui/NativeChild.h)
-juce::Rectangle<int> areaIn (juce::Component& window, juce::Component& c)
-{
-    auto* top = c.getTopLevelComponent();
-    auto* main = window.getTopLevelComponent();
-    if (top == nullptr || main == nullptr || top == main || ! nativechild::isAttached (*top))
-        return window.getLocalArea (&c, c.getLocalBounds());
-    return window.getLocalArea (main, top->getLocalArea (&c, c.getLocalBounds()) + top->getPosition());
-}
+juce::Rectangle<int> areaIn (juce::Component& window, juce::Component& c) { return coach::areaIn (window, c); }
 
-// Issue #116 / round 190fc (0.1.27 RC H1): the panels are native child windows, always drawn above the main window's
-// own components, so the tour's card and ring go in front of them as floaters (ui/NativeChild.h): layered child windows
-// that take no focus. Without a native main window (--snapshot routes, tests) they stay plain children of the window.
-bool tourAsNativeWindows (const juce::Component& window)
-{
-    return nativechild::dockingEnabled() && window.getPeer() != nullptr;
-}
+bool tourAsNativeWindows (const juce::Component& window) { return coach::asNativeWindows (window); }
 
 void styleButton (juce::TextButton& b, bool primary)
 {
@@ -322,7 +287,7 @@ public:
         g.setColour (theme::colour::textPrimary);
         g.setFont (theme::font (theme::type::title, true));
         auto titleRow = area.removeFromTop (24);
-        g.drawFittedText (tr (tour::title (step)), titleRow, juce::Justification::centredLeft, 1, 0.85f);
+        g.drawFittedText (tr (tour::title (step)), titleRow, juce::Justification::centredLeft, 1, 1.0f);
         if (stepDone && ! end)
         {
             g.setColour (theme::colour::ledOn);
@@ -332,7 +297,7 @@ public:
         area.removeFromTop (4);
         g.setColour (theme::colour::textSecondary);
         g.setFont (theme::font (theme::type::body));
-        g.drawFittedText (tr (tour::text (step)), area.removeFromTop (58), juce::Justification::topLeft, 3, 0.9f);
+        g.drawFittedText (tr (tour::text (step)), area.removeFromTop (58), juce::Justification::topLeft, 3, 1.0f);
     }
 
     void resized() override
@@ -396,10 +361,10 @@ public:
             auto text = getLocalBounds().reduced (18, 10);
             g.setColour (primary ? theme::colour::onAccent : theme::colour::textPrimary);
             g.setFont (theme::font (theme::type::title, true));
-            g.drawFittedText (name, text.removeFromTop (22), juce::Justification::centredLeft, 1, 0.85f);
+            g.drawFittedText (name, text.removeFromTop (22), juce::Justification::centredLeft, 1, 1.0f);
             g.setColour (primary ? theme::colour::onAccent.withAlpha (0.85f) : theme::colour::textSecondary);
             g.setFont (theme::font (theme::type::small));
-            g.drawFittedText (help, text, juce::Justification::topLeft, 2, 0.9f);
+            g.drawFittedText (help, text, juce::Justification::topLeft, 2, 1.0f);
         }
         void mouseEnter (const juce::MouseEvent&) override { repaint(); }
         void mouseExit (const juce::MouseEvent&) override { repaint(); }
@@ -528,7 +493,7 @@ juce::File FirstSongTour::stateFile() { return platform::settingsFile ("simple-t
 void FirstSongTour::save()
 {
     if (persistent)
-        stateFile().replaceWithText (tour::serialize (machine.state()));
+        safewrite::replaceWithText (stateFile(), tour::serialize (machine.state()));
 }
 
 bool FirstSongTour::shouldOfferWelcome() const { return ! machine.state().welcomeSeen && ! machine.state().done && ! machine.canContinue(); }
@@ -635,23 +600,7 @@ void FirstSongTour::showCard()
         // in front of the native panels and docked plugin windows (round 190fc): the card always; the dimmed layer with
         // the ring where child windows blend (Windows, macOS), passing every click and drop through to what is under it
         const auto attach = [window] (juce::Component& c, juce::Rectangle<int> bounds, bool passThrough) {
-            if (auto* p = c.getParentComponent())
-                p->removeChildComponent (&c);
-            if (! nativechild::isAttached (c))
-            {
-                c.setAlwaysOnTop (false); // (a flag for siblings in one window; it would make a child window "topmost")
-                c.setBounds (bounds);
-                const auto flags = passThrough ? (int) juce::ComponentPeer::windowIgnoresMouseClicks : 0;
-                if (! nativechild::attach (c, *window, flags))
-                    return false;
-                if (passThrough)
-                    nativechild::passInputThrough (c);
-                nativechild::addFloater (c);
-            }
-            else
-                nativechild::reattachIfNeeded (c, *window);
-            c.setVisible (true);
-            return true;
+            return coach::attachFloater (c, *window, bounds, passThrough); // (round 190vg: ui/CoachFind.h, unchanged)
         };
         const auto blends = nativechild::supportsFloaters();
         if (! (blends && attach (*layer, window->getLocalBounds(), true)) && layer->getParentComponent() != window)

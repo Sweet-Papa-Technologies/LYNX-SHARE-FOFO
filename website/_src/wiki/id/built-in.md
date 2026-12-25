@@ -1,5 +1,5 @@
 ---
-source: 7ca5e689db
+source: 37d38b692d
 ---
 ![Palet tambah cepat: instrumen di kiri, efek di kanan, masing-masing diberi label bawaan atau engine FL bawaan](/assets/img/wiki/quickadd.webp)
 
@@ -56,14 +56,14 @@ Seberapa dekat setiap engine dengan aslinya dinyatakan per engine, dari Exact sa
 
 ## Engine yang butuh instalasi FL Studio kamu
 
-LYNX SHARE tidak berisi kode, audio, atau data gelombang milik Image-Line. Beberapa engine membutuhkan wave, sample, impuls, atau tabel milik plugin aslinya, dan membacanya dari instalasi FL Studio kamu sendiri selagi berjalan.
+LYNX SHARE tidak berisi kode, audio, atau data gelombang milik Image-Line. Beberapa engine membutuhkan wave, sample, impuls, atau tabel milik plugin aslinya, dan membacanya dari instalasi FL Studio kamu sendiri selagi berjalan. Tanpa FL Studio, engine itu memainkan set data milik LYNX SHARE sendiri, jadi berjalan di komputer mana pun, tetapi suaranya tidak persis sama dengan aslinya. FL Keys lalu memainkan "Rhodes", "Grand Piano", dan "Roto Organ" miliknya sendiri; "mda Piano"-nya memerlukan FL Studio.
 
 | Jenis | Engine |
 |---|---|
 | Instrumen | FL Keys, DirectWave, BassDrum, Toxic Biohazard, FL Slayer, MiniSynth, Kepler, Transistor Bass, Sawer, Autogun, Fruity DrumSynth Live, BooBass, Harmor, Harmless, GMS, Morphine |
 | Efek | Hardcore, Maximus, Soundgoodizer, Fruity Convolver, Distructor, Vocodex |
 
-Jika file tidak ditemukan, penambahan engine semacam itu bisa gagal dengan pesan bahwa file data instalasi FL Studio tidak ditemukan atau tidak bisa dibaca.
+Menu jendela channel mengganti sebuah channel di antara keduanya dengan `Gunakan data FL Studio` dan `Gunakan data milik LYNX SHARE`. Preset pabrikan FL Studio, tipe kompresor rack di Harmless dan Harmor, serta preset A sampai D milik Soundgoodizer memerlukan instalasinya.
 
 ## Pengganti plugin pihak ketiga
 
@@ -81,7 +81,7 @@ Sakelarnya adalah `Ganti plugin yang hilang dengan padanan LYNX SHARE` di `Opsi 
 - Instrumen yang hilang belum diganti. Plugin instrumen yang hilang menjadi synth bawaan yang dipilih berdasarkan nama channel.
 - Otomasi parameter plugin asli tetap disimpan tetapi tidak menggerakkan pengganti.
 - Paket FLEX dienkripsi dan tidak pernah dibuka. Channel FLEX mendapat patch synth yang dipilih berdasarkan nama presetnya.
-- Satu insert punya 10 slot efek.
+- Satu insert punya hingga 25 slot efek (sepuluh terlihat, daftarnya bisa digulir).
 
 ## Terkait
 

@@ -1,11 +1,11 @@
 ---
-source: b6e9ef0dd0
+source: c71428346f
 ---
 ![Mixer](/assets/img/mixer.webp)
 
-Her kanal bir Mixer insert'i üzerinden çalar. Her insert'in bir fader'ı, pan'ı, mute ve solo düğmeleri, bir tepe ölçeri, her biri kendi dry/wet miktarına sahip on efekt yuvası ve dahili bir EQ'su vardır. Başka yere yönlendirmedikçe bütün insert'ler Master'da buluşur. Mixer'ı göstermek veya gizlemek için `F9` tuşuna basın.
+Her kanal bir Mixer insert'i (bir Mixer izi; insert de denir) üzerinden çalar. Playlist izleri Mixer izi değildir: yalnızca klip tutarlar ve bir klip nerede durursa dursun kanallarının insert'leri üzerinden çalar, bu yüzden Playlist izi 1, insert 1 değildir. Her insert'in bir fader'ı, pan'ı, mute ve solo düğmeleri, bir tepe ölçeri, her biri kendi dry/wet miktarına sahip en fazla 25 efekt yuvası ve dahili bir EQ'su vardır. Başka yere yönlendirmedikçe bütün insert'ler Master'da buluşur. Mixer'ı göstermek veya gizlemek için `F9` tuşuna basın.
 
-Bir projede en fazla 127 insert olabilir. Mixer'da yeni bir tane için ekleme şeridi vardır. Mixer'ın başlık çubuğundaki kutu, `Kompakt` ile `Çok büyük` arasında sekiz kanal şeridi düzeninden birini seçer.
+Bir projede en fazla 500 insert olabilir. Mixer'da yeni bir tane için ekleme şeridi vardır. Mixer'ın başlık çubuğundaki kutu, `Kompakt` ile `Çok büyük` arasında sekiz kanal şeridi düzeninden birini seçer.
 
 ## Bir kanala efekt koymak
 
@@ -21,7 +21,9 @@ Channel Rack'te insert numarasını seçmek için kanalın yönlendirme kutusunu
 
 Channel Rack'teki `Ctrl+L`, seçili birçok kanal üzerinde aynı anda çalışır. Her biri kendi boş insert'ine gider.
 
-Mixer odaktayken `Ctrl+L`, seçili kanalları seçili insert'e bağlar; `Ctrl+Shift+L` ise onları, ondan başlayarak ardışık insert'lere bağlar.
+Mixer odaktayken `Ctrl+L` (`Seçili kanalları bu mixer kanalına yönlendir`) seçili kanalları seçili insert'e gönderir; `Ctrl+Shift+L` (`Seçili kanalları bu mixer kanalından başlayarak yönlendir`) ise onları, ondan başlayarak ardışık insert'lere gönderir.
+
+Playlist izlerini insert'lerle eşleştirmek için Playlist menüsündeki `Playlist parçalarını mikser kanallarına bağla`, geçerli proje için iz 1'i insert 1'e, iz 2'yi insert 2'ye bağlar ve böyle devam eder. Bir Playlist izinin başlığının üzerine gelmek kliplerinin nerede duyulduğunu söyler (Ayarlar › LYNX ekstraları içinde `Yönlendirme ipuçları (LYNX)`).
 
 ## Insert'leri seçmek ve taşımak
 
@@ -43,14 +45,16 @@ Sessize alınmış bir insert'in metresi hareket etmeye devam eder. Yeni projele
 
 ## Efektler
 
-Efekt paneli, seçili insert'in on yuvasını gösterir.
+Efekt paneli, seçili insert'in yuvalarını bir seferde on satır olarak gösterir; insert'te daha fazlası varsa liste kayar. Listenin altındaki `+` sekmesi her tıklamada bir yuva ekler, en fazla 25'e kadar.
 
 - Bir yuvayı yukarı veya aşağı taşımak için sürükleyin ya da üzerinde tekerleği kullanın.
 - Seçenekleri (değiştir, taşı, sil) için bir yuvaya sağ tıklayın.
-- Bir yuvanın menüsü açıkken `Del`, o yuvadaki plugin'i siler.
+- Bir yuvanın menüsündeki `Sil...` veya menü açıkken `Del`, FL Studio'daki gibi plugin'i silmeden önce sorar. `Seçimimi hatırla` işaretliyse artık sormaz; Genel ayarlardaki `Mesajları yönet` soruyu geri getirir.
 - Yuva menüsündeki `Ses efekti rafında grupla` efekti yeni bir rack'e koyar, `Tümünü ses efekti rafında grupla` bunu tüm zincir için yapar. `Grubu çöz`, tek zincirli bir rack'in efektlerini yuvalara geri koyar.
-- Panelin başlığındaki anahtar, insert'in tüm efektlerini açar veya kapatır.
+- Panelin başlığındaki anahtar, insert'in tüm efektlerini açar veya kapatır. FL Studio'daki gibi her şeridin altındaki simge satırında bulunan fiş de aynısını yapar; insert'in efekt editörlerini açmak için ona sağ tıklayın.
 - Bir efekti [Browser](/wiki/browser/)'ın Plugin veritabanından bir insert'in veya efekt yuvasının üzerine sürükleyebilirsiniz.
+- Bir efekti başka bir insert'e kopyalamak için yuvanın menüsündeki `Ön ayarı farklı kaydet...` öğesini o insert'in şeridinin üzerine (kopya ilk boş yuvasına girer) veya efekt panelinin bir yuvasının üzerine (oradakinin yerini alır) sürükleyin. Kopya, eklentinin geçerli ayarlarını korur. Varsayılan olduğu gibi `Bir efekt yuvasını kopyalamak için başka bir inserte sürükle (LYNX)` açıkken yuvanın adını panelden bir şeridin üzerine de sürükleyebilirsiniz.
+- Bütün bir insert'i kopyalamak için insert menüsünün `Dosya` alt menüsündeki `Mixer kanalı durumunu farklı kaydet...` öğesini başka bir şeridin üzerine sürükleyin. O insert aynı efektleri, seviyeyi, pan'ı, EQ'yu, adı ve rengi alır ve kendi yönlendirmesini korur.
 - Insert menüsündeki `Temiz ses`, insert'e hazır bir vokal temizleme zinciri koyar.
 
 ## Bir yuvada Edison
@@ -88,9 +92,9 @@ Mixer grupları, ok işaretleriyle katlanır (tümü için `Alt`+tıklama). Bir 
 
 ## Kayıt
 
-Her insert'in bir kayda hazırlama düğmesi vardır. Bir insert kayda hazırken Rec ve Play, ses girişini bir Playlist klibine kaydeder. `Shift+R` seçili insert'i kayda hazırlar ve kaydı tek adımda başlatır. Bkz. [Kayıt](/wiki/recording/).
+Her insert'in bir kayda hazırlama düğmesi vardır: şeridinin altındaki simge satırındaki nokta ve efekt panelinin giriş kutusunun yanındaki düğme. Bir insert kayda hazırken Rec ve Play, ses girişini bir Playlist klibine kaydeder. Girişi olmayan, kayda hazır bir insert, kendisine yönlendirilen sesi giriş kutusunun menüsünde seçilen konumda (varsayılan olarak `EQ'dan sonra`) kaydeder; böylece bir insert'i dinlerken bounce edebilirsiniz. `Shift+R` seçili insert'i kayda hazırlar ve kaydı tek adımda başlatır. Bkz. [Kayıt](/wiki/recording/).
 
-Başka sesleri de kaydeden bir insert için harici bir giriş seçtiğinizde LYNX SHARE onu `Yalnızca harici giriş` olarak değiştirmek isteyip istemediğinizi sorar; böylece kayıtta yalnızca giriş bulunur. Insert menüsündeki `Mixer › Diske kayıt › Gecikme telafisi` varsayılan olarak açıktır. Kapatılırsa kaydedilen kayıtlar hiçbir gecikme telafisi uygulanmadan yerleştirilir.
+Başka sesleri de kaydeden bir insert için harici bir giriş seçtiğinizde LYNX SHARE onu `Yalnızca harici giriş` olarak değiştirmek isteyip istemediğinizi sorar; böylece kayıtta yalnızca giriş bulunur. Insert menüsündeki `Mixer › Diske kayıt › Kayıtları ses gecikmesine göre hizala` varsayılan olarak açıktır. Kapatılırsa kaydedilen kayıtlar hiçbir gecikme telafisi uygulanmadan yerleştirilir.
 
 ## Tuşlar
 
@@ -112,10 +116,12 @@ Başka sesleri de kaydeden bir insert için harici bir giriş seçtiğinizde LYN
 ## Bilmekte fayda var
 
 - `Seçenekler › Mixer` içindeki `Master'ın yanında ses yüksekliği ölçer (LYNX)`, Master çıkışının kısa vadeli ve entegre loudness'ını (LUFS) ve true peak'ini bir `Sıfırla` düğmesiyle gösterir.
+- `Fader ve yönlendirme otomasyonlarını da telafi et (LYNX)`, insert menüsündeki `Plugin gecikme telafisi` altında, yeni projelerde açıktır. Tüm projenin ayarıdır. Gecikme ekleyen eklentilerle, fader, pan, gönderme ve VCA fader otomasyonunu etki ettiği ses kadar geç çalar. FL Studio yalnızca eklenti düğmelerinin otomasyonunu geciktirir, bu yüzden aynı proje orada biraz farklı duyulur. FL Studio'dan gelen projelerde ve eski projelerde kapalıdır ve `FL ile aynı` onu değiştirmez.
 - Birden fazla çıkışı olan bir enstrüman plugin'i her çıkışını kendi insert'inde çalabilir. Bkz. [Üçüncü taraf plugin'ler](/wiki/plugins/).
 - `Ctrl+L` Channel Rack'te ve Mixer'da farklı işler yapar. Rack'te boş insert'leri seçer. Mixer'da seçili insert'i kullanır.
 - Yönlendirme anahtarları seçili şeridde değil, diğer şeritlerde görünür.
-- Sınır, proje başına 127 insert ve insert başına on efekt yuvasıdır.
+- Sınır, proje başına 500 insert ve insert başına en fazla 25 efekt yuvasıdır (FL Studio'da varsayılan 10'dur). `.flp` ve `.flm` dosyaları FL'nin 10 yuvasını taşır; `.flp` dışa aktarımı 10. yuvadan sonraki efektleri atlanmış olarak listeler.
+- `Seçenekler › Genel ayarlar` içindeki `Yeni mikser kanallarındaki efekt slotu sayısı`, eklediğiniz insert'lerin kaç yuvayla başlayacağını (1 ile 25 arası, varsayılan 10) belirler.
 - Edison'ın kaydı, proje dosyasının içinde değil, projenin klasöründe bir WAV dosyası olarak saklanır.
 - Klip gridinin altındaki Session mixer yalnızca Klip başlatma iş akışına aittir. Bu Mixer'daki insert'lerin aynısını gösterir. Bkz. [Düzenler](/wiki/layouts/).
 

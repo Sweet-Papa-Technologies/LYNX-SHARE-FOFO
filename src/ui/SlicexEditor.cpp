@@ -1,4 +1,8 @@
+#include "core/SampleFiles.h"
 #include "ui/SlicexEditor.h"
+#include "ui/FlMods.h" // (issue #393: FL's Ctrl role, ⌘ on a Mac, as the texts say)
+#include "core/EditorGestures.h" // (issue #290, round 190sv: gesture::pinchZoomFactor)
+#include "engine/SafeWrite.h"
 
 #include <optional>
 #include <utility>
@@ -8,6 +12,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/AudioEdit.h"
+#include "core/CopyName.h"
 #include "core/FlAutoSlicer.h"
 #include "core/Instruments.h"
 #include "core/Slicex.h"
@@ -17,6 +23,7 @@
 #include "core/Song.h"
 #include "engine/AudioEngine.h"
 #include "engine/SampleLibrary.h"
+#include "platform/Paths.h"
 #include "ui/FrameTicker.h"
 #include "ui/I18n.h"
 #include "ui/MotionOverlay.h"
@@ -595,7 +602,7 @@ public:
         auto t = fromX (e.position.x);
         // Snap (round 190hz, EnvVisualMouseMove 0x853c40): the point's time to the time grid's step and its level to
         // 1/16, while Snap is on (Alt inverts it); never with Shift + Ctrl held
-        if (slicex::snapActive (snap, e.mods.isAltDown()) && ! (e.mods.isShiftDown() && e.mods.isCtrlDown()))
+        if (slicex::snapActive (snap, e.mods.isAltDown()) && ! (e.mods.isShiftDown() && flmods::ctrl (e.mods)))
         {
             t = slicex::snapToGrid (t, timeGrid().step);
             y = std::clamp (slicex::snapToGrid (y, slicex::levelGridStep), 0.0, 1.0);
@@ -625,8 +632,16 @@ public:
     {
         if (! timeAxis() || w.deltaY == 0.0f)
             return;
-        zoomAbout (slicex::wheelZoomFactor (w.deltaY > 0.0f ? 1.0 : -1.0, e.mods.isCtrlDown()),
+        zoomAbout (slicex::wheelZoomFactor (w.deltaY > 0.0f ? 1.0 : -1.0, flmods::ctrl (e.mods)),
                    std::clamp ((double) (e.position.x - area().getX()) / (double) area().getWidth(), 0.0, 1.0));
+    }
+
+    // issue #290 (round 190sv): a touchpad pinch zooms the time axis about the pointer (fingers apart: closer)
+    void mouseMagnify (const juce::MouseEvent& e, float scale) override
+    {
+        if (timeAxis())
+            zoomAbout (1.0 / gesture::pinchZoomFactor (scale),
+                       std::clamp ((double) (e.position.x - area().getX()) / (double) area().getWidth(), 0.0, 1.0));
     }
 
     // FL's zoom about a point (0x6707d0): `anchor` 0…1 of the shown range stays where it is
@@ -907,6 +922,7 @@ public:
     std::function<int()> selected; // the region shown in the region settings when it is on this deck, else −1
     std::function<void (int, bool)> select; // (region, play it)
     std::function<void (int)> menu;
+    std::function<void (int)> playRaw; // (round 190oa, DP-51: right-click on a region plays its raw audio)
     std::function<std::int64_t (int, std::int64_t)> snap;      // where a dragged start lands (region, frame)
     std::function<void (int, std::int64_t)> moveStart;         // a tab was dropped
     std::function<void (int, std::int64_t)> moveEnd;           // an end tab was dropped (region, the first frame after it)
@@ -1291,8 +1307,12 @@ public:
         }
         if (e.mods.isPopupMenu())
         {
-            if (menu)
-                menu (regionAt (p.x));
+            // round 190oa (DP-51), FL manual (Slicex): "If you Right-click a region this plays the raw audio without any
+            // articulation settings"; the region's menu is on its tab (above)
+            if (const auto r = regionAt (p.x); r >= 0 && playRaw)
+                playRaw (r);
+            else if (menu)
+                menu (r);
             return;
         }
         // the wave: FL's selection. Without one a drag makes it; with one the nearer edge goes to the mouse (a click
@@ -1396,12 +1416,25 @@ public:
 
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
-        if (frames() <= 0.0 || w.deltaY == 0.0f)
+        if (frames() <= 0.0)
             return;
+        if (w.deltaY == 0.0f) // issue #290 (round 190sv): a sideways swipe (a horizontal wheel) scrolls, as Shift+wheel does
+        {
+            if (w.deltaX != 0.0f)
+                scrollBy (w.deltaX > 0.0f ? -0.125 : 0.125);
+            return;
+        }
         if (e.mods.isShiftDown())
             scrollBy (w.deltaY > 0.0f ? -0.125 : 0.125);
         else
             zoomBy (w.deltaY > 0.0f ? 0.8 : 1.25, barArea().contains (e.position) ? -1.0 : frameAt (e.position.x));
+    }
+
+    // issue #290 (round 190sv): a touchpad pinch zooms as the wheel does (fingers apart: closer)
+    void mouseMagnify (const juce::MouseEvent& e, float scale) override
+    {
+        if (frames() > 0.0)
+            zoomBy (1.0 / gesture::pinchZoomFactor (scale), barArea().contains (e.position) ? -1.0 : frameAt (e.position.x));
     }
 
     // the frames shown, as [from, to)
@@ -1710,6 +1743,37 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------------------------------
+// A master's slider (round 190ti): a right-click opens FL's parameter menu (Create automation clip, Link to controller...)
+// instead of moving it, as FL's MainPitchSlider does
+class MasterSlider final : public juce::Slider
+{
+public:
+    std::function<void()> onMenu;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        menuClick = e.mods.isPopupMenu() && onMenu != nullptr;
+        if (menuClick)
+            onMenu();
+        else
+            juce::Slider::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! menuClick)
+            juce::Slider::mouseDrag (e);
+    }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! menuClick)
+            juce::Slider::mouseUp (e);
+        menuClick = false;
+    }
+
+private:
+    bool menuClick = false;
+};
+
 class SlicexEditor final : public juce::Component,
                            public juce::FileDragAndDropTarget,
                            private juce::ChangeListener,
@@ -1748,6 +1812,29 @@ public:
                [] (State& s, int v) { s.masters[slicex::mModX] = v; });
         wheel (modY, tr ("Modulation Y"), 0, 512, 256, [] (const State& s) { return s.masters[slicex::mModY]; },
                [] (State& s, int v) { s.masters[slicex::mModY] = v; });
+        // round 190ti (Discord 11-30, pitch automation on a sliced break): the masters are FL's parameters 2…7
+        // (slicex::automationParams); a right-click is FL's parameter menu (live check 11-30: Reset, Edit events, Init song
+        // with this position, Create automation clip, Link to controller..., Copy value, Type in value..., Set...), a move is
+        // a tweak (Last tweaked), and while automation plays them the sliders follow it
+        if (channel >= 0)
+            for (auto [slider, master] : { std::pair { &masterVol, (int) slicex::mVolume }, { &masterRand, (int) slicex::mRandom },
+                                           { &masterLfo, (int) slicex::mLfo }, { &masterPitch, (int) slicex::mPitch },
+                                           { &modX, (int) slicex::mModX }, { &modY, (int) slicex::mModY } })
+            {
+                const AutomationTarget target { AutomationTargetKind::channelParam, channel, 0, master };
+                ui::setOwnMenu (*slider);
+                slider->onMenu = [this, slider = slider, target] { ui::showSliderMenu (*slider, &engine, target); };
+                slider->onDragStart = [this, started = slider->onDragStart, target] {
+                    if (started)
+                        started();
+                    engine.noteTweaked (target, true);
+                };
+                slider->onDragEnd = [this, target] { engine.tweakReleased (target); };
+                automatedMasters.push_back ({ slider, master });
+            }
+        follow.tick = [this] { followAutomation(); };
+        if (! automatedMasters.empty())
+            follow.startTimerHz (20);
         header (modulationLabel, "MODULATION");
         caption (modXLabel, "X");
         caption (modYLabel, "Y");
@@ -2038,6 +2125,7 @@ public:
                     selectRegion (d, i, false);
                 regionMenu (false);
             };
+            v.playRaw = [this, d] (int i) { selectRegion (d, i, true); }; // (round 190oa: the region's raw audio)
             addAndMakeVisible (v);
         }
         // FL's keyboard (0x898cf0) marks the keys with regions on the current deck (deck A's outside the full display mode)
@@ -2232,6 +2320,21 @@ public:
             return on ? "line at " + juce::String (deckView[(std::size_t) d].getPlayFrame(), 0) : juce::String ("no line");
         }
         else if (cmd == "title") return nameLabel.getText();
+        else if (cmd == "append") // (round 190oa, DP-51) append <path>: Shift+drop of a sample from the Browser
+        {
+            const auto before = regions[(std::size_t) deck].size();
+            const auto ok = appendSample (deck, w.joinIntoString (" ", 1));
+            return (ok ? "appended " : "not appended ") + juce::String ((int) before) + " -> " + juce::String ((int) regions[(std::size_t) deck].size())
+                   + " regions, " + juce::String (samples[(std::size_t) deck] != nullptr ? (int) samples[(std::size_t) deck]->frames() : 0) + " frames";
+        }
+        else if (cmd == "rawplay") // (round 190oa, DP-51) rawplay <fraction>: a right-click on the wave there
+        {
+            const auto p = at (w[1], waveY);
+            const auto now = juce::Time::getCurrentTime();
+            view.mouseDown (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p, juce::ModifierKeys (juce::ModifierKeys::rightButtonModifier),
+                                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &view, &view, now, p, now, 1, false));
+            return "preview deck " + juce::String (previewDeck) + " from " + juce::String ((juce::int64) previewFrom);
+        }
         else if (cmd == "keys")
         {
             juce::String text;
@@ -2253,7 +2356,7 @@ public:
         else if (cmd == "savewav")
         {
             const auto& wav = state.decks[(std::size_t) deck].wav;
-            return juce::File (w[1]).replaceWithData (wav.data(), wav.size()) ? "saved " + juce::String ((int) wav.size()) + " bytes" : juce::String ("NOT saved");
+            return safewrite::replaceWithData (juce::File (w[1]), wav.data(), wav.size()) ? "saved " + juce::String ((int) wav.size()) + " bytes" : juce::String ("NOT saved");
         }
         else if (cmd != "state")
             return "unknown command";
@@ -2284,7 +2387,105 @@ public:
         for (int d = 0; d < 2; ++d)
             if (deckView[(std::size_t) d].isVisible() && deckView[(std::size_t) d].getBounds().contains (getWidth() / 2, y))
                 deck = d;
+        // round 190oa (DP-51), FL manual (Slicex › Loading): "Holding Shift + Dragging from the Browser will append the new
+        // sample or slices to the existing data"
+        if (juce::ModifierKeys::currentModifiers.isShiftDown() && appendSample (deck, files[0]))
+            return;
         loadSample (deck, files[0]);
+    }
+
+    // round 190oa (DP-51): the sample (its slices, or one region when it has none) added after the deck's audio; the
+    // deck's WAV is rewritten (FL embeds the joined sample). False: nothing to append to (an empty deck, a deck that
+    // isn't a WAV) — the drop then loads as usual.
+    bool appendSample (int deck, const juce::String& path)
+    {
+        if (samples[(std::size_t) deck] == nullptr || ! canEmbed (deck) || frozen (deck))
+            return false;
+        const auto oldWav = deckWav (deck);
+        audioedit::Document doc;
+        if (oldWav.empty() || ! audioedit::decodeWav (oldWav.data(), oldWav.size(), doc) || doc.audio.empty())
+            return false;
+        const auto added = engine.getSampleLibrary().load (path);
+        if (added == nullptr || added->frames() == 0)
+            return false;
+        audioedit::Document more;
+        more.audio.sampleRate = added->sampleRate;
+        const auto frames = added->frames();
+        more.audio.channels.emplace_back (added->leftData(), added->leftData() + frames);
+        if (const auto* right = added->rightData(); right != nullptr && right != added->leftData())
+            more.audio.channels.emplace_back (right, right + frames);
+        auto starts = added->markerStarts;
+        if (starts.empty())
+            starts = flslice::autoSlice (more.audio.channels[0].data(), more.audio.channels.size() > 1 ? more.audio.channels[1].data() : nullptr,
+                                         (std::int64_t) frames, added->sampleRate);
+        if (starts.empty() || starts.front() > 0)
+            starts.insert (starts.begin(), 0);
+        for (const auto start : starts)
+        {
+            audioedit::Marker m;
+            m.start = m.end = start;
+            more.markers.push_back (m);
+        }
+        if (std::abs (more.audio.sampleRate - doc.audio.sampleRate) > 0.5)
+            audioedit::resample (more, doc.audio.sampleRate);
+        // the same channel count on both sides (a mono side is doubled)
+        const auto width = std::max (doc.audio.numChannels(), more.audio.numChannels());
+        for (auto* d : { &doc, &more })
+            while (d->audio.numChannels() < width)
+                d->audio.channels.push_back (d->audio.channels[0]);
+        const auto offset = doc.audio.frames();
+        for (int c = 0; c < width; ++c)
+        {
+            auto& to = doc.audio.channels[(std::size_t) c];
+            const auto& from = more.audio.channels[(std::size_t) c];
+            to.insert (to.end(), from.begin(), from.end());
+        }
+        const auto oldCount = regions[(std::size_t) deck].size();
+        if (doc.markers.empty()) // (a deck WAV without cue points: its whole sample was one region)
+        {
+            audioedit::Marker m;
+            doc.markers.push_back (m);
+        }
+        for (auto m : more.markers)
+        {
+            m.start += offset;
+            m.end += offset;
+            doc.markers.push_back (m);
+        }
+        const auto wav = audioedit::encodeWav (doc, audioedit::WavFormat::float32);
+        std::int64_t joined = 0;
+        const auto list = slicex::wavRegions (wav, joined);
+        if (wav.empty() || list.size() <= oldCount)
+            return false;
+        // the joined sample becomes the deck's file (LYNX/Edits, as Edison's edits), its regions in its cue points; the
+        // regions kept their settings, the added ones get the defaults
+        const auto folder = juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("LYNX/Edits");
+        folder.createDirectory();
+        const auto base = juce::File (juce::String::fromUTF8 (paths[(std::size_t) deck].c_str())).getFileNameWithoutExtension();
+        const auto file = folder.getNonexistentChildFile ((base.isNotEmpty() ? base : juce::String ("Slicex")) + " (appended)", ".wav");
+        if (! safewrite::replaceWithData (file, wav.data(), wav.size()))
+            return false;
+        engine.getSampleLibrary().forget (file.getFullPathName());
+        auto records = state.decks[(std::size_t) deck].regions;
+        records.resize (list.size(), slicex::defaultRegion());
+        auto st = state;
+        const auto joinedPath = file.getFullPathName().toStdString();
+        slicex::setDeckFile (st, deck, joinedPath, (int) list.size());
+        st.decks[(std::size_t) deck].regions = records;
+        const auto bytes = slicex::write (st);
+        engine.editSong ([l = locate, bytes, joinedPath, deck] (Song& song) {
+            if (auto* d = l ? l (song) : nullptr)
+            {
+                d->pluginState = bytes;
+                if (deck == 0)
+                    d->samplePath = joinedPath;
+                else
+                    slicex::setDeckBPath (*d, joinedPath);
+            }
+        }, true);
+        reload();
+        platform::testModeLog ("slicex appended " + juce::String ((int) (list.size() - oldCount)) + " regions");
+        return true;
     }
 
     void paint (juce::Graphics& g) override
@@ -2596,7 +2797,7 @@ private:
         return -1;
     }
 
-    const ChannelDef* def() const { return locate ? locate (const_cast<Song&> (engine.getSong())) : nullptr; }
+    const ChannelDef* def() const { return locate ? cowRead ([&] { return locate (const_cast<Song&> (engine.getSong())); }) : nullptr; }
 
     // ---- state in and out
     void reload()
@@ -2650,6 +2851,36 @@ private:
                 regions[i] = fromMarkers;
         }
         refresh();
+    }
+
+    // the masters while automation plays them (round 190ti): the value the clip sets, else the state's
+    void followAutomation()
+    {
+        if (! isShowing())
+            return;
+        auto& display = engine.getAutomationDisplay();
+        if (const auto generation = display.getGeneration(); generation != shownGeneration)
+            shownGeneration = generation;
+        else
+            return;
+        for (const auto& [slider, master] : automatedMasters)
+        {
+            if (slider->isMouseButtonDown())
+                continue;
+            const auto v = display.valueOf ({ AutomationTargetKind::channelParam, channel, 0, master });
+            const auto raw = v ? slicex::rawFromValue (master, *v) : state.masters[(std::size_t) master];
+            if ((int) slider->getValue() != raw)
+                slider->setValue (raw, juce::dontSendNotification);
+            if (master == slicex::mModX || master == slicex::mModY)
+            {
+                auto& at = master == slicex::mModX ? pad.x : pad.y;
+                if (at != raw)
+                {
+                    at = raw;
+                    pad.repaint();
+                }
+            }
+        }
     }
 
     void refresh()
@@ -3230,9 +3461,9 @@ private:
 
     void chooseSample (int deck)
     {
-        chooser = std::make_unique<juce::FileChooser> (tr ("Load sample"), juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg;*.wv");
+        chooser = lynx::ui::makeFileChooser (tr ("Load sample"), juce::File(), lynx::sampleFileWildcard()); // (round 190rx: the shared chooser)
         juce::Component::SafePointer<SlicexEditor> self (this);
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self, deck] (const juce::FileChooser& fc) {
+        lynx::ui::launchChooser (chooser, juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [self, deck] (const juce::FileChooser& fc) {
             if (self != nullptr && fc.getResult().existsAsFile())
                 self->loadSample (deck, fc.getResult().getFullPathName());
         });
@@ -3284,15 +3515,15 @@ private:
     void saveSample (int deck)
     {
         const auto name = nameLabel.getText().isNotEmpty() ? nameLabel.getText() : juce::String ("Slicex");
-        chooser = std::make_unique<juce::FileChooser> (tr ("Save sample as"), juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (name + ".wav"), "*.wav");
+        chooser = lynx::ui::makeFileChooser (tr ("Save sample as"), juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (name + ".wav"), "*.wav");
         juce::Component::SafePointer<SlicexEditor> self (this);
-        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+        lynx::ui::launchChooser (chooser, juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
                               [self, deck] (const juce::FileChooser& fc) {
                                   if (self == nullptr || fc.getResult() == juce::File())
                                       return;
                                   const auto wav = self->deckWav (deck);
                                   if (! wav.empty())
-                                      fc.getResult().withFileExtension ("wav").replaceWithData (wav.data(), wav.size());
+                                      safewrite::replaceWithData (fc.getResult().withFileExtension ("wav"), wav.data(), wav.size());
                               });
     }
 
@@ -3595,7 +3826,9 @@ private:
         auto from = identity (list.size());
         // (FL names it "<name> #2", keeps start, length and purpose; the key stays with the first)
         auto copy = list[(std::size_t) index];
-        copy.name = slicex::regionName (copy, index) + " #2";
+        copy.name = copyname::next (slicex::regionName (copy, index), [&list] (const std::string& name) {
+            return std::any_of (list.begin(), list.end(), [&name] (const auto& r) { return r.name == name; });
+        });
         copy.marker = false;
         copy.key = -1;
         list.insert (list.begin() + index + 1, copy);
@@ -3818,7 +4051,19 @@ private:
     std::vector<Bound> bound;
     std::vector<std::pair<juce::ToggleButton*, int>> checks;
 
-    juce::Slider masterVol, masterRand, masterLfo, masterPitch, modX, modY;
+    MasterSlider masterVol, masterRand, masterLfo, masterPitch, modX, modY;
+    // (round 190ti) the masters' automation targets, and the timer that follows their automation
+    std::vector<std::pair<MasterSlider*, int>> automatedMasters;
+    struct Follow final : juce::Timer
+    {
+        std::function<void()> tick;
+        void timerCallback() override
+        {
+            if (tick)
+                tick();
+        }
+    } follow;
+    std::uint32_t shownGeneration = 0;
     XyPad pad;
     juce::Label modulationLabel, modXLabel, modYLabel, layeringLabel, crossfadeLabel, brand, regionHeader;
     Led modSmooth, sameDeck, autoDump;

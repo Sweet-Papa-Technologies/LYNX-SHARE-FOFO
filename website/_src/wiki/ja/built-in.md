@@ -1,5 +1,5 @@
 ---
-source: 7ca5e689db
+source: 37d38b692d
 ---
 ![クイック追加パレット。左がインストゥルメント、右がエフェクトで、それぞれに内蔵または内蔵FLエンジンのタグが付いている](/assets/img/wiki/quickadd.webp)
 
@@ -56,14 +56,14 @@ FL Studioのネイティブプラグインが読み込まれることはあり�
 
 ## お使いのFL Studioのインストールが必要なエンジン
 
-LYNX SHAREには、Image-Lineのコード、オーディオ、波形データは含まれていません。一部のエンジンは、元のプラグインに属する波形、サンプル、インパルス、テーブルを必要とし、動作中にお使いのFL Studioのインストールから読み込みます。
+LYNX SHAREには、Image-Lineのコード、オーディオ、波形データは含まれていません。一部のエンジンは、元のプラグインに属する波形、サンプル、インパルス、テーブルを必要とし、動作中にお使いのFL Studioのインストールから読み込みます。FL Studioがない場合は、LYNX SHARE独自のデータセットを再生します。そのためどのコンピューターでも動作しますが、元のプラグインとまったく同じ音にはなりません。このときFL Keysは独自の「Rhodes」「Grand Piano」「Roto Organ」を再生します。「mda Piano」にはFL Studioが必要です。
 
 | 種類 | エンジン |
 |---|---|
 | インストゥルメント | FL Keys, DirectWave, BassDrum, Toxic Biohazard, FL Slayer, MiniSynth, Kepler, Transistor Bass, Sawer, Autogun, Fruity DrumSynth Live, BooBass, Harmor, Harmless, GMS, Morphine |
 | エフェクト | Hardcore, Maximus, Soundgoodizer, Fruity Convolver, Distructor, Vocodex |
 
-ファイルが見つからない場合、こうしたエンジンの追加は失敗することがあります。FL Studioのインストールのデータファイルが見つからない、または読み込めなかった、というメッセージが出ます。
+チャンネルウィンドウのメニューにある `FL Studio のデータを使う` と `LYNX SHARE 独自のデータを使う` で、チャンネルが使うデータをこの2つの間で切り替えます。FL Studioの付属プリセット、HarmlessとHarmorのラックコンプレッサーのタイプ、SoundgoodizerのプリセットAからDには、インストールが必要です。
 
 ## サードパーティのプラグインの代替
 
@@ -81,7 +81,7 @@ LYNX SHAREには、Image-Lineのコード、オーディオ、波形データは
 - 見つからないインストゥルメントの代替は、まだありません。見つからないインストゥルメントのプラグインは、チャンネル名から選ばれた内蔵シンセになります。
 - 元のプラグインのパラメーターのオートメーションは残りますが、代替は動かしません。
 - FLEXパックは暗号化されていて、開くことはありません。FLEXのチャンネルには、プリセット名から選ばれたシンセのパッチが付きます。
-- 1つのインサートには、エフェクトスロットが10個あります。
+- 1つのインサートには、エフェクトスロットが最大25個あります(表示は10行で、リストはスクロールします)。
 
 ## 関連ページ
 

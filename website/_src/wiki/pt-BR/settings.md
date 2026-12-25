@@ -1,5 +1,5 @@
 ---
-source: ab2c2f14eb
+source: fa1e3176f6
 ---
 ![A página General da janela Configurações, com as abas de página ao longo do topo](/assets/img/wiki/settings-general.webp)
 
@@ -10,6 +10,7 @@ A janela Configurações tem oito páginas: Audio, MIDI, General, Theme, Files, 
 1. Abra o menu `Opções` e escolha uma página, por exemplo `Configurações gerais...`.
 2. Clique em outra aba ao longo do topo para ir a outra página.
 3. Mude a configuração. Ela vale na hora, exceto o idioma e a fonte da interface, que valem quando o LYNX SHARE reinicia.
+4. Para recomeçar uma página, clique em `Redefinir esta página` na parte de baixo da janela e confirme. `Desfazer` traz de volta por alguns segundos. O que torna a configuração sua permanece: o idioma e o estilo de layout, os dispositivos de áudio e MIDI, as ligações de controladores e os seus presets de tema salvos. As páginas Projeto, Info e Arquivos não têm redefinição.
 
 `F10` abre a página MIDI e `F11` a página Info.
 
@@ -47,11 +48,11 @@ A janela Configurações tem oito páginas: Audio, MIDI, General, Theme, Files, 
 
 | Opção | O que faz |
 |---|---|
-| `Estilo de layout` | Fluxo por patterns (padrão), fluxo por disparo de clipes ou fluxo simples |
+| `Estilo de layout` | Layout Pattern (padrão), layout de lançamento de clipes ou layout Simple |
 | `Modelo padrão`, `Projeto ao iniciar` | O template que abre com `Arquivo › Novo`, e o que abre na inicialização: `Projeto vazio`, `Modelo padrão` ou `Último projeto usado`. `Arquivo › Salvar como modelo...` adiciona os seus |
 | `Clipes de sessão de sets do Live` | Para onde vão os clipes de sessão de um set do Live importado: a grade de clipes, ou a Playlist depois do arranjo |
-| `Idioma`, `Fonte da interface` | Valem na próxima inicialização |
-| `Tamanho da interface`, `Densidade dos menus` | Escala da interface inteira, e menus compactos ou confortáveis |
+| `Idioma`, `Fonte da interface` | Valem na próxima inicialização. A lista de fontes mostra cada fonte no próprio tipo de letra |
+| `Tamanho da interface`, `Espaçamento dos menus` | Escala da interface inteira, e menus compactos ou confortáveis |
 | `Formas de onda` | Limpas (a cor do clipe) ou em cores espectrais, opcionalmente com os canais estéreo separados |
 | `Nomes das notas`, `Teclas pretas` | Nomes em inglês, germânicos ou em solfejo, com sustenidos ou bemóis |
 | `Estilo dos plugins` | O visual das janelas de plugins embutidos: automático, ou um só estilo para todos os plugins |
@@ -65,7 +66,7 @@ A janela Configurações tem oito páginas: Audio, MIDI, General, Theme, Files, 
 | `Desativar a prioridade do teclado de digitação por padrão` | Para os plugins que você adicionar daqui em diante. Desligado por padrão |
 | `Máximo de níveis de desfazer` | 25 a 1000 |
 | `Gerenciar mensagens` | Em `Dicas e avisos`. As mensagens marcadas são mostradas. Desmarque uma para pular a pergunta dela |
-| Cópia de segurança | Com que frequência uma cópia de segurança é salva, quantas são mantidas por projeto, e `Abrir pasta das cópias` |
+| Cópia de segurança | Com que frequência uma cópia de segurança é salva, quantas são mantidas por projeto, e `Abrir pasta das cópias`. `Pedir nome e local ao salvar um projeto novo (a janela Salvar como do FL)` liga de novo a janela Salvar como depois de `Não mostrar isto de novo` |
 | `Rodar plugins em processo separado` | Um plugin que trava não derruba o LYNX SHARE. Desligado por padrão |
 | `Substituir plugins ausentes por equivalentes do LYNX SHARE` | Ligado por padrão. Quando um projeto usa um plugin de terceiros que não está instalado, o substituto do LYNX SHARE carrega com configurações equivalentes, se houver um. O projeto mantém o plugin original e volta a usá-lo quando ele for instalado |
 | `Limitar o número de editores de plugin abertos` | No máximo 25 janelas de editor de plugin ficam abertas. Ligado por padrão |
@@ -78,10 +79,10 @@ A janela Configurações tem oito páginas: Audio, MIDI, General, Theme, Files, 
 
 | Opção | O que faz |
 |---|---|
-| Caixa de tema | Escolhe um preset. `Importar...` e `Exportar...` leem e gravam arquivos `.lynxtheme`, `Salvar preset...` guarda o tema atual, `Padrão` o restaura |
+| Caixa de tema | Escolhe um preset. `Importar...` e `Exportar...` leem e gravam arquivos `.lynxtheme`, `Salvar preset...` guarda o tema atual, `Tema padrão` coloca o tema padrão de volta |
 | `Cor de destaque`, `Fundo`, `Área de trabalho` | As três cores de um tema. A cor da área de trabalho pode seguir o fundo automaticamente |
-| Imagem da área de trabalho | Um PNG, JPEG ou GIF atrás das janelas, com `Ajuste da imagem`, `Opacidade da imagem` e `Escurecer` |
-| Som de abertura | Um som seu de 30 segundos ou menos, ou o próprio do LYNX SHARE |
+| Imagem da área de trabalho | Um PNG, JPEG ou GIF atrás das janelas, com `Ajuste da imagem`, `Opacidade da imagem` e `Escurecer a imagem` |
+| Som de abertura | Um som seu de 30 segundos ou menos, ou o próprio do LYNX SHARE (`Som padrão`) |
 
 ## Arquivos
 
@@ -95,7 +96,7 @@ A janela Configurações tem oito páginas: Audio, MIDI, General, Theme, Files, 
 
 ## LYNX extras
 
-`Opções › Extras do LYNX...`. As adições próprias do LYNX SHARE num só lugar. Todas vêm desligadas por padrão. Cada chave é a mesma configuração do menu ou da página que a linha dela cita.
+`Opções › Extras do LYNX...`. As adições próprias do LYNX SHARE num só lugar. Algumas que só mudam o visual vêm ligadas por padrão, assim como algumas pequenas adições: arquivos MIDI soltos na Playlist viram clipes de pattern, a alça de ganho do clipe fica à vista, novos projetos do layout Clip-launch ganham uma faixa de mixer para cada faixa, a lista Recentes e uma linha por plugin nas listas de plugins, a prévia de MIDI, a conclusão com Tab e os Downloads recentes no Browser, e, no layout Clip-launch, o áudio solto segue o andamento. Duas das que vêm ligadas mudam o som: clipes de pattern esticados repetem o pattern e, no layout Simple, um loop solto recebe o andamento e o tom encontrados no áudio. As demais vêm desligadas. **Igual ao FL** desliga todos os extras, exceto dois que o FL Studio também tem: Esc fechando a janela em foco e a página inicial, **Recomendado** devolve cada um ao seu padrão. Cada chave é a mesma configuração do menu ou da página que a linha dela cita, e a linha de cada uma que vem ligada diz isso.
 
 | Configuração | O que faz |
 |---|---|
@@ -110,6 +111,15 @@ A janela Configurações tem oito páginas: Audio, MIDI, General, Theme, Files, 
 | `W mostra ou oculta a janela do dispositivo selecionado` | Uma tecla para a Device view |
 | `Selecionar um dispositivo seleciona o insert dele no Mixer` | O Mixer acompanha o dispositivo escolhido na Device view |
 | `Usar um controle de videogame` | A mesma chave da página MIDI |
+| `Arrastar o cabeçalho de uma faixa move a faixa (LYNX)` | Ligado. Um arraste simples no cabeçalho de uma faixa da Playlist move a faixa. Desligado, só `Alt`+arrastar faz isso, como no FL Studio |
+| `Ctrl+V pastes files copied in the file manager (LYNX)` | Ligado. Arquivos de áudio ou MIDI copiados no seu gerenciador de arquivos são colados onde um arraste os colocaria: na Playlist, no Channel Rack ou no Browser |
+| `Arrastar um slot de efeito para outro insert para copiá-lo (LYNX)` | Ligado. O nome de um slot arrastado para fora do painel de efeitos até uma faixa do mixer copia o efeito com as configurações dele |
+| `Salvar como e Salvar em nova pasta de projeto usam a janela Salvar como (LYNX)` | Desligado. Em um projeto já salvo, Salvar como usa a janela Salvar como em vez da janela de arquivos |
+| `Shift+drag a selected channel's volume or pan knob: every selected channel follows (LYNX)` | Ligado. Com vários canais selecionados no Channel Rack, o knob se move em cada um deles |
+| `Knobs e botões de mudo de um canal selecionado mudam todos os canais selecionados (LYNX)` | Desligado. O mesmo sem `Shift`, também para um reset e para a chave de mudo, como no mixer do Ableton Live |
+| `Downloads recentes no Browser (LYNX)` | Ligado. O Browser lista os arquivos de áudio que chegam à sua pasta Downloads, cada um com um botão `Analisar`, e um aviso oferece analisar um novo. Veja [Browser](/wiki/browser/#recent-downloads) |
+| `Áudio solto no layout Clip-launch segue o tempo` | Ligado. O áudio solto no layout Clip-launch é ajustado ao andamento do projeto (Auto-warp), no mesmo passo de desfazer do ato de soltar |
+| `Áudio solto na Playlist segue o tempo (layout Pattern, LYNX)` | Desligado. O mesmo no layout Pattern, onde o FL Studio deixa um clipe solto como está |
 
 ## Projeto
 
@@ -123,10 +133,25 @@ A janela Configurações tem oito páginas: Audio, MIDI, General, Theme, Files, 
 | `Tempo`, `Tempos por compasso` | O andamento do projeto e os tempos em um compasso |
 | `Swing`, `Afinação master` | A quantidade global de swing e o pitch master em cents |
 | `Crossfades automáticos` | Clipes de áudio sobrepostos em uma faixa fazem crossfade na sobreposição |
+| `Fade padrão`, `Crossfade padrão` | Em `Fades e crossfades de clipes`: a duração e a forma dos fades que o LYNX SHARE acrescenta (5 ms, curva S ou reta) e dos crossfades dele (10 ms, curva S ou potência constante). São configurações suas, não do projeto |
+| `Clipes de áudio importados e soltos recebem fade in e fade out (LYNX)`, `Clipes de áudio gravados recebem fade in e fade out (LYNX)`, `Um corte dá um fade às duas partes no ponto do corte (LYNX)` | Desligadas por padrão, já que o FL Studio não tem nenhuma delas. Também estão em Extras do LYNX |
+| `Crossfade em um corte` | Sem crossfade, ou um à esquerda do corte, à direita dele ou centralizado nele |
+| `Do FL (sem fades)` | Desliga todas as chaves e volta as durações e as formas ao padrão |
 | `Crossfade do comp` | A duração do crossfade usada ao fazer comp de takes, em milissegundos |
 | `Tocar notas truncadas nos clipes` | Uma nota que começa antes de um clipe de pattern toca a partir do início do clipe |
 | `Declick rápido para grupos de corte` | Rampa mais rápida quando grupos de corte cortam notas |
 | `Lei de panorâmica` | Circular (centro em 0 dB, +3 dB no lado para onde se faz o pan) ou Triangular (o lado mais alto mantém o nível). Para inserts do Mixer e canais Sampler |
+
+## Personalizar
+
+A janela `Personalizar` não é uma página das Configurações. Clique com o botão direito na barra de ferramentas e escolha `Personalizar barra de ferramentas...`, ou clique com o botão direito no cabeçalho de uma faixa da Playlist e escolha `Elementos do cabeçalho da trilha...`.
+
+| Aba | O que faz |
+|---|---|
+| `Barra de ferramentas` | Quais painéis da barra de ferramentas aparecem, a ordem e a largura deles, e os seus próprios presets de barra |
+| `Ações fixadas` | Os comandos que você fixou na barra de ferramentas a partir da paleta de comandos |
+| `Cabeçalho da trilha` | Os controles que os cabeçalhos vinculados das faixas da Playlist mostram, e o volume como fader ou como knob |
+| `Menus` | Escolha um menu principal ou um menu de clique direito, depois oculte, mova ou colora os itens dele e acrescente separadores. `Restaurar este menu` e `Restaurar todos os menus` voltam atrás. Um item oculto continua funcionando pela paleta de comandos e pelo atalho dele |
 
 ## Info
 

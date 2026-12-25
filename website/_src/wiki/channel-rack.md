@@ -10,7 +10,7 @@ The Channel rack lists every instrument (channel) in the project, one per row, a
 ## Make a drum pattern
 
 1. Press `F6` to show the Channel rack.
-2. Click the `+ add channel` box below the last row and pick an instrument from the menu. You can also double-click a sample in the [Browser](/wiki/browser/) to get a new sampler channel.
+2. Click the `+ add channel` box below the last row and pick an instrument from the menu. You can also drag a sample from the [Browser](/wiki/browser/) onto the rack to get a new sampler channel.
 3. Click steps in the channel's row to switch them on. Drag to draw a run of steps.
 4. Right-click a step to erase it.
 5. Press `Space` to play. In Pattern mode the pattern loops.
@@ -37,7 +37,7 @@ The channel menu (right-click the channel's name) has `Fill each 2 steps`, `Fill
 | Part | What it does |
 |---|---|
 | Mute light | Click mutes. `Ctrl`+click or right-click solos. |
-| Pan and volume knobs | Drag or use the wheel. |
+| Pan and volume knobs | Drag or use the wheel. With several channels selected, `Shift`+drag on one of their knobs moves that knob on every selected channel (a LYNX extra, on). |
 | Route box | Drag or wheel picks the Mixer insert. Double-click shows that insert in the Mixer. Right-click takes the next free insert. |
 | Name button | Click opens or closes the channel's editor. `Alt`+click keeps the other editors open. `Ctrl`+click auditions. Drag up or down reorders. Right-click opens the channel menu. |
 | Selector | Click selects one channel. `Ctrl`+click or right-click adds or removes. `Shift`+click selects a range. Double-click selects all. |
@@ -55,7 +55,7 @@ The swing knob in the main toolbar applies to all channels. `Swing mix` in the c
 | Next pattern | `Numpad +` | Makes the next pattern the current one |
 | Previous pattern | `Numpad -` | Makes the previous pattern the current one |
 | Next empty pattern | `F4` | Goes to the next empty pattern and asks for a name |
-| Rename and colour | `F2` | Renames and colours the current pattern |
+| Rename and color | `F2` | Renames and colors the current pattern |
 
 ## Playing notes from the PC keyboard
 
@@ -76,7 +76,7 @@ These work while the Channel rack has focus.
 | Clone | `Alt+C` | Clones the selected channels |
 | Delete | `Alt+Del` | Deletes the selected channels |
 | Group | `Alt+G` | Puts the selected channels in a new filter group |
-| Route to Mixer | `Ctrl+L` | Sends the selected channels to free Mixer inserts |
+| Route to free mixer track | `Ctrl+L` | Sends the selected channels to free Mixer inserts |
 | Mute | `1` to `0` | Mutes or unmutes channels 1 to 10 |
 | Solo | `Ctrl+1` to `Ctrl+0` | Solos channels 1 to 10 |
 | Graph lane | `Ctrl+K` | Shows or hides the graph lane |
@@ -89,7 +89,7 @@ Freezing renders a channel to audio and plays that audio in its place. The instr
 2. The row gets a snowflake tag. The channel's volume, pan and the effects of its insert still work as before.
 3. To change the notes or the instrument again, right-click the channel and choose `Unfreeze`. The instrument comes back with the settings it had.
 
-A frozen channel cannot be edited: its steps are locked and its instrument window does not open. If the notes, the tempo or the arrangement change after the freeze, the tag changes colour and the audio made before keeps playing until you choose `Re-freeze`. If the rendered audio files are missing, the instrument plays instead.
+A frozen channel cannot be edited: its steps are locked and its instrument window does not open. If the notes, the tempo or the arrangement change after the freeze, the tag changes color and the audio made before keeps playing until you choose `Re-freeze`. If the rendered audio files are missing, the instrument plays instead.
 
 Freeze works on channels only. A Mixer insert cannot be frozen.
 

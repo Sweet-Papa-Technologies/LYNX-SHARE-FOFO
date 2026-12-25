@@ -1189,6 +1189,8 @@ public:
         l2Window = std::clamp (l2BoxALength + l2BoxBLength - 1, 1, (int) l2Delay[0].size());
         l2Attack = 1.0 - std::exp (-1.0 / (limiterlaw::arcFollowAttackS * sr));
         l2Release = 1.0 - std::exp (-1.0 / (limiterlaw::arcFollowReleaseS * sr));
+        shownLookahead.store (lookahead, std::memory_order_relaxed);
+        shownWindow.store (l2Window, std::memory_order_relaxed);
         reset();
     }
 
@@ -1207,7 +1209,7 @@ public:
         resetL2();
     }
 
-    int latencySamples() const noexcept override { return l2Active.load (std::memory_order_relaxed) ? l2Window : lookahead; }
+    int latencySamples() const noexcept override { return (l2Active.load (std::memory_order_relaxed) ? shownWindow : shownLookahead).load (std::memory_order_relaxed); }
     int tailSamples() const noexcept override { return tail; }
 
     void process (float* l, float* r, int n, const EffectParams& params, double) noexcept override
@@ -1434,6 +1436,7 @@ private:
 
     double sampleRate = 44100.0;
     int lookahead = 64, position = 0;
+    std::atomic<int> shownLookahead { 64 }, shownWindow { 64 }; // latencySamples, any thread (round 190rf: prepare runs on the audio thread after a rate change)
     float attack = 0.1f, gain = 1.0f;
     std::array<std::vector<float>, 2> delay;
     std::vector<float> maxValues;      // monotonic (decreasing) queue for the sliding maximum
@@ -1713,6 +1716,7 @@ public:
             lastParams = params;
             flMode = true;
             fl.set (peqfl::fromParams (params));
+            publishLatency();
         }
     }
 
@@ -1722,6 +1726,7 @@ public:
         if (! flMode)
             lastParams.fill (-1.0f);
         fl.prepare (sr);
+        publishLatency();
         reset();
     }
 
@@ -1733,7 +1738,10 @@ public:
         fl.reset();
     }
 
-    int latencySamples() const noexcept override { return flMode ? fl.latencySamples() : 0; }
+    int latencySamples() const noexcept override { return latency.load (std::memory_order_relaxed); }
+    // Round 190rf (ThreadSanitizer): the UI thread asks for the latency (the plan of every new snapshot) while the audio
+    // thread runs process(), which frees the linear-phase engine when its mode goes: the latency is a number published here
+    void publishLatency() noexcept { latency.store (flMode ? fl.latencySamples() : 0, std::memory_order_relaxed); }
 
     void process (float* l, float* r, int n, const EffectParams& params, double) noexcept override
     {
@@ -1745,13 +1753,18 @@ public:
                 lastParams = params;
                 flMode = true;
                 fl.set (peqfl::fromParams (params));
+                publishLatency();
             }
             fl.process (l, r, n);
             tail = -1;
             listen (l, r, n, params);
             return;
         }
-        flMode = false;
+        if (flMode)
+        {
+            flMode = false;
+            publishLatency();
+        }
 
         if (params != lastParams)
         {
@@ -1844,6 +1857,7 @@ private:
     EffectParams lastParams {};
     peqfl::Engine fl;
     bool flMode = false;
+    std::atomic<int> latency { 0 }; // (publishLatency)
     int tail = -1;
 
 public:
@@ -2796,6 +2810,9 @@ public:
         dsp.allNotesOff();
         sounding = {};
     }
+    // round 190oa (DP-81): the editor's input / output pitch strips, 1 + the pitch class (1 … 13 from C; 0 = none, as an
+    // unpublished meter reads)
+    float controlOutput (int output) const noexcept override { return 1.0f + (output == 0 ? dsp.inputClass() : output == 1 ? dsp.outputClass() : -1.0f); }
     // round 173d: the notes held on the Channel Rack reach the MIDI / Harmonize modes (before, nothing ever called
     // the DSP's noteOn: MIDI, Octaves, Vel and the four voice pans did nothing)
     void setHeldNotes (const NoteMask* channels, int count) noexcept override
@@ -3283,9 +3300,15 @@ public:
     }
 
     float controlOutput (int output) const noexcept override { return std::max (0.0f, out[(std::size_t) std::clamp (output, 0, 2)]); }
+    // round 190qz (EffectSlot::engineRev 3 on): FL's Peak Controller sends nothing until it has processed a block (a slot
+    // bypassed from the start leaves its links' targets at their own values; FL render of RawFL's "3xOsc #5" with the slot
+    // off). Below revision 3 it sent 0 from the start, as before.
+    bool controlSent (int output) const noexcept override { return rev < 3 || out[(std::size_t) std::clamp (output, 0, 2)] >= 0.0f; }
+    void setEngineRev (int r) noexcept override { rev = r; }
 
 private:
     double sampleRate = 44100.0, detector = 0.0, songBeats = 0.0, freePhase = 0.0;
+    int rev = 0;
     bool playing = false;
     float out[3] { -1.0f, -1.0f, -1.0f };
 };
@@ -3686,10 +3709,11 @@ const EffectInfo& effectInfoOf (EffectKind kind)
     static const EffectInfo newtimeInfo { "Newtime", { { "Slave to host playback", 0.0f } } };
     static const EffectInfo fruityFilterInfo { "Fruity Filter", { { "Cutoff", 1.0f }, { "Resonance", 205.0f / 1024.0f }, { "Low pass", 1.0f },
                                                                  { "Band pass", 0.0f }, { "High pass", 0.5f }, { "x2", 0.0f }, { "Center", 0.0f } } };
-    // FL's eight Gross Beat parameters (core/GrossBeat.h); the slots' envelopes travel in EffectSlot::state
+    // FL's nine Gross Beat parameters (core/GrossBeat.h; round 190oa: the scratch dial's offset, the 9th); the slots' envelopes travel in EffectSlot::state
     static const EffectInfo grossBeatInfo { "Gross Beat", { { "Time slot", 0.0f }, { "Volume slot", 0.0f }, { "Time mix", 1.0f },
                                                             { "Volume mix", 1.0f }, { "Attack", 0.1765f }, { "Release", 0.5f },
-                                                            { "Tension", 0.5f }, { "Hold", 0.0f } } };
+                                                            { "Tension", 0.5f }, { "Hold", 0.0f },
+                                                            { "Time offset (scratching)", 0.0f } } }; // (round 190oa: 0 = no offset)
     // FL's state travels in EffectSlot::state; the four global controls are the editable parameters (raw / 128)
     static const EffectInfo fruityDelayBankInfo { "Fruity Delay Bank", { { "Dry", 1.0f }, { "Output", 1.0f }, { "Input", 1.0f }, { "Feedback", 1.0f } } };
     // FL's raw controls normalised over their ranges (core/FruityMultiband.h); defaults = a new FL instance
@@ -3927,6 +3951,7 @@ const EffectInfo& effectInfoOf (EffectKind kind)
         case EffectKind::platter: return mixsuite::platterInfo();
         case EffectKind::timeprism: return mixsuite::timeprismInfo();
         case EffectKind::harmonia: return mixsuite::harmoniaInfo();
+        case EffectKind::diptych: return mixsuite::diptychInfo(); // round 190vk
         case EffectKind::pocketAutoduck:
         {
             static const EffectInfo info { "Pocket Autoduck", { { "Ducking", 0.501f }, { "Attack", 0.1f }, { "Curve", 0.501f }, { "Time", 1.0f },
@@ -4867,6 +4892,7 @@ std::string formatEffectParam (EffectKind kind, int param, float v, double bpm)
         case EffectKind::platter:
         case EffectKind::timeprism:
         case EffectKind::harmonia:
+        case EffectKind::diptych:
             return mixsuite::paramText (kind, param, v);
         case EffectKind::lynxTune:
             return lynxtune::paramText (param, v);
@@ -5426,7 +5452,22 @@ std::unique_ptr<Effect> makeParallelEffect (const EffectSlot& slot)
     return std::make_unique<ParallelEffect> (slot);
 }
 
+namespace
+{
+std::unique_ptr<Effect> makeEffectOfSlot (const EffectSlot& slot);
+}
+
 std::unique_ptr<Effect> makeEffect (const EffectSlot& slot)
+{
+    auto effect = makeEffectOfSlot (slot);
+    if (effect != nullptr)
+        effect->setEngineRev (slot.engineRev); // (round 190ok, D3)
+    return effect;
+}
+
+namespace
+{
+std::unique_ptr<Effect> makeEffectOfSlot (const EffectSlot& slot)
 {
     if (slot.kind == EffectKind::parallel)
         return makeParallelEffect (slot);
@@ -5436,8 +5477,12 @@ std::unique_ptr<Effect> makeEffect (const EffectSlot& slot)
     }
     if (slot.kind == EffectKind::formulaController)
         return formula::makeEffect (slot.state);
+    if (slot.kind == EffectKind::atrium) // round 190nr: the dense late tank only where it runs
+        return verbs::makeAtrium (verbs::atriumDense (slot.params));
     if (slot.kind == EffectKind::vocodex)
-        return vocodex::make (slot.state);
+        return vocodex::make (slot.state, slot.params); // (round 190pt: liveControls)
+    if (slot.kind == EffectKind::xyzController && slot.params[(std::size_t) xy::flInputCurves] >= 0.5f)
+        return xy::makeEffectWithCurves (slot); // (round 190pt: FL's input curves from the state)
     if (slot.kind == EffectKind::maximus)
         return maximusfx::make (slot.state, slot.engineRev);
     if (slot.kind == EffectKind::multibandDelay)
@@ -5450,8 +5495,8 @@ std::unique_ptr<Effect> makeEffect (const EffectSlot& slot)
         return hardcore::make (slot);
     if (slot.kind == EffectKind::distructor)
         return distructor::make (slot.state);
-    if (slot.kind == EffectKind::effector && khsdsp::lawOf (slot.params[(std::size_t) khsdsp::lawParam]) != khsdsp::Law::none)
-        return effector::make (true); // round 190nb: a Kilohearts snapin law (core/KiloheartsDsp.h)
+    if (const auto law = khsdsp::lawOf (slot.params[(std::size_t) khsdsp::lawParam]); slot.kind == EffectKind::effector && law != khsdsp::Law::none)
+        return effector::make (true, khsdsp::lawLatency (law), khsdsp::lawCode (law)); // round 190nb: a Kilohearts snapin law (core/KiloheartsDsp.h); 190py: + the law
     if (slot.kind == EffectKind::fruityWaveShaper)
         return flshape::makeWaveShaper (slot.state);
     if (slot.kind == EffectKind::parametricEq && peq::flLaw (slot.params))
@@ -5510,6 +5555,7 @@ std::unique_ptr<Effect> makeEffect (const EffectSlot& slot)
         return slot.state.empty() ? flmb::make (&slot.params) : flmb::make (slot.state, &slot.params); // (#113: latency known at once)
     return makeEffect (slot.kind);
 }
+} // namespace
 
 std::unique_ptr<Effect> makeEffect (EffectKind kind)
 {
@@ -5597,7 +5643,8 @@ std::unique_ptr<Effect> makeEffect (EffectKind kind)
         case EffectKind::soundboard:
         case EffectKind::platter:
         case EffectKind::timeprism:
-        case EffectKind::harmonia: return mixsuite::make (kind); // LYNX's own mixing suite (REA_rodada96)
+        case EffectKind::harmonia:
+        case EffectKind::diptych: return mixsuite::make (kind); // LYNX's own mixing suite (REA_rodada96)
         case EffectKind::rackMixer: return rack::makeChainMixer(); // a rack chain's mixer (round 183c)
         case EffectKind::edison: return std::make_unique<edisonfx::Processor>(); // without its slot: nothing to play (round 190cd)
         case EffectKind::lynxTune: return lynxtune::make(); // LYNX's own pitch corrector (REA_rodada95)

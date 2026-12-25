@@ -243,6 +243,7 @@ struct ControlId
     static constexpr int mixerEqBase = 0x1FD0;  // track EQ: + group·8 + band (REA_rodada6 §1)
     static constexpr int mixerSendBase = 0x2000; // + destination track
     static constexpr int pluginParamBase = 0x8000;
+    static constexpr std::uint32_t mainVolume = 0x40000000; // the toolbar's main volume, 0…16000 (12800 = 0 dB; round 190oa)
     static constexpr std::uint32_t tempo = 0x40000005; // tempo automation: 0..1 = 60..180 BPM (checked against the demos)
 
     bool isTempo() const noexcept { return raw == tempo; }
@@ -270,6 +271,7 @@ struct AutomationLink
 {
     int channel = 0;
     ControlId target;
+    std::string formula; // round 190ov: the link's mapping formula (event 0xE6 after the record); "" = FL's default "Input"
 };
 
 // Links a controller's output (Peak Controller in a mixer slot, Envelope Controller in a channel...)
@@ -312,6 +314,9 @@ struct TimeMarker
     int type = 0;
     int numerator = 4, denominator = 4;
     std::string name;
+    // round 190nu: a Key/Scale marker's (type 12) key, in FL 2026's events after the 0x94: 0x2E root (0 = C), 0xA8 FL's
+    // reference-scale index, 0x65 the out-of-scale keys (bit 11 − pitch class; 0 = none written)
+    int keyRoot = 0, keyScale = -1, keyMask = 0;
 };
 
 struct Pattern
@@ -370,6 +375,9 @@ struct PlaylistItem
     float pitch = 0.0f;
     bool reversed = false;
     double stretch = 1.0; // FL 2026's per-clip stretch (+0x40 double; round 167l)
+    // pattern clips, records of 60 B and more: FL's track menu "Show ghost notes" switched off (+0x24 u32 = 1 where an audio
+    // clip keeps its fade-in; round 190tc, fl/g-on.flp vs g-off.flp: every pattern clip of the track)
+    bool ghostsHidden = false;
 };
 
 struct PlaylistTrackInfo
@@ -402,6 +410,11 @@ struct Arrangement
     std::vector<PlaylistItem> items;
     std::vector<PlaylistTrackInfo> tracks; // only the ones the file describes
     std::vector<TimeMarker> markers;
+    // Event 0xF2 (28 B, one per arrangement after all of them; FL's saver FUN_00f40840 / loader, REA round 190oo PAT-6):
+    // u32 arrangement index, f64 horizontal scroll, f64 horizontal zoom, i32 vertical scroll, i32 vertical zoom. The
+    // vertical zoom `v` sets FL's Playlist row: 16 + 2·v px at 100 % UI scale (FL 2026's new project 16 → 48 px, Ookay -
+    // Thief 5 → 26 px). −1 = not in the file.
+    int rowZoom = -1;
 };
 
 struct MixerInsert
@@ -433,6 +446,7 @@ struct MixerInsert
         std::vector<std::uint8_t> state; // the plugin's 0xD5 (e.g. Fruity Wrapper blob)
         // the plugin's 0xD4 u16 at +16 (wrapper flags, REA round 139): 0x20 = "Smart disable" (−1 = not in the file)
         int wrapperFlags = -1;
+        std::string name; // FL's own name for the slot (0xCB, written when renamed: "1 Fruity Parametric EQ 2"); "" = none
     };
     std::vector<Slot> slots;
 };
@@ -469,6 +483,9 @@ struct Project
     // event 0xED (2 × f64 Delphi TDateTime, days since 1899-12-30): the creation date and the working time in days
     double createdDays = 0.0, workDays = 0.0;   // event 0x50 (i16): the main pitch knob in cents (FL saves it in FUN_00f40840, REA round 167g)
     bool performanceMode = false; // event 0x1F (round 165m)
+    // event 0x1C = 0: saved by an unregistered (trial) FL Studio (REA round 190gy; FL's trial refuses to open such a
+    // project). writeProject writes 0x1C = 0 for it and scrambles the values after it as FL does (round 190qt)
+    bool trialSaved = false;
     int panLaw = 0;      // event 0x17: 0 = FL's circular (sin/cos) pan law, 2 = triangular (REA_rodada76 §9)
     std::uint32_t flagsA9 = 0;
     bool autoCrossfades = false; // event 0x2C (FL 21+); files without it load with it off, as in FL

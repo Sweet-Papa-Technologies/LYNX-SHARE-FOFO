@@ -1,11 +1,11 @@
 ---
-source: 98cfcfdbfe
+source: 45d25cc16d
 ---
 ![Jendela Kelola pintasan: daftar aksi yang bisa dicari beserta tombol masing-masing](/assets/img/wiki/shortcuts.webp)
 
-Ini adalah tombol bawaan di 0.1.26 alpha. `Bantuan › Pintasan` (`F1`) menampilkan daftar pintasan di dalam aplikasi. `Opsi › Kelola pintasan...` membuka editor pada gambar, tempat kamu mengubahnya.
+Ini adalah tombol bawaan di 0.1.33 alpha. `Bantuan › Pintasan` (`F1`) menampilkan daftar pintasan di dalam aplikasi. `Opsi › Kelola pintasan...` membuka editor pada gambar, tempat kamu mengubahnya.
 
-> Di macOS aplikasi menampilkan tombol dengan nama Mac: Ctrl ditampilkan sebagai ⌘ dan Alt sebagai ⌥.
+> Di macOS aplikasi menampilkan tombol dengan nama Mac: Ctrl ditampilkan sebagai ⌘ dan Alt sebagai ⌥, baik di menu, petunjuk, tooltip, maupun kotak pencarian. Teks yang menyebut sebuah pintasan menampilkan tombol yang kamu atur sendiri.
 
 ## Mengubah pintasan
 
@@ -16,6 +16,16 @@ Ini adalah tombol bawaan di 0.1.26 alpha. `Bantuan › Pintasan` (`F1`) menampil
 5. Jika tombol itu sudah dipakai di tempat yang sama, sebuah pesan menyebutkan aksi lainnya dan memungkinkan kamu memindahkannya.
 
 `Hapus` menghapus tombol sebuah aksi. `Reset ke bawaan` memulihkan satu aksi dan `Reset semua...` memulihkan semuanya. Perubahanmu disimpan di `keys.json` di folder pengaturan (`%APPDATA%\LYNX` di Windows, `~/Library/Application Support/LYNX` di macOS, `~/.config/LYNX` di Linux). `Buka keys.json` membuka file itu.
+
+## Tombol yang dipegang sistemmu
+
+LYNX SHARE menyerahkan tombol macOS, GNOME, dan KDE Plasma kepada sistem. Jika sistem memakai salah satu tombol FL Studio, aksinya mendapat tombol lain, yaitu tombol FL Studio for Mac jika ia punya sendiri. Windows mempertahankan setiap tombol FL Studio. Tombol yang kamu atur sendiri tetap milikmu, dan `Kelola pintasan` memperingatkan sebelum kamu memberi sebuah aksi tombol yang dipegang sistem.
+
+| Sistem | Yang berubah |
+|---|---|
+| macOS | Kuantisasi cepat `⌥⌘Q` (Piano roll dan Playlist), Hentikan suara `⇧⌘H`, Putar atau jeda `⇧⌘Space`, Riwayat urungkan `⌥⇧⌘H`, Ekspor › Master `⌥⇧⌘M`. Metronom dan Impor MIDI di Piano roll tidak punya tombol. `⌘Q`, `⌘H`, `⌘M`, `⌘W`, `⌘Space`, dan `⌃⌘F` melakukan apa yang dilakukan macOS |
+| GNOME | Browser `Shift+Alt+F8`, Keyboard sentuh `Shift+Alt+F7`. Tangkap MIDI tidak punya tombol |
+| KDE Plasma | `Ctrl+Shift+F4` (pattern kosong berikutnya, tanpa memberi nama), `Ctrl+Shift+F12` (menutup semua jendela kecuali yang sedang fokus), dan `Ctrl+Shift+Alt+L` (tampilan detail) menggantikan `Ctrl+F4`, `Ctrl+F12`, dan `Ctrl+Alt+L` |
 
 ## Transport dan rekaman
 
@@ -42,11 +52,11 @@ Beberapa tombol ini melakukan hal lain di dalam editor yang sedang fokus. Di Pia
 
 | Tombol | Fungsinya |
 |---|---|
-| `Ctrl+N` | Proyek baru |
+| `Ctrl+N` | Simpan versi baru di tata letak Pattern (seperti di FL Studio); Proyek baru di tata letak peluncuran klip dan sederhana |
 | `Ctrl+O` | Buka proyek |
 | `Ctrl+S` | Simpan |
 | `Ctrl+Shift+S` | Simpan sebagai |
-| `Ctrl+Alt+S` | Simpan versi baru |
+| `Ctrl+Alt+S` | Simpan versi baru (setiap tata letak) |
 | `Ctrl+R` | Ekspor audio |
 | `Ctrl+Shift+R` | Ekspor file MP3 |
 | `Ctrl+Shift+M` | Ekspor file MIDI |
@@ -55,6 +65,7 @@ Beberapa tombol ini melakukan hal lain di dalam editor yang sedang fokus. Di Pia
 | `Ctrl+Y` atau `Ctrl+Shift+Z` | Ulangi |
 | `Ctrl+Alt+H` | Riwayat urungkan |
 | `Ctrl+F` | Cari di Browser |
+| `Alt+F4` | Keluar, setelah menawarkan untuk menyimpan perubahan (Close FL Studio di FL Studio). Di jendela plugin atau alat, ia menutup jendela itu |
 
 ## Jendela
 
@@ -118,7 +129,7 @@ Tombol-tombol ini hanya berfungsi di alur kerja Peluncuran klip.
 | `Alt+C` | Kloning channel terpilih |
 | `Alt+Del` | Hapus channel terpilih |
 | `Alt+G` | Kelompokkan channel terpilih |
-| `Ctrl+L` | Kirim channel terpilih ke insert Mixer yang kosong |
+| `Ctrl+L` | Rutekan ke trek mixer kosong (channel terpilih mendapat insert Mixer yang kosong) |
 | `Ctrl+K` | Jalur grafik step aktif atau mati |
 | `1` sampai `0` | Mute atau batalkan mute channel 1 sampai 10 |
 | `Ctrl+1` sampai `Ctrl+0` | Solo channel 1 sampai 10 |
@@ -136,17 +147,18 @@ Tombol-tombol ini hanya berfungsi di alur kerja Peluncuran klip.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Salin, potong, tempel |
 | `Ctrl+B` | Duplikat |
 | `Del` | Hapus pilihan |
-| `Up` / `Down` | Geser pilihan satu semitone |
+| `Shift+Up` / `Shift+Down` | Geser pilihan satu semitone |
 | `Ctrl+Up` / `Ctrl+Down` | Geser pilihan satu oktaf |
-| `Left` / `Right` | Geser pilihan satu langkah grid |
+| `Shift+Left` / `Shift+Right` | Geser pilihan satu langkah grid |
+| `Up` / `Down` / `Left` / `Right` | Gulir tampilan. Dengan ekstra LYNX `Tombol panah memindahkan pilihan tanpa Shift (LYNX)`, dan di tata letak peluncuran klip dan sederhana, tombol ini menggeser pilihan |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Putar not dalam bar |
 | `Backspace` | Snap mati atau aktif |
-| `Ctrl+Q` | Kuantisasi cepat (awal dan panjang) |
+| `Ctrl+Q` | Kuantisasi cepat (awal dan panjang). `⌥⌘Q` di macOS |
 | `Shift+Q` | Kuantisasi awal |
 | `Ctrl+U` | Cacah ke grid |
 | `Ctrl+G` | Gabungkan not yang bersentuhan |
 | `Ctrl+L` | Legato |
-| `Shift+D` | Pendekkan not ke grid |
+| `Shift+D` | Buang panjang: not kehilangan panjangnya (not langkah FL, digambar sebagai pil) |
 | `Ctrl+P` | Porta aktif atau mati untuk pilihan |
 | `Alt+M` / `Shift+Alt+M` | Mute, batalkan mute pilihan |
 | `Alt+V` | Ghost note aktif atau mati |
@@ -198,6 +210,8 @@ Setiap tombol membuka dialog satu alat not di Piano Roll.
 | `Shift+Del` | Hapus clip terpilih dan tutup celahnya |
 | `Shift+Left` / `Shift+Right` | Memindahkan clip terpilih satu langkah snap ke kiri, kanan |
 | `Shift+Up` / `Shift+Down` | Memindahkan clip terpilih satu track ke atas, bawah |
+| `Up` / `Down` | Menggulir tampilan satu track ke atas, bawah |
+| `Alt+Up` / `Alt+Down` | Memindahkan track terpilih ke atas, bawah (menggulir tampilan jika tidak ada track terpilih) |
 | `Alt+Left` / `Alt+Right` | Menggeser clip terpilih ke kiri, kanan dengan langkah halus, tanpa snap. `Shift+Alt` melakukan hal yang sama |
 | `Ctrl+D` | Membatalkan pilihan clip dan waktu |
 | `Shift+I` | Membalik pilihan |
@@ -211,11 +225,12 @@ Setiap tombol membuka dialog satu alat not di Piano Roll.
 | `Ctrl+Shift+G` | Gabungkan klip pattern yang mirip |
 | `Ctrl+Alt+G` | Gabungkan klip otomasi |
 | `Ctrl+Shift+B` | Kloning track Playlist terpilih |
-| `Ctrl+Q` | Kuantisasi awal clip |
+| `Ctrl+Q` | Kuantisasi awal clip. `⌥⌘Q` di macOS |
 | `7` / `8` | Turunkan, naikkan pitch clip audio terpilih satu semitone |
 | `9` | Balik clip audio terpilih |
 | `Ctrl+Ins` / `Ctrl+Del` | Sisipkan, hapus sepanjang pilihan waktu di semua track |
 | `Ctrl+Alt+Ins` | Memotong clip dan menyisipkan ruang |
+| `Ins` | Memotong clip di bawah mouse pada garis grid terdekat |
 | `Ctrl+Alt+Home` | Mengubah ukuran clip dari kiri, nyala atau mati |
 | `Ctrl+Left` / `Ctrl+Right` | Pilih waktu sebelumnya, berikutnya |
 | `Ctrl+Enter` | Pilih waktu di sekitar pilihan |
@@ -239,12 +254,13 @@ Setiap tombol membuka dialog satu alat not di Piano Roll.
 | `F2` | Ganti nama dan warna insert terpilih |
 | `S` | Solo insert terpilih |
 | `Alt+S` | Solo insert terpilih beserta insert yang mengumpannya |
-| `Ctrl+L` | Tautkan channel terpilih ke insert terpilih |
-| `Ctrl+Shift+L` | Tautkan channel terpilih ke insert mulai dari insert terpilih |
+| `Ctrl+L` | Rutekan channel terpilih ke track ini (insert terpilih) |
+| `Ctrl+Shift+L` | Rutekan channel terpilih mulai dari track ini (insert terpilih) |
 | `Alt+L` | Pilih channel yang tertaut ke insert terpilih |
 | `Del` | Menghapus insert terpilih. LYNX SHARE bertanya dulu |
 | `Ctrl+E` | Buka editor audio |
 | `Shift+E` | Buka editor audio dan rekam |
+| `Ctrl+Shift+S` | Simpan status insert terpilih sebagai... (status trek Mixer; di luar Mixer ini Simpan sebagai) |
 | `Alt+R` | Render insert yang diaktifkan ke file wave |
 | `Shift+Alt+R` | Render insert terpilih ke file wave |
 
@@ -257,7 +273,9 @@ Setiap tombol membuka dialog satu alat not di Piano Roll.
 | `Enter` | Muat file ke channel terpilih |
 | `Left` | Tutup folder, atau naik ke folder induk |
 | `Right` | Buka folder |
-| `F2` | Ganti nama plugin terpilih (Database plugin) |
+| `F2` / `Shift+F3` | Hasil pencarian sebelumnya |
+| `F3` | Hasil pencarian berikutnya |
+| `Ctrl+Up` | Tutup semua folder |
 
 ## Perlu diketahui
 

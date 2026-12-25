@@ -1,6 +1,7 @@
 <p>LYNX SHARE 以 C++20 搭配 JUCE 8 撰寫，並用 CMake 建置。原始碼在 <a href="https://github.com/Ka1-S/LYNX-SHARE">github.com/Ka1-S/LYNX-SHARE</a>，採用 GNU Affero General Public License v3.0 授權。發行檔由 GitHub Actions 從帶標籤的原始碼建置，所以只有在你想修改程式碼或自行建置時才需要這一頁。</p>
 <h2 id="build-on-linux">在 Linux 上建置</h2>
 <ol><li>安裝下方列出的相依套件。</li><li>用 <code>git clone https://github.com/Ka1-S/LYNX-SHARE.git lynx</code> 取得原始碼，然後進入 <code>lynx</code> 資料夾。</li><li>用 <code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release</code> 進行設定。</li><li>用 <code>cmake --build build</code> 建置。</li></ol>
+<p>如果只想建置應用程式本身，設定時加上 <code>-DLYNX_BUILD_TESTS=OFF -DLYNX_BUILD_TOOLS=OFF</code>，並用 <code>cmake --build build --target LYNX</code> 建置。前者略過測試程式，後者略過開發者工具。<code>-DLYNX_LTO=OFF</code> 也能縮短連結時間，但程式會稍慢一些。</p>
 <p>Ubuntu 24.04 上的相依套件：</p>
 <pre><code>sudo apt install build-essential cmake ninja-build pkg-config libasound2-dev libjack-jackd2-dev libx11-dev \
   libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl-dev</code></pre>

@@ -34,6 +34,33 @@ namespace lynx::live
 // 3 (round 190ai): P5-A1 remote plugins — PluginRef::playedBy / values, the host's "shared" and "rbusy" messages
 // 4: both rounds' 3 together (each was a 3 of its own on its branch: one number above both, so neither ever meets this)
 constexpr int protocolVersion = 4;
+// Round 190rj: the first release whose guests take the host's tempo and project settings whatever their copy's creation
+// date (0.1.31.x guests keep their own; the protocol is the same, so they still join). The host is told who should update.
+constexpr const char* settingsSyncSince = "0.1.32";
+// (a guest of the host's own version never gets the notice: test builds before the version bump, and 0.1.32 with 0.1.32)
+bool keepsOwnSettings (const std::string& guestVersion, const std::string& hostVersion);
+// Round 190uy: the first release that shares the Mixer's per-insert effects switch, pinned tracks and track / insert notes.
+// A copy before it still joins (the same protocol) but plays an insert whose effects are switched off with its effects on,
+// shows no pins or notes, and as the host puts a newer guest's back: the newer side says who should update.
+constexpr const char* insertItemsSince = "0.1.33";
+// Round 190vz: 0.1.34's native effect Diptych: a 0.1.33 copy drops it from the host's insert (its slot stays empty there).
+constexpr const char* diptychSince = "0.1.34";
+// Every release that put something into a shared session (the live Song) that the release before cannot hold: the first
+// release of each one, oldest first. It mirrors the "Save a copy for an older LYNX" steps (olderlynx::releases(), one step per
+// release that changed the file; a step "0.1.33" turns the 0.1.34 file into 0.1.33's), and the app's --round190vztest and
+// the unit test guestnote190vz_gate_matches_downgrade_steps fail when a step has no matching entry here, so a new
+// release cannot forget it.
+inline constexpr const char* itemBoundaries[] = { insertItemsSince, diptychSince };
+// (a copy of a release before `since` met by one of `since` or later; never between equal versions)
+bool missesSince (const std::string& otherVersion, const std::string& ownVersion, const std::string& since);
+// the other side is behind this one on any entry of itemBoundaries (the notice's gate)
+bool missesLiveItems (const std::string& otherVersion, const std::string& ownVersion);
+// ... on the Mixer's effects switches, pinned tracks and notes (insertItemsSince) / on Diptych (diptychSince)
+bool missesInsertItems (const std::string& otherVersion, const std::string& ownVersion);
+bool missesDiptych (const std::string& otherVersion, const std::string& ownVersion);
+// the "savedBy" stamp (the build that wrote it) at the head of a .lynx JSON text, "" when there is none: a guest reads the
+// host's version from the snapshot's song (every release's snapshot carries it; the protocol has no host version)
+std::string savedByOf (const std::string& projectJsonHead);
 // how many commits the host keeps to replay to someone who reconnects (§1.5; older: a fresh snapshot)
 constexpr std::size_t replayLimit = 4096;
 
@@ -87,6 +114,17 @@ std::set<Key> keysOf (const Song& song);
 
 // The song's local view, copied from `from` onto `to` (what apply keeps): what each person has on screen.
 void copyLocalView (const Song& from, Song& to);
+// Round 190rj: the song-level things an Online Session does not share yet (VCAs, main volume, modulators, the clip
+// grid, the groove pool, mix snapshots, Master look). Each copy keeps its own: the rebase on a commit rebuilt the song
+// from the shared state and put them back to their session-start values, so a change of them was lost at the next edit
+// anyone made. A guest gets the host's at join. Sharing them is 0.1.33 work (tracker/QUEUE-0.1.33.md item 11).
+enum class KeptLocal : std::uint8_t { vcas, mainVolume, modulators, clipGrid, grooves, mixSnapshots, masterLook };
+constexpr int keptLocalCount = 7;
+void copyKeptLocal (const Song& from, Song& to);
+// the kept-local things that differ between a and b
+std::vector<KeptLocal> keptLocalChanges (const Song& a, const Song& b);
+// the item's name as the UI shows it (an English key of the translation tables)
+const char* keptLocalName (KeptLocal item);
 
 // --- ownership (§2.2) -------------------------------------------------------------------------------------------------
 

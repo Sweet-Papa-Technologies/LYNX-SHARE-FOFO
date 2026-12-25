@@ -3,6 +3,7 @@
 // Clip properties and arrangement management (FL's "Clip properties" and "Merge arrangement" windows, interpreted;
 // REA_rodada84). Plain edits on a Song, each run inside AudioEngine::editSong (one undo step). No JUCE.
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -106,6 +107,46 @@ void rename (Song& song, int index, const std::string& name);
 int duplicate (Song& song, int index);
 } // namespace lynx::arrangeops
 
+// Issue #285 (round 190rc, LYNX extra): "Cut clips at the song position" — what FL's Slice tool does at one point, as a
+// command. The selected clips that cross `tick` are cut there; with no selection (or none of the selected crossing it),
+// every clip that crosses it (as REAPER's split at the cursor). A clip that starts or ends at `tick` is not cut.
+namespace lynx::splitat
+{
+// The clip indices to cut (in order)
+inline std::vector<int> clipsAt (const std::vector<Clip>& clips, const std::vector<int>& selection, std::int64_t tick)
+{
+    const auto crosses = [&clips, tick] (int i) {
+        return i >= 0 && i < (int) clips.size() && tick > clips[(std::size_t) i].start && tick < clips[(std::size_t) i].end();
+    };
+    std::vector<int> out;
+    for (const auto i : selection)
+        if (crosses (i) && std::find (out.begin(), out.end(), i) == out.end())
+            out.push_back (i);
+    if (! out.empty())
+        return out;
+    for (int i = 0; i < (int) clips.size(); ++i)
+        if (crosses (i))
+            out.push_back (i);
+    return out;
+}
+
+// Cuts them (splitClip: the clip keeps its start, the rest is appended); returns both pieces of every cut clip
+inline std::vector<int> split (std::vector<Clip>& clips, const std::vector<int>& targets, std::int64_t tick)
+{
+    std::vector<int> pieces;
+    for (const auto i : targets)
+    {
+        if (i < 0 || i >= (int) clips.size() || tick <= clips[(std::size_t) i].start || tick >= clips[(std::size_t) i].end())
+            continue;
+        auto rest = splitClip (clips[(std::size_t) i], tick);
+        clips.push_back (std::move (rest));
+        pieces.push_back (i);
+        pieces.push_back ((int) clips.size() - 1);
+    }
+    return pieces;
+}
+} // namespace lynx::splitat
+
 // FL's Playlist track modes and "Consolidate track(s)" (REA round 146a).
 namespace lynx::trackmodes
 {
@@ -131,6 +172,30 @@ bool makeInstrumentTrack (Song& song, int track, int channel);
 // The audio clips already on the track follow it (followAudioTracks). False when canLinkToMixerTrack says no; the
 // insert the track already has changes nothing.
 bool linkToMixerTrack (Song& song, int track, int mixer);
+// FL 2026 keeps an audio track and its mixer track under one name and colour after the link, both ways (issue #235,
+// round 190ns; FLEngine 2026 [DECOMP]): the Playlist track's "Rename / color" (FUN_012e60f0) sets the track's name and
+// colour and then (FUN_012e6010, audio tracks only: mode 1 with a mixer track > 0) gives its mixer track the track's
+// colour (FL's default track colour = the mixer's default), icon and name; a mixer track's name / colour / icon change
+// (FUN_012be6f0, called by every mixer rename, recolour, group, route...) is copied to the Playlist track linked to it
+// (FUN_012a7810) in every arrangement. Instrument tracks are not synced by FL (LYNX's "Link Playlist tracks to mixer
+// tracks" switch syncs them too: autolink::followNewContent).
+// AudioEngine::editSong takes `linkedNames` before an edit and `followLinkedNames` after it: whichever side the edit
+// changed (name or colour) is copied to the other; when both changed (a link that sets both) nothing is touched.
+struct LinkedNames
+{
+    struct Pair
+    {
+        int track = -1, mixer = -1;
+        std::string trackName;
+        std::uint32_t trackColour = 0;
+        std::string insertName;
+        std::uint32_t insertColour = 0;
+    };
+    std::vector<Pair> pairs; // the audio tracks linked to an existing insert
+};
+LinkedNames linkedNames (const Song& song);
+// Returns how many tracks or inserts changed.
+int followLinkedNames (Song& song, const LinkedNames& before);
 // Whether `track` can be linked to `mixer`: an existing insert (never the Master), not linked to another Playlist
 // track (one track per insert, as makeAudioTrack keeps it) and not reserved for another participant of an online
 // session.
@@ -198,6 +263,16 @@ int instrumentTrackPattern (Song& song, int track);
 // The text FL's hint bar adds for a track header: "(Audio track, linked to mixer track N)" / "(Instrument track)";
 // empty for an unassigned track.
 std::string describe (const Song& song, int track);
+// Round 190rs (G-01, queue item 92 "Playlist track 1 is not Mixer track 1"): where an unassigned track's clips are heard.
+// A Playlist track holds clips only; each clip plays through its channels' mixer inserts. `channels`: the channels its
+// pattern clips (the notes' channels) and audio clips play, in channel order; `inserts`: their mixer inserts, distinct
+// and sorted (0 = the Master); `clips`: any pattern or audio clip on the track (automation clips don't count).
+struct RouteSummary
+{
+    std::vector<int> channels, inserts;
+    bool clips = false;
+};
+RouteSummary routeSummary (const Song& song, int track);
 // The mixer track an audio track's record button arms (FL 2026, issue #11: the header of an audio track has "Audio input
 // source", "Recording / Monitoring" and "Arm/disarm recording" buttons that act on its linked mixer track; unassigned and
 // instrument tracks have none). -1 when `track` is not an audio track linked to an existing insert.
@@ -294,6 +369,11 @@ bool isNeutral (const Song& song, int mixer);
 bool isNeutralFree (const Song& song, int mixer);
 // The insert a Playlist track is linked to (an audio track's; an instrument track's channel's), -1 when unassigned.
 int linkedInsertOf (const Song& song, int track);
+// Issue #265 (round 190qj): the inserts, other than `insert`, that the clips on Playlist track `track` play through (an
+// audio clip: its channel's insert; a pattern clip: the inserts of the channels it has notes for), ascending. A linked
+// track's header M / volume act on its own insert, so these clips would keep playing while it is muted (a pattern placed
+// on an audio track plays its channels where they are routed, as in FL).
+std::vector<int> otherInsertsOnTrack (const Song& song, int track, int insert);
 // Each channel's home track (-1: no track plays it).
 std::vector<int> homeTracks (const Song& song);
 // Per track (0..499): the home track whose instruments it only repeats, -1 for a track with content of its own or none.
@@ -336,8 +416,9 @@ struct Snapshot
         std::uint32_t trackColour = 0;
         std::string insertName;
         std::uint32_t insertColour = 0;
+        bool trackMuted = false, insertMuted = false; // (issue #389, round 190ut: followMutes)
     };
-    std::vector<Pair> pairs; // the linked tracks and their inserts' names and colours
+    std::vector<Pair> pairs; // the linked tracks and their inserts' names, colours and mutes
 };
 Snapshot snapshot (const Song& song);
 // After an edit while the switch is on: a renamed (recoloured) linked track renames its insert and the other way round;
@@ -346,6 +427,19 @@ Snapshot snapshot (const Song& song);
 // that changes nothing that already sounded. A track set to Track mode › Unassigned that had content stays unassigned.
 // Returns how many tracks were newly linked.
 int followNewContent (Song& song, const Snapshot& before);
+// Issue #389 (round 190ut). FL 2026 keeps a Playlist track's mute (its LED) and the mute of the mixer track it is linked to
+// apart, both ways (live check: an audio track linked to Insert 1, raw/b05-b08 of /mnt/e/lynx-work/small3_190ut). While
+// LYNX's switch is on, a linked track's header carries its mixer track's M (one mute per track, as in every other DAW):
+// an edit that mutes or unmutes the mixer track (the Mixer's switch, its Unmute all, a group mute) mutes or unmutes the
+// Playlist track too, so the header's M (lit by either) and the Mixer's switch always show the same state, and the clips
+// on the track that play through other inserts (issue #265) go quiet with it. The header's own click sets both; a
+// Playlist solo changes only the Playlist tracks, as FL's LEDs. Returns how many tracks followed.
+int followMutes (Song& song, const Snapshot& before);
+// Issue #235 (round 190ns): a project saved with the switch on by an older version can hold a linked track and insert
+// of two colours (links kept from older rules, or edits before the colours were synced). On open (MainComponent::
+// openLynxProject), while the switch is on, a pair where one side has the default colour takes the other's colour; two
+// different colours of their own are left as they are. Returns how many pairs changed.
+int matchLinkedColours (Song& song);
 // Recording (core/TakeRecording.h) while the switch is on: the Playlist track a take of insert `insert` goes to when no
 // audio track is linked to it yet — track insert − 1 when it is unassigned, ungrouped and holds no clip; -1 otherwise.
 int pairedTakeTrack (const Song& song, int insert);
@@ -367,6 +461,17 @@ int repairChannels (Song& song);
 // `autoName`: FL's General › "Auto name channels" (on by default; round 190bx, core/FlSettings.h): off = the
 // channel keeps the name it has (a channel without one still takes the file's).
 void loadSampleInto (ChannelDef& channel, const std::string& path, const std::string& name, bool autoName = true);
+// Issue #325 (round 190sg; FL 2026 checked live + FLEngine FUN_00e73950, undo "replace audio clip sample"): ONE sample
+// file dropped on an audio clip of the Playlist (Pattern layout, no Shift) loads into that clip's audio clip channel
+// instead of making a new clip. The channel stays (its index, mixer track and so its effects, levels, colour), so every
+// clip of it plays the new file. What described the old file goes with it: slices, loop points, warp markers and the
+// channel's time stretch (FL played a kick dropped on a stretched loop's clips at its own speed); the channel takes the
+// file's name (`autoName`, FL's "Auto name channels"). A clip that showed the whole old file (no offset, its length the
+// file's `oldTicks` times its own stretch) shows the whole new one (`newTicks`); other clips keep their place, offset
+// and length; fades stay, shortened to a clip that became shorter. Ticks <= 0: unknown, no length changes. False
+// (nothing changed) when `clip` is no audio clip of an audio clip channel.
+bool replaceClipSample (Song& song, int clip, const std::string& path, const std::string& name, std::int64_t oldTicks,
+                        std::int64_t newTicks, bool autoName = true);
 } // namespace lynx::audioclips
 
 // FL's "Create automation clip" placement (REA round 177b: FUN_01191a50 places it, FUN_00e50b50 picks the track).

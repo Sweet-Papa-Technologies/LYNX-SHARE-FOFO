@@ -1,11 +1,11 @@
 ---
-source: 98cfcfdbfe
+source: 45d25cc16d
 ---
 ![Het venster Sneltoetsen beheren: een doorzoekbare lijst van acties met de toetsen van elke actie](/assets/img/wiki/shortcuts.webp)
 
-Dit zijn de standaardtoetsen in 0.1.26 alpha. `Help › Sneltoetsen` (`F1`) toont het sneltoetsenoverzicht in de app. `Opties › Sneltoetsen beheren...` opent de editor op de afbeelding, waar je ze wijzigt.
+Dit zijn de standaardtoetsen in 0.1.33 alpha. `Help › Sneltoetsen` (`F1`) toont het sneltoetsenoverzicht in de app. `Opties › Sneltoetsen beheren...` opent de editor op de afbeelding, waar je ze wijzigt.
 
-> Op macOS toont de app de toetsen met Mac-namen: Ctrl wordt getoond als ⌘ en Alt als ⌥.
+> Op macOS toont de app de toetsen met Mac-namen: Ctrl wordt getoond als ⌘ en Alt als ⌥, in menu's, hints, tooltips en zoekvakken. Een tekst die een sneltoets noemt, toont de toetsen die je zelf hebt ingesteld.
 
 ## Een sneltoets wijzigen
 
@@ -16,6 +16,16 @@ Dit zijn de standaardtoetsen in 0.1.26 alpha. `Help › Sneltoetsen` (`F1`) toon
 5. Worden de toetsen op dezelfde plek al gebruikt, dan noemt een melding de andere actie en kun je ze verplaatsen.
 
 `Verwijderen` wist de toetsen van de actie. `Standaard herstellen` herstelt één actie en `Alles resetten...` herstelt ze allemaal. Je wijzigingen worden opgeslagen in `keys.json` in de map met instellingen (`%APPDATA%\LYNX` op Windows, `~/Library/Application Support/LYNX` op macOS, `~/.config/LYNX` op Linux). `keys.json openen` opent dat bestand.
+
+## Toetsen die je systeem houdt
+
+LYNX SHARE laat de toetsen van macOS, GNOME en KDE Plasma aan het systeem. Waar het systeem een van de toetsen van FL Studio gebruikt, krijgt de actie een andere, de toets van FL Studio voor Mac waar die een eigen toets heeft. Windows houdt elke toets van FL Studio. Toetsen die je zelf instelt, blijven van jou, en `Sneltoetsen beheren` waarschuwt voordat je een actie een toets geeft die het systeem houdt.
+
+| Systeem | Wat er verandert |
+|---|---|
+| macOS | Snel kwantiseren `⌥⌘Q` (Piano Roll en Playlist), Geluid stoppen `⇧⌘H`, Afspelen of pauzeren `⇧⌘Space`, Geschiedenis van ongedaan maken `⌥⇧⌘H`, Exporteren › Master `⌥⇧⌘M`. De metronoom en MIDI importeren in de Piano Roll hebben geen toets. `⌘Q`, `⌘H`, `⌘M`, `⌘W`, `⌘Space` en `⌃⌘F` doen wat macOS doet |
+| GNOME | Browser `Shift+Alt+F8`, Aanraaktoetsenbord `Shift+Alt+F7`. MIDI vastleggen heeft geen toets |
+| KDE Plasma | `Ctrl+Shift+F4` (volgend leeg pattern, zonder naam te geven), `Ctrl+Shift+F12` (alle vensters sluiten behalve het actieve) en `Ctrl+Shift+Alt+L` (detailweergave) vervangen `Ctrl+F4`, `Ctrl+F12` en `Ctrl+Alt+L` |
 
 ## Transport en opname
 
@@ -42,11 +52,11 @@ Een aantal van deze toetsen doet iets anders binnen een editor die de focus heef
 
 | Toets | Wat het doet |
 |---|---|
-| `Ctrl+N` | Nieuw project |
+| `Ctrl+N` | Nieuwe versie opslaan in de Pattern-lay-out (zoals in FL Studio); Nieuw project in de Clipstart- en de Eenvoudige lay-out |
 | `Ctrl+O` | Project openen |
 | `Ctrl+S` | Opslaan |
 | `Ctrl+Shift+S` | Opslaan als |
-| `Ctrl+Alt+S` | Nieuwe versie opslaan |
+| `Ctrl+Alt+S` | Nieuwe versie opslaan (elke lay-out) |
 | `Ctrl+R` | Audio exporteren |
 | `Ctrl+Shift+R` | Een MP3-bestand exporteren |
 | `Ctrl+Shift+M` | Een MIDI-bestand exporteren |
@@ -55,6 +65,7 @@ Een aantal van deze toetsen doet iets anders binnen een editor die de focus heef
 | `Ctrl+Y` of `Ctrl+Shift+Z` | Opnieuw |
 | `Ctrl+Alt+H` | Bewerkgeschiedenis |
 | `Ctrl+F` | Zoeken in de Browser |
+| `Alt+F4` | Afsluiten, met eerst de vraag of je de wijzigingen wilt opslaan (Close FL Studio van FL Studio). In een plugin- of toolvenster sluit het dat venster |
 
 ## Vensters
 
@@ -79,7 +90,7 @@ Een aantal van deze toetsen doet iets anders binnen een editor die de focus heef
 
 ## Clip View en Device View
 
-Deze toetsen werken alleen in de Clipstart-werkwijze.
+Deze toetsen werken alleen in de Clipstart-lay-out.
 
 | Toets | Wat hij doet |
 |---|---|
@@ -118,7 +129,7 @@ Deze toetsen werken alleen in de Clipstart-werkwijze.
 | `Alt+C` | De geselecteerde kanalen klonen |
 | `Alt+Del` | De geselecteerde kanalen verwijderen |
 | `Alt+G` | De geselecteerde kanalen groeperen |
-| `Ctrl+L` | De geselecteerde kanalen naar vrije Mixer-inserts sturen |
+| `Ctrl+L` | Naar vrij mixerspoor leiden (de geselecteerde kanalen krijgen vrije Mixer-inserts) |
 | `Ctrl+K` | Step-grafiekbanen aan of uit |
 | `1` tot `0` | Kanaal 1 tot 10 muten of unmuten |
 | `Ctrl+1` tot `Ctrl+0` | Kanaal 1 tot 10 solo zetten |
@@ -136,17 +147,18 @@ Deze toetsen werken alleen in de Clipstart-werkwijze.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Kopiëren, knippen, plakken |
 | `Ctrl+B` | Dupliceren |
 | `Del` | De selectie verwijderen |
-| `Up` / `Down` | De selectie een halve toon verplaatsen |
+| `Shift+Up` / `Shift+Down` | De selectie een halve toon verplaatsen |
 | `Ctrl+Up` / `Ctrl+Down` | De selectie een octaaf verplaatsen |
-| `Left` / `Right` | De selectie één rasterstap verplaatsen |
+| `Shift+Left` / `Shift+Right` | De selectie één rasterstap verplaatsen |
+| `Up` / `Down` / `Left` / `Right` | De weergave scrollen. Met de LYNX-extra `Pijltjestoetsen verplaatsen de selectie zonder Shift (LYNX)`, en in de Clip-launch- en Simple-indeling, verplaatsen ze de selectie |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | De noten binnen de maat roteren |
 | `Backspace` | Snap uit of aan |
-| `Ctrl+Q` | Snel kwantiseren (begin en lengte) |
+| `Ctrl+Q` | Snel kwantiseren (begin en lengte). `⌥⌘Q` op macOS |
 | `Shift+Q` | Begin kwantiseren |
 | `Ctrl+U` | Chop tot het raster |
 | `Ctrl+G` | Aansluitende noten samenvoegen |
 | `Ctrl+L` | Legato |
-| `Shift+D` | De noten inkorten tot het raster |
+| `Shift+D` | Lengtes verwijderen: de noten verliezen hun lengte (FL's stapnoten, als pillen getekend) |
 | `Ctrl+P` | Porta aan of uit voor de selectie |
 | `Alt+M` / `Shift+Alt+M` | De selectie muten, unmuten |
 | `Alt+V` | Ghost notes aan of uit |
@@ -198,6 +210,8 @@ Elke toets opent het dialoogvenster van één nootgereedschap in de Piano Roll.
 | `Shift+Del` | De geselecteerde clips verwijderen en de gaten sluiten |
 | `Shift+Left` / `Shift+Right` | De geselecteerde clips één snapstap naar links, rechts verplaatsen |
 | `Shift+Up` / `Shift+Down` | De geselecteerde clips één track omhoog, omlaag verplaatsen |
+| `Up` / `Down` | De weergave één track omhoog, omlaag scrollen |
+| `Alt+Up` / `Alt+Down` | De geselecteerde tracks omhoog, omlaag verplaatsen (de weergave scrollen als er geen track is geselecteerd) |
 | `Alt+Left` / `Alt+Right` | De geselecteerde clips met een fijne stap naar links, rechts nudgen, zonder snap. `Shift+Alt` doet hetzelfde |
 | `Ctrl+D` | Clips en tijd deselecteren |
 | `Shift+I` | De selectie omkeren |
@@ -211,11 +225,12 @@ Elke toets opent het dialoogvenster van één nootgereedschap in de Piano Roll.
 | `Ctrl+Shift+G` | Vergelijkbare patternclips samenvoegen |
 | `Ctrl+Alt+G` | Automatiseringsclips samenvoegen |
 | `Ctrl+Shift+B` | De geselecteerde Playlist-tracks klonen |
-| `Ctrl+Q` | De beginpunten van de clips kwantiseren |
+| `Ctrl+Q` | De beginpunten van de clips kwantiseren. `⌥⌘Q` op macOS |
 | `7` / `8` | De geselecteerde audioclips een halve toon omlaag, omhoog pitchen |
 | `9` | De geselecteerde audioclips reversen |
 | `Ctrl+Ins` / `Ctrl+Del` | De lengte van de tijdselectie op alle tracks invoegen, verwijderen |
 | `Ctrl+Alt+Ins` | De clips slicen en ruimte invoegen |
+| `Ins` | De clip onder de muis slicen op de dichtstbijzijnde rasterlijn |
 | `Ctrl+Alt+Home` | Clips vanaf links vergroten of verkleinen, aan of uit |
 | `Ctrl+Left` / `Ctrl+Right` | De vorige, volgende tijd selecteren |
 | `Ctrl+Enter` | Tijd rond de selectie selecteren |
@@ -239,12 +254,13 @@ Elke toets opent het dialoogvenster van één nootgereedschap in de Piano Roll.
 | `F2` | De geselecteerde insert hernoemen en kleuren |
 | `S` | De geselecteerde inserts solo zetten |
 | `Alt+S` | De geselecteerde inserts solo zetten samen met de inserts die ze voeden |
-| `Ctrl+L` | De geselecteerde kanalen koppelen aan de geselecteerde insert |
-| `Ctrl+Shift+L` | De geselecteerde kanalen koppelen aan inserts, te beginnen bij de geselecteerde |
+| `Ctrl+L` | Geselecteerde kanalen naar deze track routeren (de geselecteerde insert) |
+| `Ctrl+Shift+L` | Geselecteerde kanalen routeren vanaf deze track (de geselecteerde insert) |
 | `Alt+L` | De kanalen selecteren die aan de geselecteerde insert zijn gekoppeld |
 | `Del` | De geselecteerde inserts verwijderen. LYNX SHARE vraagt eerst om bevestiging |
 | `Ctrl+E` | De audio-editor openen |
 | `Shift+E` | De audio-editor openen en opnemen |
+| `Ctrl+Shift+S` | De toestand van de geselecteerde insert opslaan als... (een mixertrack-toestand; buiten de Mixer is het Opslaan als) |
 | `Alt+R` | De gearmde inserts renderen naar wave-bestanden |
 | `Shift+Alt+R` | De geselecteerde inserts renderen naar wave-bestanden |
 
@@ -257,7 +273,9 @@ Elke toets opent het dialoogvenster van één nootgereedschap in de Piano Roll.
 | `Enter` | Het bestand in het geselecteerde kanaal laden |
 | `Left` | De map sluiten, of naar de bovenliggende map gaan |
 | `Right` | De map openen |
-| `F2` | De geselecteerde plugin hernoemen (Plugindatabase) |
+| `F2` / `Shift+F3` | Vorige zoektreffer |
+| `F3` | Volgende zoektreffer |
+| `Ctrl+Up` | Alle mappen sluiten |
 
 ## Goed om te weten
 

@@ -1,5 +1,5 @@
 ---
-source: 7db9a73959
+source: df14a107f8
 ---
 Bir projede başkalarıyla çalışmanın iki yolu vardır ve ikisi de `Dosya › Çevrimiçi oturum` altındadır. Paket, bir arkadaşınıza gönderdiğiniz ve onun bir parti geri gönderdiği dosyadır. Ağ, hesap ya da sunucu gerektirmez. Canlı oturum ise herkesi internet üzerinden LYNX SHARE relay'i aracılığıyla bağlar ve her değişiklik herkese ulaşır. Bir projede siz dahil en fazla 4 kişi yer alır.
 
@@ -69,7 +69,7 @@ Oturum sürerken `Dosya › Çevrimiçi oturum` menüsünde şu komutlar bulunur
 | `Canlı oturumu sonlandır` | Ev sahibi için. Herkes ayrılır ve kod geçersiz olur |
 | `Canlı oturumdan ayrıl` | Bir misafir için. Projedeki partiniz sizde kalır |
 
-`Kişiler ve izinler...` içinde her kişiye dört rolden biri verilir: `Kendi kanalları, pattern'leri, insert'leri ve satırları`, `Kendi partileri + tempo ve proje ayarları`, `Her şey` veya `Yalnızca dinleme (düzenleme yok)`. Bir izni kapatmak hiçbir şeyi silmez.
+`Kişiler ve izinler...` içinde her kişiye dört rolden biri verilir: `Kendi kanalları, pattern'leri, insert'leri ve satırları`, `Kendi partileri + tempo ve proje ayarları`, `Her şey` veya `Yalnızca dinleme (düzenleme yok)`. Bir izni kapatmak hiçbir şeyi silmez. Beşinci seçenek olan `Oturumdan çıkar`, kişiyi oturumdan çıkarır. Varsayılan olarak oturum, yeni katılımlar için yeni bir davet kodu alır ve oturumda kalanlar devam eder; `Aynı kodu koru` eski kodu korur.
 
 ## Diğerlerinde olmayan plugin'ler
 
@@ -108,7 +108,8 @@ Canlı oturum yalnızca içindeyken bağlanır. Her şey `relay.lynx-share.com` 
 ## Bilmekte fayda var
 
 - `Yalnızca kendi partisi`, müzisyenler arasında bir nezaket jestidir, kopya koruması değildir. Paket sıradan bir zip'tir.
-- İki taraf da aynı LYNX SHARE sürümünü kullanmalıdır. Sürümler farklıysa paket özeti uyarır.
+- Bir oturumdaki herkesin LYNX SHARE 0.1.33 kullanması önerilir. 0.1.32 kullanan bir konuk katılıp düzenleyebilir, ancak efektleri kapatılmış bir insert'i efektler açıkmış gibi çalar ve sabitlenmiş parçaları ya da parça ve insert notlarını göstermez; 0.1.33 tarafı güncelleme isteyen bir bildirim gösterir. Host'u 0.1.32 olan bir oturumda, 0.1.33 kullanan bir konuğun efekt anahtarı, sabitlenmiş parçaları ve notları kalıcı olmaz. 0.1.31.x kullanan bir konuk ayrıca kendi tempo ve proje ayarlarını korur ve host'a bu bildirilir. Sürümler farklıysa paket özeti uyarır.
+- Canlı oturumda henüz paylaşılmayanlar: VCA'lar, ana ses seviyesi, modülatörler, klip ızgarası, groove'lar, miks anlık görüntüleri ve Master'ın görünümü. Bunlardan birinde yaptığınız değişiklik yalnızca sizin bilgisayarınızda kalır ve bir ipucu bunu ilk seferde söyler.
 - Bağlantısı kopan misafir kendiliğinden yeniden bağlanır ve düzenlemelerini korur.
 - Oturum sırasında ev sahibinin LYNX SHARE'i kapanırsa bir sonraki açılışta oturumu sürdürmeyi önerir ve misafirler kendiliğinden yeniden bağlanır.
 - Bir konuğun LYNX SHARE'i oturum sırasında kapanırsa bir sonraki açılışta geri girmek isteyip istemediğiniz sorulur. `Geri dön`, sizi aynı kişi olarak, kendi parçanız ve değiştirdiğiniz her şeyle geri getirir. Bu 12 saat boyunca çalışır.

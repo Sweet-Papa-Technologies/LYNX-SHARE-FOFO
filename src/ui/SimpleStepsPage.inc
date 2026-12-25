@@ -7,11 +7,13 @@
 // two columns whose state changed repaint.
 
 class SimpleDock::StepsPage final : public juce::Component,
-                                    public juce::SettableTooltipClient
+                                    public juce::SettableTooltipClient,
+                                    public demo::CellSource
 {
 public:
     explicit StepsPage (AudioEngine& e) : engine (e)
     {
+        setComponentID ("simple.dock.drumMachine"); // (round 190np: --demo finds it, and its cells, by this ID)
         setWantsKeyboardFocus (false);
         setRepaintsOnMouseActivity (false);
     }
@@ -24,6 +26,7 @@ public:
             stopPreview();
         }
         track = newTrack;
+        hideMessage();
         update();
     }
 
@@ -41,6 +44,32 @@ public:
         resized();
         repaint();
     }
+
+    // Round 190rb (crash report 00d9f624, 0.1.31.1 Linux: a step's tooltip read song.channels[rows[...]]): the song can
+    // change under the page (a project opened, a sound deleted, an undo) a moment before update() runs, and `rows` /
+    // `pattern` then name channels and patterns the song no longer has. Each event and paint reads them again first in
+    // that case (the layout follows on the next message); true when they were still good.
+    bool revalidate()
+    {
+        const auto& song = engine.getSong();
+        const auto good = pattern < (int) song.patterns.size()
+                          && std::all_of (rows.begin(), rows.end(), [&song] (int ch) { return ch >= 0 && ch < (int) song.channels.size(); });
+        if (good)
+            return true;
+        rows = simplesteps::kitRows (song, track);
+        pattern = simplesteps::letterPattern (song, track, letter);
+        if (pattern < 0 && letter != 0)
+            pattern = simplesteps::letterPattern (song, track, letter = 0);
+        steps = pattern >= 0 ? simplesteps::stepCount (song, pattern) : 16;
+        paintRow = velocityRow = velocityStep = -1;
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<StepsPage> (this)] {
+            if (safe != nullptr)
+                safe->update();
+        });
+        return false;
+    }
+    void hoverForCheck (juce::Point<int> p) { mouseMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p.toFloat(), {}, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, this, this, juce::Time::getCurrentTime(), p.toFloat(), juce::Time::getCurrentTime(), 0, false)); }
+    juce::Rectangle<int> cellForCheck (int row, int step) const { return cellBounds (row, step); }
 
     // the main window's 30 Hz tick, only while the page shows (SimpleDock::tickInputMeter)
     void watchPlayback()
@@ -85,7 +114,36 @@ public:
     bool previewingForCheck() const noexcept { return previewing; }
     void clickStepForCheck (int row, int step) { toggle (row, step); }
     void pickLetterForCheck (int l) { pickLetter (l); }
+    juce::PopupMenu rowMenuForCheck (int row) { return rowMenu (row); } // (round 190vt)
+
+    // Round 190vt (QW-S2, FL Studio Mobile 4.9's Drums sequencer): a right-click on a row's head — Rotate left / right moves
+    // the row's steps one step inside the letter's pattern, wrapping at its length (one undo step); greyed while the song
+    // plays, as the page's other edits
+    juce::PopupMenu rowMenu (int row)
+    {
+        juce::PopupMenu menu;
+        const auto ok = ! songPlaying && pattern >= 0 && row >= 0 && row < (int) rows.size();
+        const auto rotate = [this, row] (int delta) {
+            if (songPlaying || pattern < 0 || row < 0 || row >= (int) rows.size())
+                return;
+            engine.editSong ([p = pattern, ch = rows[(std::size_t) row], delta, n = steps] (Song& s) {
+                if (p >= 0 && p < (int) s.patterns.size())
+                    rotateSteps (s.patterns[(std::size_t) p], ch, delta, n);
+            });
+            repaint();
+        };
+        menu.addItem (tr ("Rotate left"), ok, false, [rotate] { rotate (-1); });
+        menu.addItem (tr ("Rotate right"), ok, false, [rotate] { rotate (1); });
+        return menu;
+    }
     void addClipForCheck() { addClip(); }
+    int messagesShownForCheck() const // visible bubbles on the page
+    {
+        int n = 0;
+        for (auto* c : getChildren())
+            n += dynamic_cast<juce::BubbleMessageComponent*> (c) != nullptr && c->isVisible() ? 1 : 0;
+        return n;
+    }
     void setLengthForCheck (int bars) { setLength (bars); }
     void setSwingForCheck (float v) { setSwing (v); }
     void previewForCheck() { togglePreview(); }
@@ -94,6 +152,11 @@ public:
     void velocityToolForSnapshot (bool on) { velocityTool = on; repaint(); }
     juce::PopupMenu lengthMenuForSnapshot() const { return lengthMenu(); }
     juce::Rectangle<int> gridBoundsForSnapshot() const { return gridArea; }
+    // round 190np (--demo): a step's cell (row 0 = the bottom row, as drawn), for ui.find / ui.click with "cell"
+    juce::Rectangle<int> demoCellBounds (int row, int column) const override
+    {
+        return row >= 0 && row < (int) rows.size() && column >= 0 && column < steps ? cellBounds (row, column) : juce::Rectangle<int>();
+    }
     // a typing key (BandLab's row keys): plays the row and lights its header; −1 when the key is not one of them
     int channelForKey (int keyCode)
     {
@@ -103,6 +166,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        revalidate();
         const auto& song = engine.getSong();
         const auto colourOfTrack = trackColour();
         // ---- the top row
@@ -220,12 +284,22 @@ public:
                 const auto lit = row == litRow;
                 const auto ink = lit ? colourOfTrack : colour::textSecondary;
                 ui::drawTrackIcon (g, iconFor (song.channels[(std::size_t) ch]), juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ (float) head.getX() + 12.0f, (float) head.getCentreY() }), ink);
+                // round 190np (coordinator review): the sound's name (elided when long; the tooltip has it whole), and
+                // BandLab's typing key as a small badge at the right of the column (it was the key alone: "J E I F O A")
+                auto label = head.withTrimmedLeft (26).withTrimmedRight (4);
                 if (const auto key = simplesteps::rowKey (row); key != 0)
                 {
-                    g.setColour (lit ? colourOfTrack : colour::textSecondary);
-                    g.setFont (font (type::small, true));
-                    g.drawText (juce::String::charToString ((juce::juce_wchar) key), head.withTrimmedLeft (26).withWidth (16), juce::Justification::centredLeft, false);
+                    const auto badge = label.removeFromRight (keyBadgeWidth).withSizeKeepingCentre (keyBadgeWidth, juce::jmin (16, rowHeight));
+                    g.setColour (colour::bg4);
+                    g.fillRoundedRectangle (badge.toFloat(), radius::sm);
+                    g.setColour (lit ? colourOfTrack : colour::textDisabled);
+                    g.setFont (font (type::caption, true));
+                    g.drawText (juce::String::charToString ((juce::juce_wchar) key), badge, juce::Justification::centred, false);
+                    label.removeFromRight (4);
                 }
+                g.setColour (lit ? colourOfTrack : colour::textSecondary);
+                g.setFont (font (type::small, true));
+                g.drawText (rowName (ch), label, juce::Justification::centredLeft, true);
             }
             for (int s = 0; s < steps; ++s)
             {
@@ -293,6 +367,14 @@ public:
         top.removeFromRight (8);
         playButton = top.removeFromRight (28).withSizeKeepingCentre (28, 28);
         r.removeFromTop (8);
+        // round 190np: the row-name column fits the longest sound name (icon, name, key badge), up to a sixth of the width
+        {
+            const auto nameFont = font (type::small, true);
+            int widest = 0;
+            for (const auto ch : rows)
+                widest = juce::jmax (widest, juce::roundToInt (juce::GlyphArrangement::getStringWidth (nameFont, rowName (ch))));
+            headWidth = juce::jlimit (minHeadWidth, juce::jmax (minHeadWidth, r.getWidth() / 6), 26 + widest + 6 + keyBadgeWidth + 8);
+        }
         rulerArea = r.removeFromTop (16).withTrimmedLeft (headWidth);
         r.removeFromTop (2);
         gridArea = r;
@@ -301,11 +383,23 @@ public:
         rulerArea = rulerArea.withRight (gridArea.getRight());
     }
 
-    void mouseMove (const juce::MouseEvent& e) override { setHover (e.getPosition()); }
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        revalidate();
+        setHover (e.getPosition());
+        // round 190np: the row-name column's tooltip: the whole name and its typing key
+        const auto p = e.getPosition();
+        if (const auto row = rowAt (p.y); row >= 0 && p.x >= gridArea.getX() && p.x < gridArea.getX() + headWidth)
+        {
+            const auto key = simplesteps::rowKey (row);
+            setTooltip (rowName (rows[(std::size_t) row]) + (key != 0 ? " (" + tr ("key {0}", { juce::String::charToString ((juce::juce_wchar) key) }) + ")" : juce::String()));
+        }
+    }
     void mouseExit (const juce::MouseEvent&) override { setHover ({ -1, -1 }); }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
+        revalidate();
         const auto p = e.getPosition();
         paintRow = -1;
         if (lengthBox.contains (p))
@@ -338,7 +432,11 @@ public:
         if (addButton.contains (p))
             return songPlaying ? void() : addClip();
         if (const auto row = rowAt (p.y); row >= 0 && p.x < gridArea.getX() + headWidth && p.x >= gridArea.getX())
+        {
+            if (e.mods.isPopupMenu()) // round 190vt (QW-S2): FL Studio Mobile 4.9's row menu
+                return rowMenu (row).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition());
             return audition (row);
+        }
         const auto [row, step] = cellAt (p);
         if (row < 0 || pattern < 0)
             return;
@@ -365,6 +463,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        revalidate();
         if (draggingSwing)
             return setSwing (swingAt (e.x));
         if (velocityRow >= 0)
@@ -396,7 +495,13 @@ public:
 
 private:
     enum class Part { none, length, swing, play, letter, add, cell };
-    static constexpr int headWidth = 56, gap = 2, maxSteps = 1024;
+    static constexpr int minHeadWidth = 96, keyBadgeWidth = 16, gap = 2, maxSteps = 1024;
+    int headWidth = minHeadWidth; // (round 190np: follows the names, resized())
+    juce::String rowName (int channel) const
+    {
+        const auto& song = engine.getSong();
+        return channel >= 0 && channel < (int) song.channels.size() ? juce::String::fromUTF8 (song.channels[(std::size_t) channel].name.c_str()) : juce::String();
+    }
 
     AudioEngine& engine;
     int track = -1, letter = 0, pattern = -1, steps = 16, rowHeight = 20;
@@ -412,6 +517,7 @@ private:
 public:
     juce::String lastMessage; // (the last bubble's text, for the checks)
 private:
+    std::unique_ptr<juce::BubbleMessageComponent> bubble; // "Make a beat first..." (round 190nr: one, owned)
     int paintRow = -1, lastPainted = -1, litRow = -1;
     juce::uint32 litAt = 0, previewStarted = 0;
     const Pattern emptyPattern {};
@@ -547,7 +653,7 @@ private:
         else if (part == Part::add)
             setTooltip (tr ("Put this pattern on the track at the song position"));
         else if (part == Part::cell && index / maxSteps < (int) rows.size())
-            setTooltip (juce::String::fromUTF8 (engine.getSong().channels[(std::size_t) rows[(std::size_t) (index / maxSteps)]].name.c_str()));
+            setTooltip (rowName (rows[(std::size_t) (index / maxSteps)]));
         else
             setTooltip ({});
     }
@@ -567,10 +673,17 @@ private:
         repaint (column (shownStep));
     }
 
+    void hideMessage()
+    {
+        if (bubble != nullptr)
+            bubble->setVisible (false);
+    }
+
     void toggle (int row, int step)
     {
         if (row < 0 || row >= (int) rows.size() || pattern < 0 || step < 0 || step >= steps)
             return;
+        hideMessage();
         engine.editSong ([p = pattern, ch = rows[(std::size_t) row], step] (Song& s) {
             if (p < (int) s.patterns.size())
                 s.patterns[(std::size_t) p].toggleStep (ch, step);
@@ -582,6 +695,7 @@ private:
     {
         if (step == lastPainted || paintRow < 0 || pattern < 0)
             return;
+        hideMessage();
         lastPainted = step;
         const auto ch = rows[(std::size_t) paintRow];
         const auto& pat = engine.getSong().patterns[(std::size_t) pattern];
@@ -619,6 +733,7 @@ private:
         if (simplesteps::letterPattern (engine.getSong(), track, l) < 0)
             engine.editSong ([t = track, l] (Song& s) { simplesteps::ensureLetter (s, t, l); });
         letter = l;
+        hideMessage();
         const auto wasPreviewing = previewing;
         update();
         if (wasPreviewing && pattern >= 0)
@@ -630,9 +745,14 @@ private:
         // BandLab (capture C e): an empty pattern is not put on the track: "Make a beat first before exporting it to a track."
         if (pattern < 0 || engine.getSong().patterns[(std::size_t) pattern].notes.empty())
         {
-            auto* bubble = new juce::BubbleMessageComponent (300);
-            addChildComponent (bubble);
-            bubble->showAt (addButton, juce::AttributedString (tr ("Make a beat first before exporting it to a track.")), 2500, true, true);
+            // round 190nr: one bubble, kept (a new click shows it again instead of stacking another), and gone as soon as
+            // the pattern gets a step (the 0.1.30 shot route showed it over the grid after the beat was made)
+            if (bubble == nullptr)
+            {
+                bubble = std::make_unique<juce::BubbleMessageComponent> (300);
+                addChildComponent (*bubble);
+            }
+            bubble->showAt (addButton, juce::AttributedString (tr ("Make a beat first before exporting it to a track.")), 2500, true, false);
             lastMessage = tr ("Make a beat first before exporting it to a track.");
             return;
         }

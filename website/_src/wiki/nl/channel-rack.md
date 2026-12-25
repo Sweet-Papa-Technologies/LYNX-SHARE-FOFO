@@ -1,5 +1,5 @@
 ---
-source: 200df26182
+source: bf8ae14c75
 ---
 ![Het Channel Rack met steprijen](/assets/img/rack.webp)
 
@@ -8,7 +8,7 @@ Het Channel Rack toont elk instrument (kanaal) van het project, één per rij, m
 ## Een drumpattern maken
 
 1. Druk op `F6` om het Channel Rack te tonen.
-2. Klik op het vak `+ kanaal toevoegen` onder de laatste rij en kies een instrument uit het menu. Je kunt ook in de [Browser](/wiki/browser/) op een sample dubbelklikken voor een nieuw samplerkanaal.
+2. Klik op het vak `+ kanaal toevoegen` onder de laatste rij en kies een instrument uit het menu. Je kunt ook een sample uit de [Browser](/wiki/browser/) naar het rack slepen voor een nieuw samplerkanaal.
 3. Klik op steps in de rij van het kanaal om ze aan te zetten. Sleep om een reeks steps te tekenen.
 4. Rechtsklik op een step om hem te wissen.
 5. Druk op `Space` om af te spelen. In de Pattern-modus loopt het pattern in een lus.
@@ -35,7 +35,7 @@ Het kanaalmenu (rechtsklik op de naam van het kanaal) bevat `Elke 2 steps vullen
 | Onderdeel | Wat het doet |
 |---|---|
 | Mute-lampje | Klikken mute het kanaal. `Ctrl`+klikken of rechtsklikken zet het solo. |
-| Pan- en volumeknoppen | Slepen of het wiel gebruiken. |
+| Pan- en volumeknoppen | Slepen of het wiel gebruiken. Met meerdere kanalen geselecteerd verplaatst `Shift`+slepen op een van hun knoppen die knop op elk geselecteerd kanaal (een LYNX extra, aan). |
 | Routevak | Slepen of het wiel kiest de Mixer-insert. Dubbelklikken toont die insert in de Mixer. Rechtsklikken neemt de volgende vrije insert. |
 | Naamknop | Klikken opent of sluit de editor van het kanaal. `Alt`+klikken houdt de andere editors open. `Ctrl`+klikken beluistert het kanaal. Omhoog of omlaag slepen wijzigt de volgorde. Rechtsklikken opent het kanaalmenu. |
 | Selector | Klikken selecteert één kanaal. `Ctrl`+klikken of rechtsklikken voegt toe of haalt weg. `Shift`+klikken selecteert een reeks. Dubbelklikken selecteert alles. |
@@ -74,7 +74,7 @@ Deze werken zolang het Channel Rack de focus heeft.
 | Klonen | `Alt+C` | Kloont de geselecteerde kanalen |
 | Verwijderen | `Alt+Del` | Verwijdert de geselecteerde kanalen |
 | Groeperen | `Alt+G` | Zet de geselecteerde kanalen in een nieuwe filtergroep |
-| Naar Mixer routeren | `Ctrl+L` | Stuurt de geselecteerde kanalen naar vrije Mixer-inserts |
+| Naar vrij mixerspoor leiden | `Ctrl+L` | Stuurt de geselecteerde kanalen naar vrije Mixer-inserts |
 | Mute | `1` tot `0` | Mute of unmute kanaal 1 tot 10 |
 | Solo | `Ctrl+1` tot `Ctrl+0` | Zet kanaal 1 tot 10 solo |
 | Grafiekbaan | `Ctrl+K` | Toont of verbergt de grafiekbaan |

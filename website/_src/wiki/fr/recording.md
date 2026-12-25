@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![La fenêtre d'enregistrement demande quoi enregistrer : audio, notes et automation, tout, ou audio dans l'éditeur audio](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ Le bouton d'enregistrement du transport, ou la touche `R`, active l'enregistreme
 1. Ouvrez `Options › Réglages audio...` et choisissez un périphérique d'entrée.
 2. Ouvrez le [Mixer](/wiki/mixer/) (`F9`) et sélectionnez un insert vide.
 3. Cliquez sur la liste d'entrée au-dessus des emplacements d'effets de l'insert et choisissez une entrée. Les paires stéréo viennent en premier, les canaux seuls sont marqués `(mono)`.
-4. Cliquez sur le bouton d'armement d'enregistrement à côté de la liste d'entrée.
+4. Cliquez sur le bouton d'armement d'enregistrement à côté de la liste d'entrée, ou sur le point de la rangée d'icônes sous la bande de l'insert.
 5. Appuyez sur `R` et choisissez `Audio, dans la Playlist sous forme de clip audio`.
 6. Appuyez sur lecture si la lecture n'a pas démarré toute seule, et jouez.
 7. Appuyez sur stop. La prise est un clip audio dans la Playlist.
 
 `Shift+R` fait les étapes 4 à 6 en une touche : il arme l'insert sélectionné, enregistre l'audio seulement et lance la lecture. Appuyez dessus de nouveau pour arrêter.
+
+Un insert armé n'a pas besoin d'entrée. Sans entrée, il enregistre l'audio routé vers lui (samples, instruments, autres inserts) à la position choisie dans le menu de la liste d'entrée, `Après l'EQ` par défaut, ce qui permet de faire le bounce d'un insert dans un clip tout en l'écoutant. Avec une entrée en plus, la prise contient l'entrée et l'audio routé ensemble, comme dans FL Studio.
 
 Quand vous choisissez une entrée pour un insert qui enregistre plus que cette entrée (les autres canaux qui y envoient sont enregistrés aussi), LYNX SHARE demande, comme FL Studio, s'il faut passer sur `Entrée externe seule`. Répondez `Oui` pour enregistrer l'entrée seule sur cet insert.
 
@@ -81,13 +83,13 @@ Les options se trouvent dans `Options › Enregistrement` et dans le menu du cli
 
 `Faible latence à l'enregistrement` se trouve dans le menu du clic droit du bouton d'enregistrement et dans le menu d'insert du Mixer sous `Enregistrement sur disque`. Il est désactivé par défaut. Tant qu'un insert avec une entrée est armé, ou que son monitoring est sur `Actif`, les effets qui ajoutent de la latence sur son chemin vers le Master sont contournés. Cela ne change que ce que vous entendez : un insert garde tous ses effets quand la prise est captée après eux, par exemple avec `Après les effets`. Les effets reviennent quand l'insert est désarmé.
 
-`Compensation de latence` est dans le même menu `Enregistrement sur disque` et est activé par défaut, comme dans FL Studio. Elle recule chaque prise de l'aller-retour du périphérique audio, de la valeur `Ajustement fin (échantillons)` des réglages audio et de la compensation de délai des plugins. Désactivez-la pour garder les prises là où elles ont été enregistrées.
+`Aligner les enregistrements sur la latence audio` (FL Studio: Latency compensation) est dans le même menu `Enregistrement sur disque` et est activé par défaut, comme dans FL Studio. Elle recule chaque prise de l'aller-retour du périphérique audio, de la valeur `Ajustement fin (échantillons)` des réglages audio et de la compensation de délai des plugins. Désactivez-la pour garder les prises là où elles ont été enregistrées.
 
 `Outils › Annuler l'enregistrement` jette ce que la passe d'enregistrement en cours a écrit (ses notes, son automation et ses prises audio) et désactive l'enregistrement. La lecture continue et les inserts armés restent armés.
 
 ## Enregistrer dans des emplacements de clips
 
-Dans le [flux par lancement de clips](/wiki/layouts/), les prises peuvent aller dans la grille de clips au lieu de la Playlist, comme dans Ableton Live.
+Dans le [disposition par lancement de clips](/wiki/layouts/), les prises peuvent aller dans la grille de clips au lieu de la Playlist, comme dans Ableton Live.
 
 - Armez une piste avec son bouton d'armement dans la table de mixage de session. Ses emplacements vides affichent alors un bouton d'enregistrement rond à la place du carré d'arrêt. Cliquez sur l'un d'eux pour enregistrer dans cet emplacement.
 - `Enregistrement de session`, sous la grille, enregistre les pistes armées dans la scène sélectionnée. Pendant que leurs clips jouent, les nouvelles notes y sont ajoutées (overdub).

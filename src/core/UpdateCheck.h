@@ -46,6 +46,12 @@ int compare (const Version& a, const Version& b);
 // is not offered "0.1.28-alpha").
 bool newerThan (const Version& a, const Version& b);
 
+// Round 190vr: the release tag of a build: "v" + its (bare) version + "-" + the release stage ("v0.1.34-beta"; no
+// suffix when `stage` is empty). Releases up to 0.1.33 were "alpha", 0.1.34 is the first "beta" (CMake's
+// LYNX_RELEASE_STAGE). The stage never decides whether a release is newer: the numbers do (compare() above), so an
+// installed 0.1.33-alpha (its build says "0.1.33") is offered 0.1.34-beta, and 0.1.34-beta can go back to 0.1.33-alpha.
+std::string releaseTag (const std::string& version, const std::string& stage);
+
 // --- releases ---------------------------------------------------------------------------------------------------
 struct Asset
 {
@@ -119,9 +125,20 @@ enum class Method
 };
 Method methodFor (Flavour);
 
+// The Linux packages' architecture in their file names: "aarch64" in an arm64 build, else "x86_64" (round 190oy)
+constexpr const char* buildLinuxArch() noexcept
+{
+#if defined(__aarch64__)
+    return "aarch64";
+#else
+    return "x86_64";
+#endif
+}
+
 // The asset a flavour uses (index into `assets`), or -1: the installer "*-setup-x64.exe", the portable
-// "*-windows-x64.zip", macOS "*.dmg", the AppImage "*-x86_64.AppImage", the tarball "*-linux-x86_64.tar.gz".
-int assetFor (Flavour, const std::vector<Asset>& assets);
+// "*-windows-x64.zip", macOS "*.dmg", the AppImage "*-<arch>.AppImage", the tarball "*-linux-<arch>.tar.gz" (arch =
+// linuxArch: "x86_64" or "aarch64"; an arm64 build never takes the x86_64 packages, nor the other way round).
+int assetFor (Flavour, const std::vector<Asset>& assets, const char* linuxArch = buildLinuxArch());
 int checksumsAsset (const std::vector<Asset>& assets); // "SHA256SUMS.txt", or -1
 
 // --- checksums --------------------------------------------------------------------------------------------------
@@ -208,6 +225,44 @@ struct InstallingNote
 };
 std::string formatInstalling (const InstallingNote&);
 InstallingNote parseInstalling (const std::string& text);
+
+// --- the AppImage's note (round 190sr, QUEUE 0.1.33 item 42) -------------------------------------------------------
+// The Windows installer path tells the next start what it installed (installing.txt + the helper's result); the AppImage
+// had nothing, so after its update there was no "was updated to" bar, and the old copy stayed on disk unmentioned. Once
+// the new AppImage is in place (appimageupdatetool done, or the new file downloaded beside the old one) the updater writes
+// this note (appimage-update.txt in the settings folder): the version now on disk, the one it replaces, whether it went
+// back, and the old copy the user may delete (appimageupdatetool's "<file>.zs-old", or the old AppImage the download
+// was put beside).
+struct AppImageNote
+{
+    std::string version, from, oldCopy;
+    bool rollback = false;
+};
+std::string formatAppImageNote (const AppImageNote&);
+AppImageNote parseAppImageNote (const std::string& text);
+// What a start does with the note: `show` the bar (this is the version it names), `keep` it (the version it replaced
+// runs: the user started the old copy again before restarting, the new one may still start later), else `drop` it.
+enum class AppImageNoteUse { show, keep, drop };
+AppImageNoteUse appImageNoteUse (const AppImageNote& note, const Version& running);
+// The old copy an AppImage update leaves: appimageupdatetool (`byTool`) replaces `current` in place and keeps the old
+// one as "<current>.zs-old"; the download puts `downloaded` beside it, so `current` itself is the old copy. Empty when
+// there is none (no AppImage path, or the download landed on the same path).
+std::string appImageOldCopy (bool byTool, const std::string& current, const std::string& downloaded);
+
+// --- leftovers of a newer version (round 190nr) --------------------------------------------------------------------
+// Going back runs the OLDER version's installer over the folder, and its uninstall list doesn't know what newer
+// versions added (0.1.29 left 0.1.30's licenses\ behind, round 190nk). The helper of the version being left (a copy
+// of the NEWER LYNX.exe, --apply-update) removes, after the older installer succeeded, every install-folder entry that
+// arrived after the version installed. Add an entry here whenever the installer (resources/installer/LYNX.nsi) gets a
+// new top-level file or folder. Names are top-level entries of the install folder.
+struct InstallEntry
+{
+    const char* name;
+    const char* since; // the first version whose installer writes it
+};
+const std::vector<InstallEntry>& installEntries();
+// The entries a version older than them doesn't install (empty when `installed` is not valid).
+std::vector<std::string> entriesNewerThan (const Version& installed);
 
 // An automatic check reuses the cached release list for this long (GitHub allows 60 unauthenticated calls an hour
 // per address; LYNX started many times a day asks once every few hours).

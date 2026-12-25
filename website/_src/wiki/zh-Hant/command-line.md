@@ -1,5 +1,5 @@
 ---
-source: a5c1d056c8
+source: 4ad450a61a
 ---
 LYNX SHARE 也可以不開啟視窗直接執行。有一個選項能把專案渲染成音訊，有些能把它轉成 FL Studio 專案或 Ableton Live 套裝，另外還有幾個用於測試。專案自己的檢查也使用這些選項。
 
@@ -18,7 +18,7 @@ LYNX SHARE 也可以不開啟視窗直接執行。有一個選項能把專案渲
 LYNX.exe project.lynx
 ```
 
-啟動 LYNX SHARE 並顯示視窗，然後開啟該檔案。它接受 `.lynx`、`.flp`、`.als`、`.flm` 和 `.mid`。相對路徑以目前資料夾為準。
+啟動 LYNX SHARE 並顯示視窗，然後開啟該檔案。它接受 `.lynx`、`.flp`、`.als`、`.flm`、`.dawproject`、`.band`、`.blx`、`.zip` 和 `.mid`。相對路徑以目前資料夾為準。
 
 ```
 LYNX.exe --no-plugins project.lynx
@@ -30,15 +30,17 @@ LYNX.exe --no-plugins project.lynx
 
 | 選項 | 作用 |
 |---|---|
-| `--export <project> <out>` | 渲染整首歌，包含尾音，與匯出視窗相同。`<out>` 的副檔名決定格式：`.wav`（24 位元）、`.flac`、`.ogg` 或 `.mp3`（320 kbps） |
+| `--export <project> <out>` | 渲染整首歌，包含尾音，與匯出視窗相同。`<out>` 的副檔名決定格式：`.wav`（24 位元）、`.flac`、`.ogg`、`.mp3`（320 kbps）、`.aif` / `.aiff`（24 位元）或 `.m4a`（192 kbps，Linux 上不可用） |
 | `--export ... --pattern` | 只渲染目前樣式 |
 | `--export ... --insert N` | 只渲染混音插入軌 N 的輸出 |
 | `--export ... --rate N` | 以另一個取樣率渲染，單位為 Hz |
 | `--stems <project> <base.wav>` | 為每個有通道的混音插入軌寫出一個 WAV：`base - 1.wav`、`base - 2.wav`，依此類推 |
 | `--export-flp <project> <out.flp>` | 寫出 FL Studio 專案。若為 `out.zip`，則寫出壓縮的循環素材包 |
 | `--export-flp ... --substitute` | 把僅限 LYNX 的外掛換成最接近的 FL 外掛，而不是把它們渲染成音訊 |
+| `--export-flm <project> <out.flm>` | 寫出 FL Studio Mobile 專案，並把取樣複製到旁邊的 `<name> Samples` 資料夾 |
 | `--export-als <project> <folder>` | 把 Ableton Live 套裝寫到 `<folder>/<name> Project/<name>.als`，適用於 Live 12 |
 | `--export-als ... --live11` | 寫出適用於 Live 11 的套裝 |
+| `--export-dawproject <project> <out.dawproject>` | 寫出 DAWproject 檔案，與 `檔案 › 匯出 › DAWproject (.dawproject)...` 相同 |
 | `--export-bundle <project> <folder>` | 把 `檔案 › 匯出 › 用於其他應用程式...` 的套件寫入該資料夾 |
 | `--export-bundle ... --zip` | 壓縮該資料夾。它會被 `<folder>.zip` 取代 |
 | `--export-bundle ... --no-mixdown` | 套件中不含混音輸出 |
@@ -47,7 +49,7 @@ LYNX.exe --no-plugins project.lynx
 | `--lang <id>` | 這次執行使用另一種介面語言，例如 `--lang pt-BR` |
 | `--menu-entry on` 或 `關` | 僅限 Linux AppImage：把 LYNX SHARE 加入應用程式選單，或將其移除 |
 
-`--export`、`--stems` 和 `--export-flp` 的專案可以是 `.lynx`、`.flp` 或 `.als`。`--export-als` 也接受 `.flm`。`--export-bundle` 接受 `.lynx`、`.flp` 或 `.als`。
+`--export-flp`、`--export-flm` 和 `--export-dawproject` 接受 `檔案 › 開啟...` 能開啟的所有專案：`.lynx`、`.flp`、`.als`、`.flm`、`.dawproject`、`.band`、`.blx` 和 tracker 模組（`.mod`、`.xm`、`.s3m`、`.it`）。`--export-als` 接受相同的格式，但不含 `.dawproject`。`--export` 接受 `.lynx`、`.flp`、`.als` 或 tracker 模組，`--stems` 和 `--export-bundle` 接受 `.lynx`、`.flp` 或 `.als`。
 
 範例：
 
@@ -88,7 +90,7 @@ LYNX --devicetest PipeWire "System default" out.txt
 
 ## 須知
 
-- 結果會寫入檔案，不會顯示在終端機。`--export` 寫出 `<out>.txt`，`--export-flp` 寫出 `<out.flp>.txt`，`--export-als` 在資料夾中寫出 `export-als.txt`，`--export-bundle` 在資料夾中寫出 `export-bundle.txt`，`--stems` 寫出 `<base.wav>.txt`。
+- 結果會寫入檔案，不會顯示在終端機。`--export` 寫出 `<out>.txt`，`--export-flp` 寫出 `<out.flp>.txt`，`--export-als` 在資料夾中寫出 `export-als.txt`，`--export-bundle` 在資料夾中寫出 `export-bundle.txt`，`--export-dawproject` 寫出 `<out.dawproject>.txt`，`--stems` 寫出 `<base.wav>.txt`。
 - 程式會讀取標準輸入。在 shell 迴圈中，請在每次呼叫後加上 `< /dev/null`。
 - `--snapshot` 預設以 1280x720 繪製，除非環境變數 `LYNX_SNAPSHOT_SIZE` 另有指定，例如 `1920x1080`。
 - `--lang` 接受 `選項 › 一般設定...` 中所列語言的 id，例如 `en`、`pt-BR`、`de`、`es`、`fr` 或 `ja`。不認得的 id 會被忽略。

@@ -30,7 +30,10 @@ juce::String automationPointValueText (const AutomationTarget& target, float val
 // hosted plugin's own text); "" when there is none.
 juce::String targetValueTextAt (AudioEngine& engine, const AutomationTarget& target, float value);
 float& copiedAutomationValue();
-void typeAutomationPointValue (AudioEngine& engine, int automation, int point);
+// `lfoAmplitude` (round 190rx): the point is one of the LFO's amplitude points (the editor's LFO mode edits those, so its
+// point numbers count them), not one of the clip's own points.
+void typeAutomationPointValue (AudioEngine& engine, int automation, int point, bool lfoAmplitude = false);
+
 
 // Round 190bw, FL's per-point curve modes. FL's envelope editor remembers the mode and the tension last used and gives
 // them to the next new point [DECOMP FLEngine 0xcce3b0: new point; 0xcd79f0: "change point curve"; 0xcc9790: tension
@@ -69,6 +72,24 @@ void automationLineTo (juce::Path& path, float x0, float y0, float x1, float y1,
 
 // Opens (or brings to front) the point editor window of an automation.
 void openAutomationEditor (AudioEngine& engine, int automation);
+// Round 190tc (FL 2026's Target links panel in that window): the main window shows where a target's control is ("Locate
+// target link parameter": the Mixer at its insert and slot, the channel's window...), and selects an automation's clips in
+// the Playlist ("Select automation clips in the playlist"). Unset: the buttons do nothing.
+std::function<void (const AutomationTarget&)>& locateTargetHandler();
+std::function<void (int automation)>& selectAutomationClipsHandler();
+// the targets an automation clip drives, as its Target links list shows them (its links, else its one target; none for a
+// live controller link)
+std::vector<AutomationTarget> automationTargets (const Automation& a);
+// --flparity190tctest / shots: the Target links panel of automation `automation`'s open window (nullptr: not open);
+// press(button) with FL's order 0 + … 6 select; rows; adding / animating state
+juce::Component* targetLinksPanelOf (int automation);
+bool pressTargetLinksButton (int automation, int button, int row = -1);
+struct TargetLinksState
+{
+    int rows = -1, selected = -1; // −1 rows: no window open for it
+    bool adding = false, animating = false;
+};
+TargetLinksState targetLinksState (int automation);
 void closeAutomationEditors();
 
 // Round 177b: LYNX's modulators window (one list: shape, rate, phase, routes with their depth), and the parameter
@@ -76,7 +97,11 @@ void closeAutomationEditors();
 void openModulators (AudioEngine& engine);
 void closeModulators();
 std::unique_ptr<juce::Component> makeModulatorsPanel (AudioEngine& engine); // (--snapshot mode)
+// Round 190ox: the parameter menu's "Modulate with" submenu (every control that can be modulated, hosted plugins' too):
+// the modulators (ticked: routed here) and a new one of each kind.
 void addModulationItems (juce::PopupMenu& menu, AudioEngine& engine, const AutomationTarget& target);
+// A new modulator of `kind`, routed to `target` and placed on its channel / insert when given; its index.
+int addModulator (AudioEngine& engine, ModKind kind, std::optional<AutomationTarget> target = {});
 
 // Just the editor (for --snapshot mode).
 std::unique_ptr<juce::Component> makeAutomationEditor (AudioEngine& engine, int automation);
@@ -95,12 +120,18 @@ extern std::function<void (const AutomationTarget&)> onEditEventsInPianoRoll;
 struct ControllerOutput
 {
     int track = -1, slot = 0, output = 0; // a mixer slot's controller effect, or
-    int channel = -1;                     // a controller channel
+    int channel = -1;                     // a controller channel, or
     juce::String label;
+    // round 190rt (issue #310): an automation clip (index into Song::automations) — FL lists every clip under
+    // "Automation clips" in "Link to controller"'s Internal controller list
+    int automation = -1;
 };
 std::vector<ControllerOutput> controllerOutputs (const Song& song);
-// Drives `target` live from that output (replaces the target's previous controller link).
-void linkToController (AudioEngine& engine, const AutomationTarget& target, const ControllerOutput& source);
+// Drives `target` live from that output (replaces the target's previous controller link). An automation clip output
+// links the clip to `target` as FL's Accept does: with `removeConflicts` (FL's "Remove conflicts", on by default) the
+// clip drives `target` alone (its other targets go: a re-target), without it `target` joins the clip's target links.
+void linkToController (AudioEngine& engine, const AutomationTarget& target, const ControllerOutput& source, bool removeConflicts = true);
+// (the clip side: core/ClipLinks.h)
 // "Link to internal controller" submenu.
 void addControllerLinkItems (juce::PopupMenu& menu, AudioEngine& engine, const AutomationTarget& target);
 

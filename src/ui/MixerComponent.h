@@ -10,14 +10,18 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "core/ExportOptions.h"
 #include "core/MeterBallistics.h"
 #include "core/MixerLayout.h"
+#include "ui/DemoMode.h"
 #include "core/MixerOps.h"
 #include "core/StripInserts.h"
 #include "engine/AudioEngine.h"
 #include "ui/TimerWhileShowing.h"
 #include "ui/FrameTicker.h"
+#include "ui/SlotCopyDrag.h"
 #include "ui/ValueControl.h"
+#include "ui/Icons.h" // round 190vt (the title bar's +)
 
 namespace lynx
 {
@@ -96,9 +100,13 @@ extern std::function<void (bool)> setShowUsedOnly;
 extern std::function<void (bool)> setShowLoudness;
 // Shows or hides the insert effects list on the strips (issue #154 part 2, round 190io).
 extern std::function<void (bool)> setShowStripInserts;
+// Shows or hides the peak values / correlation bars under the meters (round 190qh; Settings › LYNX extras, rollup 0.1.32).
+extern std::function<void (bool)> setShowPeakValues, setShowCorrelation;
 // Opens the Export window for these inserts only (FL's "Render armed / selected tracks to wave file(s)"; the main
 // window sets it, with the project's folder and name). `done` (optional) runs once the files are written.
-extern std::function<void (std::vector<int>, std::function<void (const std::vector<juce::File>&)> done)> renderTracks;
+extern std::function<void (std::vector<int>, std::function<void (const std::vector<juce::File>&, const exportopts::Options&)> done)> renderTracks;
+// The Playlist's tools paint this audio clip channel (FL after a track render; round 190ri; the main window sets it).
+extern std::function<void (int)> pickAudioClip;
 // Selects these Playlist tracks and scrolls the first into view (FL's "Select › Channels and playlist tracks routed to
 // this track", round 190fl; the main window points it at its Playlist).
 extern std::function<void (std::vector<int>)> selectPlaylistTracks;
@@ -128,9 +136,16 @@ class EffectsPanel;
 class MixerStrips final : public juce::Component,
                           public ui::HintSource,
                           public juce::DragAndDropTarget,
+                          public slotdrag::Target,
                           private juce::ChangeListener
 {
 public:
+    // Issue #370 (round 190ua): an effect dragged from a slot (FL's "Save preset as..." in its menu, or the LYNX extra's
+    // slot name) onto a strip, in every layout (Extra large's slot list too): a copy in the insert's first free slot
+    // (core/SlotCopy.h); the insert is selected and onSlotCopied (the Mixer) opens the copy's window.
+    std::pair<int, int> slotDropAt (juce::Point<int> local) const override;
+    void slotDropped (const slotdrag::Payload& payload, juce::Point<int> local) override;
+    std::function<void (int track, int index)> onSlotCopied;
     explicit MixerStrips (AudioEngine& engine);
     ~MixerStrips() override;
 
@@ -154,6 +169,7 @@ public:
         return track >= 0 && (side == 0 || side == 1) && i < levels.size() ? levels[i].level : 0.0f;
     }
     void selectTrack (int track);
+    int neighbourOf (int delta) const; // #225 (round 190nq): FL's Left / Right
     std::function<void (int)> onSelectionChanged;
 
     // An effect dragged from the Browser's Plugin database onto a strip (round 162): it goes into that insert.
@@ -201,6 +217,70 @@ public:
     // (LUFS) and the true peak (dBTP) of the Master's output, and a Reset button (core/MasterLoudness.h).
     static inline bool showLoudness = false;
     void setShowLoudness (bool on);
+    // Round 190qh (LYNX extras, off by default: on in rollup 0.1.32 steps 2-4, off again since round 190ro — together
+    // they make every strip's fader and meter 19 px shorter, so FL's 0 dB spot and dB per pixel move, and the bars cost
+    // +1.6 % a playhead column; ui-options.txt "mixerPeakValues" / "mixerCorrelation"): View › "Peak
+    // values under meters" (D2-VF5: each strip's highest peak since a reset, in dBFS, in a box under its meter; a click
+    // resets it, Alt+click every one) and View › "Correlation bars" (D2-MX3: the stereo correlation of each strip's
+    // output, −1 … +1, a thin bar under its meter; summed from the meters' tap only while shown)
+    static inline bool showPeakValues = false;
+    static inline bool showCorrelation = false;
+    static constexpr int correlationRowHeight = 6, peakRowHeight = 13;
+    static int extrasHeight() noexcept { return (showCorrelation ? correlationRowHeight : 0) + (showPeakValues ? peakRowHeight : 0); }
+    void setShowPeakValues (bool on);
+    void setShowCorrelation (bool on);
+    // Round 190qh (D2-MX2): every meter's clip latch and peak hold (and the peak values) back to nothing (Alt+click on a
+    // meter, the Mixer menu's View)
+    void resetAllMeters();
+    // Round 190qh (D2-MX1, D2-MX8; LYNX extras): Studio One's "un-solo all / restore", "un-mute all / restore", and the
+    // selected insert's input monitoring on / off (the key map's mixer.unsoloAll / unmuteAll / inputMonitoring and the
+    // title bar's S / M chips). The memories last for the session.
+    static inline mixerops::SwitchMemory soloMemory, muteMemory;
+    void unsoloAllOrRestore();
+    // Round 190vt (QW-F12): FL's Mixer title bar "+" (AddTrackAfterSelectedBtn, "Add a new track after the selected track"): a
+    // blank insert right after the selected one, selected and shown; its right-click menu (FL's AddMixerTracksMenu without
+    // "Increase number of tracks to...", which FL hides for this button) adds there too. False when the Master or the Current
+    // track is selected, or the Mixer is full.
+    bool canAddTrackAfterSelected() const;
+    bool addTrackAfterSelected();
+    void showAddAfterSelectedMenu (juce::Component* target);
+    void unmuteAllOrRestore();
+    void toggleInputMonitoring();
+    std::function<void()> onSwitchesChanged; // a solo or mute changed (the title bar's chips repaint)
+    // (round 190qh) for the shot route and tests: a strip's peak value box and correlation bar ({} while off)
+    juce::Rectangle<int> peakValueAreaForSnapshot (int track) const { return peakValueArea (track); }
+    juce::Rectangle<int> correlationAreaForSnapshot (int track) const { return correlationArea (track); }
+    float shownCorrelation (int track) const noexcept
+    {
+        return (std::size_t) track < correlation.size() ? correlation[(std::size_t) track] : 0.0f;
+    }
+    float heldPeak (int track) const noexcept { return (std::size_t) track < peakHeld.size() ? peakHeld[(std::size_t) track] : 0.0f; }
+    void setCorrelationForSnapshot (int track, float value); // (the shot route: a value without audio)
+    void setPeakForSnapshot (int track, float gain)
+    {
+        if (track < 0)
+            return;
+        if ((std::size_t) track >= peakHeld.size())
+            peakHeld.resize ((std::size_t) track + 1, 0.0f);
+        peakHeld[(std::size_t) track] = gain;
+        repaint();
+    }
+    void latchClipForSnapshot (int track)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            if (const auto i = (std::size_t) track * 2 + (std::size_t) ch; i < levels.size())
+            {
+                levels[i].clipped = true;
+                levels[i].peak = 1.2f;
+            }
+        repaint();
+    }
+    bool clipLatchedForSnapshot (int track) const
+    {
+        const auto i = (std::size_t) track * 2;
+        return i + 1 < levels.size() && (levels[i].clipped || levels[i + 1].clipped);
+    }
+    juce::Rectangle<int> faderAreaForSnapshot (int track) const { return faderArea (track); }
     // Mixer menu › "Insert effects on the strips (LYNX)" (issue #154 part 2, round 190io; ui-options.txt
     // "mixerStripInserts"; off by default = FL's Mixer): each strip lists its insert's effects under its header band, the
     // linked track headers' list (core/StripInserts.h, core/TrackInserts.h) with the same edits.
@@ -242,6 +322,17 @@ public:
     juce::Rectangle<int> faderRailForSnapshot (int track) const { return faderRail (track); }
     juce::Rectangle<int> muteAreaForSnapshot (int track) const { return muteArea (track); }   // round 190kn
     juce::Rectangle<int> meterAreaForSnapshot (int track) const { return meterArea (track); } // round 190kn
+    // round 190pl (--demo cells of mixer.strips): the fader's cap where it is now, the pan knob, the solo switch
+    juce::Rectangle<int> faderCapForSnapshot (int track) const { return tipArea (Part::fader, track); }
+    juce::Rectangle<int> panAreaForSnapshot (int track) const { return panArea (track); }
+    juce::Rectangle<int> soloAreaForSnapshot (int track) const { return soloArea (track); }
+    juce::Rectangle<int> headerAreaForSnapshot (int track) const { return headerArea (track); }
+    juce::Rectangle<int> armAreaForSnapshot (int track) const { return armArea (track); } // (round 190rj: the automation mode's row 8)
+    juce::Rectangle<int> effectSlotsIconForSnapshot (int track) const { return effectSlotsIcon (track); } // (round 190tm, #361)
+    juce::Rectangle<int> currentPlugIconForSnapshot() const { return currentPlugIcon(); } // (round 190to)
+    juce::Rectangle<int> currentArmAreaForSnapshot() const { return currentArmArea(); }   // (round 190to)
+    juce::Rectangle<int> insertsAreaForSnapshot (int track) const { return insertsArea (track); } // (round 190to)
+    juce::Rectangle<int> latencyIconForSnapshot (int track) const { return latencyIcon (track); }         // (round 190tm, #361)
     // round 190lr (--details190lrshot): one display frame at `nowMs` (the Waveforms view's rows, the meters), the
     // polarity / swap icons and the strip part under a point
     bool frameForSnapshot (double nowMs) { return liveFrame (nowMs); }
@@ -257,7 +348,7 @@ public:
     juce::Point<int> wheelScrollPointForPerf (juce::Point<int> preferred, juce::Rectangle<int> within) const;
 
 private:
-    enum class Part { none, pan, stereo, fader, meter, mute, solo, route, send, header, body, add, arm, input, fold, tab, inserts, invert, swap };
+    enum class Part { none, pan, stereo, fader, meter, mute, solo, route, send, header, body, add, arm, input, fold, tab, inserts, invert, swap, effectSlots, latency };
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 
@@ -345,6 +436,11 @@ private:
     void paintCurrentMeter (juce::Graphics& g) const;
     void currentMouseDown (const juce::MouseEvent& e);
     ui::Hint currentHint() const;
+    // round 190to (FL 2026 live check, raw a02 / a10 / a12): the Current column's icon row: FL's plug, dim and inert (its
+    // hint stays "Current"), and "Arm disk recording" (the Current track's arm; FL: "Record to: <project>_<date>_Current.wav").
+    // Extra large: the plug only.
+    juce::Rectangle<int> currentPlugIcon() const noexcept;
+    juce::Rectangle<int> currentArmArea() const noexcept; // (empty: Extra large)
     void publishCurrentSource();
     int selectCurrent(); // makes the Current track if needed and selects it (−1: the mixer is full)
 public:
@@ -360,12 +456,20 @@ private:
         int nameTop = 0, nameHeight = 0;                // the vertical name column (alt layouts: low in the strip)
         int knobsTop = 0, knobsHeight = 0, buttonsTop = 0, buttonsHeight = 0;
         int faderTop = 0, faderBottom = 0, readoutHeight = 0;
-        int armY = -1;                                  // compact layouts: the arm button's row under the fader
+        int armY = -1;                                  // the arm button's row under the fader (round 190tm: every layout, FL's icon row)
+        int iconsTop = -1;                              // round 190tm (#361): FL's icon row (effect slots, track latency, arm)
+        int clockTop = -1;                              // round 190to: the "Track latency" row (Extra large: under the fader, as FL)
         int insertsTop = 0, insertsHeight = 0;          // issue #154 part 2: the insert effects list (0: the view is off)
+        int extrasTop = 0;                              // round 190qh: the correlation bar and the peak value box, under the read-out
     };
     Rows rows() const noexcept;
     juce::Rectangle<int> nameArea (int track) const;
     juce::Rectangle<int> iconArea (int track) const;
+    // round 190rs (G-06): whether a Playlist audio track is linked to insert `t` (cached per song stamp: the strips
+    // repaint at 30 Hz, no scan of every track per frame)
+    bool linkedToAudioTrack (const Song& song, int t) const;
+    mutable std::vector<char> audioTrackLinks;
+    mutable std::uint64_t audioTrackLinksStamp = 0;
     int trackAt (int x) const noexcept;
     Part partAt (int track, juce::Point<int> p) const;
     juce::Rectangle<int> faderArea (int track) const;
@@ -401,6 +505,12 @@ private:
     // track, the selected track's own downward arrow; the "→ n" pill in the routing lane stays (LYNX)
     juce::Rectangle<int> arrowArea (int track) const;
     static constexpr int arrowRowHeight = 14;
+    // round 190tm (issue #361, FL 2026 live check 12-01): FL's icon row at the strip's foot, above the route arrow, one
+    // icon a row: "Enable effect slots / view editors", "Track latency", "Arm disk recording"
+    static constexpr int iconPitch = 18;
+    static constexpr int iconRows = 3;
+    juce::Rectangle<int> effectSlotsIcon (int track) const;
+    juce::Rectangle<int> latencyIcon (int track) const;
     // issue #154 part 2 (round 190io): the strip's insert effects list (empty while the view is off)
     juce::Rectangle<int> insertsArea (int track) const;
     int insertsFirst (int track) const;
@@ -486,6 +596,18 @@ private:
     ui::ValueDrag drag;
 
     std::vector<meters::PeakHold> levels; // per track*2: bar, peak hold and clip latch
+    // round 190qh: the peak values (linear, the highest since a reset) and the correlation bars (smoothed), per track,
+    // and what each shows now (tenths of a dB, pixels: a change repaints only its box)
+    std::vector<float> peakHeld, correlation;
+    std::vector<int> peakShown, correlationShown;
+    std::map<int, InputMonitor> monitorBefore; // (round 190qh) the mode each insert had before "Input monitoring on"
+    juce::Rectangle<int> peakValueArea (int track) const;
+    juce::Rectangle<int> correlationArea (int track) const;
+    // (round 190rd: drawn into the cached picture as well; nothing of them is drawn over it each frame)
+    void paintPeakValue (juce::Graphics& g, int track) const;
+    void paintCorrelation (juce::Graphics& g, int track) const;
+    bool advanceExtras (float elapsedMs, bool showing);
+    float extrasSinceMs = 1.0e9f; // (round 190rd: time since the extras' last turn; the first frame is one)
     std::vector<float> inputLevels;       // per track: input level (decaying)
     // round 190lr (DF-60): the waveform view's history, one row per 1/70 s: waveRing[row * meters + meter] (meter = track
     // * 2 + side), the newest row at waveHead; each meter's rows since its last sound (no repaint once all have scrolled out)
@@ -502,8 +624,9 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixerStrips)
 };
 
-// Effects panel for the selected track, in FL's layout (REA round 104): the audio input row, 10 slots, the
-// knobs of the chosen slot (LYNX), then the insert's built-in 3-band EQ and its audio output target.
+// Effects panel for the selected track, in FL's layout (REA round 104): the audio input row, the effect slots (FL's 10;
+// up to 25 as FL 2026.2, round 190qf), the knobs of the chosen slot (LYNX), then the insert's built-in 3-band EQ and its
+// audio output target.
 //  - click an empty slot ("Slot N"): choose an effect; click an occupied one: edit its knobs; double click: its window
 //  - the arrow on the left of a slot (or right-click): the slot's options (add / replace, move, delete...)
 //  - on the right of a slot: the mix knob (drag; double-click resets to 100%) and the LED (on/off, bypass)
@@ -511,12 +634,19 @@ private:
 //    (frequency, width)
 class EffectsPanel final : public juce::Component,
                            public ui::HintSource,
+                           public demo::CellSource,
                            public juce::DragAndDropTarget,
                            public juce::FileDragAndDropTarget,
+                           public slotdrag::Target,
                            private juce::ChangeListener,
                            private juce::Timer
 {
 public:
+    // Issue #370 (round 190ua, FL 2026 live 12-02): an effect dragged here from a slot menu's "Save preset as..." (or the
+    // LYNX extra's slot name): on an empty slot it lands there, on a filled one it replaces it ("replace effect plugin"),
+    // anywhere else in the panel it takes the first free slot; the copy is selected and its window opens.
+    std::pair<int, int> slotDropAt (juce::Point<int> local) const override;
+    void slotDropped (const slotdrag::Payload& payload, juce::Point<int> local) override;
     // Effect presets (.fst) dragged from the Browser or Explorer, and effects dragged from the Browser's Plugin
     // database (round 162): dropped on a slot they replace it, anywhere else they go into the first free slot.
     bool isInterestedInDragSource (const SourceDetails& details) override;
@@ -535,7 +665,21 @@ public:
     void setTrack (int track);
     int getSelectedSlot() const noexcept { return selectedSlot; }
     juce::Rectangle<int> slotBoundsForCheck (int row) const { return slotBounds (row); } // --selftest (ui/MixerBasicsCheck.h)
+    juce::Rectangle<int> ledBoundsForCheck (int row) const { return ledBounds (row); } // (round 190qh's shot route)
+    // --slots260shot / --selftest slots260 (round 190qf): the slot list's first row in view, the "+" tab and the scroll bar
+    int firstRowForCheck() const { return firstRow(); }
+    juce::Rectangle<int> addTabForCheck() const { return addTabBounds(); }
+    juce::Rectangle<int> slotScrollForCheck() const { return slotScrollBounds(); }
+    juce::Rectangle<int> fxSwitchForCheck() const; // (round 190to: the FX button, FL's per-insert effects switch)
+    // round 190pl (--demo, ID mixer.slots): column = an insert slot's row (row ignored)
+    juce::Rectangle<int> demoCellBounds (int, int column) const override { return column >= 0 && column < maxEffectSlots ? slotBounds (column) : juce::Rectangle<int>(); }
+    // round 190oa (DF-86, --details190oashot): FL's EQ gestures on band `band`'s handle — a right-drag of `dy` px up,
+    // or `notches` wheel notches; true while the right-drag paints the curve orange (between press and release)
+    bool eqGestureForSnapshot (int band, int dy, int notches);
     void deleteSlot (int slot); // removes the slot's effect (its menu's Delete, the Delete key)
+    void savePluginPresetAs (int slot); // a hosted plugin's "Save preset as..." from the slot menu (round 190rz)
+    void saveNativePresetAs (int slot); // a built-in effect's "Save preset as..." from the slot menu (round 190ua)
+    void askDeleteSlot (int slot); // the slot menu's Delete... (and Del in it): FL's confirm first (round 190rx)
     void groupIntoRack (int slot, bool all); // round 183c: Live's Group, the slot (or the chain) into an Audio Effect Rack
     void selectSlot (int slot)
     {
@@ -557,8 +701,15 @@ public:
     // palette with the effects alone, its search box focused); the chosen effect lands in that slot. FL's single click
     // (the plugin menu at once) stays: the menu is closed when the second click comes.
     void showSlotSearch (int row);
+    // FL 2026's middle-click on a filled slot (round 190tc): its in-place "Plugin name" box over the slot
+    void renameSlotInPlace (int slot);
+    // issue #206 follow-up (round 190qb): the Playlist header's "+ Add" (its insert effects column) opens this insert's
+    // add menu on a click; a second press on that menu soon after is a double-click: the effect search for `row`
+    void armSlotSearchOnSecondClick (const juce::MouseEvent& e, int row) { armSecondClick (e, row); }
     std::unique_ptr<juce::Component> makeSlotSearch (int row); // (the shot route shows it in a window of its own)
     std::function<void (juce::PopupMenu&, int slot)> extendSlotMenu; // items put first in a slot's menu (nullptr: none)
+    // round 190qh (D2-MX12): the Mixer's selected inserts (a slot LED then acts on all of them); nullptr: this insert only
+    std::function<std::vector<int>()> selectedInserts;
     static inline juce::PopupMenu* slotMenuForSnapshot = nullptr;    // the shot routes: the next slot menu goes here instead of opening
     // Round 190ce: the slot menu's "Hot-swap in the Browser" (set once by the main window; nullptr: no such item)
     static inline std::function<void (int track, int slot)> onHotSwapSlot;
@@ -660,6 +811,19 @@ private:
     void armSecondClick (const juce::MouseEvent& e, int row);
     void disarmSecondClick();
     juce::Rectangle<int> pluginButtonBounds() const;
+    // FL 2026.2's effect slots (PR #260, round 190qf): the list keeps the height of FL's 10 rows and scrolls when the
+    // insert has more (up to 25); the "+" tab under it adds one row. slotBounds() is empty for a row scrolled out of view.
+    int rowCount() const;                          // the insert's slot rows (mixerops::effectRowCount)
+    int firstRow() const;                          // the first row in view
+    bool slotsScroll() const { return rowCount() > flEffectSlots; }
+    juce::Rectangle<int> listBounds() const;       // the slot list (10 rows high)
+    juce::Rectangle<int> slotScrollBounds() const; // its scroll bar (empty when it does not scroll)
+    juce::Rectangle<int> addTabBounds() const;     // FL 2026.2's "+" tab under the list
+    int slotsBottom() const;                       // below the list and the tab
+    void scrollSlotsTo (int first);
+    void revealRow (int row);
+    void addSlotRow();
+    void showAddTabMenu();
     void openEditor (int slot);
     // Freeze (round 190ff): a track freeze holds this insert's effects (not loaded): a click, wheel or drop on the slots
     // (the FX switch, the side-chain button) is refused with a notice; the EQ, fader and routing stay live. True = refused.
@@ -673,7 +837,9 @@ private:
     bool hoverSidechain = false;
     void openPluginWindow (int slot);
     juce::Rectangle<int> fxSwitchBounds() const; // all effects on/off; right-click opens/closes their windows
-    void toggleAllWindows();
+public:
+    void toggleAllWindows(); // (round 190tm: also the strip's "Enable effect slots / view editors" icon, right-click)
+private:
     int slotAt (juce::Point<int> p) const;
     int dragSlot = -1, dropSlot = -1; // dragging a slot (an effect index) to another slot (a row)
     // the rows of FL's slot places (round 170b): the row an effect shows in, the effect in a row (-1 = empty)
@@ -681,6 +847,10 @@ private:
     int effectIn (int row) const;
     double wheelAccumulator = 0.0; // a trackpad's small wheel steps over a slot, added up
     int wheelSlot = -1;
+    int slotScroll = 0;            // the slot list's first row in view (round 190qf; firstRow() keeps it in range)
+    double slotScrollWheel = 0.0;  // a trackpad's small steps scrolling the list, added up
+    bool slotScrollDrag = false;   // dragging the list's scroll bar
+    bool hoverAddTab = false;
     juce::uint32 wheelTime = 0;
     // A/B compare: a spare state per (insert, slot), swapped with the live one on request (not saved); shared by every
     // panel (round 183a: the Device View's cards reach the same B as the Mixer)
@@ -693,6 +863,8 @@ private:
     int track = 0;
     int selectedSlot = -1;
     int dragParam = -1;
+    bool eqLevelDrag = false;                    // (round 190oa, DF-86: FL's right-drag on an EQ band = its level)
+    std::pair<float, float> eqLevelFrom { 0.0f, 0.0f }; // (the press: mouse y, the band's level in dB)
     float dragStart = 0.0f;
     ui::ValueDrag drag;
 
@@ -718,6 +890,58 @@ private:
     MixerStrips& strips;
 };
 
+// Round 190qh (D2-MX1, a LYNX extra after Studio One): the S and M chips right of the layout box in the Mixer's title bar.
+// "S" lights while an insert is soloed, "M" while one is muted (a locked mute aside); a click clears them all and
+// remembers them (Un-solo / Un-mute all), and the chip, outlined then, brings them back. Nothing shows while there is
+// nothing to clear or restore.
+class MixerSwitchChips final : public juce::Component,
+                               public juce::TooltipClient
+{
+public:
+    MixerSwitchChips (AudioEngine& engine, MixerStrips& strips);
+    void paint (juce::Graphics& g) override;
+    void mouseDown (const juce::MouseEvent& e) override;
+    void mouseMove (const juce::MouseEvent&) override { repaint(); }
+    void mouseExit (const juce::MouseEvent&) override { repaint(); }
+    juce::String getTooltip() override;
+    static constexpr int width = 46;
+    enum class Look { hidden, lit, restore };
+    Look lookOf (bool solo) const; // (also for the shot route)
+    juce::Rectangle<int> chipBounds (bool solo) const;
+
+private:
+    AudioEngine& engine;
+    MixerStrips& strips;
+};
+
+// The Mixer's title bar tools (round 190qh): FL's layout box where it always was, then the S / M chips (nothing drawn
+// while hidden: the title bar looks as before)
+class MixerTitleTools final : public juce::Component
+{
+public:
+    MixerTitleTools (MixerSwitchChips& c, MixerLayoutBox& l) : chips (c), layout (l)
+    {
+        addAndMakeVisible (addAfter);
+        addAndMakeVisible (chips);
+        addAndMakeVisible (layout);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        addAfter.setBounds (r.removeFromLeft (addWidth).reduced (1, 3)); // (round 190vt: FL's "+" right before its layout name)
+        layout.setBounds (r.removeFromLeft (MixerLayoutBox::width));
+        chips.setBounds (r);
+    }
+    static constexpr int addWidth = 26;
+    static constexpr int width = addWidth + MixerSwitchChips::width + MixerLayoutBox::width;
+    // Round 190vt (QW-F12): FL's "Add a new track after the selected track" (wired by MixerComponent)
+    IconButton addAfter { "mixerAddAfter", Icon::plus };
+
+private:
+    MixerSwitchChips& chips;
+    MixerLayoutBox& layout;
+};
+
 class MixerComponent final : public juce::Component
 {
 public:
@@ -727,6 +951,8 @@ public:
     // Selects the first track that has effects (used by --snapshot mode).
     void selectFirstTrackWithEffects();
     void selectTrack (int track); // also scrolls the strip into view
+    // round 190ta: FL's Channel rack "Select mixer tracks for the selected channels": these tracks selected, `primary` shown
+    void selectTracks (std::vector<int> tracks, int primary) { selectTrack (primary); strips.setSelection (std::move (tracks), primary); }
     void selectSlot (int slot) { effects.selectSlot (slot); }
     // (round 190mp, DF-77: the shots read the selected track's slot menu as built)
     juce::PopupMenu slotMenuForSnapshot (int slot)
@@ -738,6 +964,7 @@ public:
         return menu;
     }
     int getSelectedTrack() const noexcept { return strips.getSelectedTrack(); }
+    EffectsPanel& getEffectsForSnapshot() noexcept { return effects; } // (round 190oa)
     // Round 183a: the strips' meters run (they are on screen), and the level one shows.
     bool metersShowing() const { return strips.isShowing(); }
     float shownLevel (int track, int side) const noexcept { return strips.shownLevel (track, side); }
@@ -760,6 +987,8 @@ public:
     std::function<void (int, ChannelDef)> onInstrumentDropped;
     MixerStrips& getStripsForSnapshot() { return strips; }
     MixerLayoutBox& getLayoutBox() { return layoutBox; } // the main window puts it in the Mixer's title bar
+    MixerTitleTools& getTitleTools() { return titleTools; } // (round 190qh: the S / M chips and the layout box)
+    MixerSwitchChips& getSwitchChips() { return switchChips; }
 
     static constexpr int effectsWidth = 300;
 
@@ -770,5 +999,7 @@ private:
     juce::Viewport effectsView; // the effects panel scrolls when the mixer is short (round 163)
     EffectsPanel effects;
     MixerLayoutBox layoutBox { strips };
+    MixerSwitchChips switchChips { engine, strips };
+    MixerTitleTools titleTools { switchChips, layoutBox };
 };
 } // namespace lynx

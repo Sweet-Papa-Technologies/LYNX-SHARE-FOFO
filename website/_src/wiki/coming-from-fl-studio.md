@@ -1,11 +1,24 @@
 ---
 title: Coming from FL Studio
-summary: What maps to what, opening .flp and .flm projects, and exporting back.
+summary: First steps, what maps to what, opening .flp and .flm projects, and exporting back.
 status: full
 ---
 LYNX SHARE keeps the workflow you know: a Channel rack, patterns, a Playlist and a Mixer, on the same keys. It opens `.flp` projects directly and can write one back.
 
 LYNX SHARE is an independent program. It is not affiliated with, endorsed or sponsored by Image-Line, and it contains no Image-Line code. FL Studio is a registered trademark of Image-Line Software.
+
+## Your first steps
+
+1. **Pick the layout.** The first time LYNX SHARE starts, a welcome card asks where you are coming from. Click `FL Studio`: you get the Pattern layout, the default, with the Channel Rack, Piano roll, Playlist and Mixer. Skip on the card does the same.
+2. **Open a project.** Open one of your `.flp` projects (below), or click steps in the Channel Rack to make a beat.
+3. **Find your plugins.** LYNX SHARE scans the usual plugin folders in the background. For a folder of your own, open `Options › Plugin manager...`, click `Plugin folders...`, add it and click `Find new plugins`.
+
+What is different from FL Studio:
+
+- FL Studio's own plugins play on engines LYNX SHARE recreated, each with a quality level (below). FL Studio itself is not needed to open a `.flp`.
+- LYNX SHARE's own additions that change what keys, clicks or files do are off until you switch them on in `Options › LYNX extras...`; the ones that only change the look are on, and the page's **FL-exact** button turns them all off.
+- Two more layouts work on the same project: Clip-launch (a clip grid with scenes) and Simple (one window with tracks, loops and quick recording).
+- An [online session](/learn/online-session/) puts up to 4 people in one project, live.
 
 ## Open a .flp project
 
@@ -24,9 +37,9 @@ LYNX SHARE is an independent program. It is not affiliated with, endorsed or spo
 | Browser | `Alt+F8` |
 | Pattern / Song mode | `L` |
 | Undo | `Ctrl+Z` undoes, or redoes after an undo. `Ctrl+Alt+Z` undoes backwards |
-| Save new version | `Ctrl+Alt+S` |
+| Save new version | `Ctrl+N` (as in FL Studio) or `Ctrl+Alt+S` |
 | Export | `Ctrl+R`, MP3 on `Ctrl+Shift+R`, MIDI on `Ctrl+Shift+M` |
-| Mixer inserts, sends and sidechain | The same, with 10 effect slots per insert |
+| Mixer inserts, sends and sidechain | The same, with up to 25 effect slots per insert (10 by default) |
 | Fruity Wrapper | Third-party plugins are hosted directly, see [Third-party plugins](/wiki/plugins/) |
 | Native generators and effects | Play on engines LYNX SHARE recreated, see below |
 | `.flp` project file | `.lynx` project file |
@@ -58,9 +71,9 @@ The level of every engine, and what each one still lacks, is in [PLUGINS.md](htt
 Opening a `.flp` works without FL Studio installed. An installation on the same computer adds two things:
 
 - FL Studio's factory samples and its plugin database, so samples and plugins are found without a scan.
-- The built-in waves, samples, impulses and tables some engines need (FL Keys, Soundgoodizer, Maximus and the others marked with a dagger in PLUGINS.md). They are read from your installation at run time and are not shipped with LYNX SHARE.
+- The built-in waves, samples, impulses and tables some engines need (FL Keys, Soundgoodizer, Maximus and the others marked with a dagger in PLUGINS.md). They are read from your installation at run time and are not shipped with LYNX SHARE. Without FL Studio, these engines play LYNX SHARE's own data sets instead (FL Keys plays its own "Rhodes", "Grand Piano" and "Roto Organ"), so they sound close to the original but not the same. FL Studio's factory presets, FL Keys' "mda Piano", the rack compressor types of Harmless and Harmor and Soundgoodizer's presets A to D still need the installation.
 
-On Linux, LYNX SHARE looks for a Windows FL Studio under Wine. On macOS the app bundle is looked for, but this is untested.
+On Linux, LYNX SHARE looks for a Windows FL Studio under Wine. On macOS the app bundle is looked for, but this is untested. If your installation is not found, for example on a Windows drive mounted on Linux, pick its folder under `FL Studio folder` in `Options › File settings (search folders)...`.
 
 ## Export back to .flp
 
@@ -81,7 +94,7 @@ The file is an FL Studio 2026 project. Samplers, audio clips, FL's own generator
 ## Good to know
 
 - FLEX packs are encrypted and are never opened. A FLEX channel gets a synth patch chosen by its preset name.
-- Modulators are left out of a `.flp` export, and the export report says so.
+- On a `.flp` export, modulators that follow the song position become automation clips (a synced LFO becomes FL Studio's clip LFO). Followers, envelopes, keytrack and velocity are left out, and the export report says so.
 - The import report lists what was approximated by the built-in synth, what had no equivalent, which plugins were found or are not installed, which effects were left out or partly reproduced, and how many samples are missing.
 - A third-party effect that is not installed is replaced by a LYNX SHARE effect with the same role. The original stays in the project.
 
@@ -92,3 +105,4 @@ The file is an FL Studio 2026 project. Samplers, audio clips, FL's own generator
 - [File formats](/wiki/file-formats/)
 - [Shortcuts](/wiki/shortcuts/)
 - [What only LYNX SHARE does with FL settings](/why/#fl-settings)
+- [Learn: tutorials](/learn/)

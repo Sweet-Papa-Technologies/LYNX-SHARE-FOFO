@@ -1,4 +1,5 @@
 #include "ui/NewProjectDialog.h"
+#include "engine/SafeWrite.h"
 #include "platform/Paths.h"
 
 #include "core/Preferences.h"
@@ -38,7 +39,7 @@ Remembered loadRemembered()
     const auto kv = prefs::parseKeyValues (newProjectSettingsFile().loadFileAsString().toStdString());
     auto get = [&kv] (const char* key) { const auto it = kv.find (key); return it == kv.end() ? juce::String() : juce::String::fromUTF8 (it->second.c_str()); };
     r.show = get ("show") != "0";
-    r.folder = get ("folder");
+    r.folder = juce::String::fromUTF8 (prefs::decodeSettingsPath (get ("folder").toStdString()).c_str());
     r.author = get ("author");
     r.ownFolder = get ("ownFolder") != "0";
     r.defaultTemplate = get ("defaultTemplate");
@@ -49,13 +50,14 @@ Remembered loadRemembered()
 void saveRemembered (const Remembered& r)
 {
     juce::String text;
-    text << "show=" << (r.show ? 1 : 0) << "\nfolder=" << r.folder << "\nauthor=" << r.author << "\nownFolder=" << (r.ownFolder ? 1 : 0) << "\n";
+    text << "show=" << (r.show ? 1 : 0) << "\nfolder=" << juce::String::fromUTF8 (prefs::encodeSettingsPath (r.folder.toStdString()).c_str())
+         << "\nauthor=" << r.author << "\nownFolder=" << (r.ownFolder ? 1 : 0) << "\n";
     if (r.defaultTemplate.isNotEmpty())
         text << "defaultTemplate=" << r.defaultTemplate << "\n";
     if (r.startupProject.isNotEmpty())
         text << "startupProject=" << r.startupProject << "\n";
     newProjectSettingsFile().getParentDirectory().createDirectory();
-    newProjectSettingsFile().replaceWithText (text);
+    safewrite::replaceWithText (newProjectSettingsFile(), text);
 }
 
 struct TemplateItem
@@ -147,7 +149,7 @@ public:
             const auto r = juce::Rectangle<int> (width - 8 - markWidth, 5, markWidth, 15);
             g.setColour (theme::colour::accent.withAlpha (0.22f));
             g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (theme::colour::accent);
+            g.setColour (juce::Colour (0xffff8a8c)); // (round 190oo WG-10: the accent's light ink, 6.96:1 on the tint; the accent was 3.1:1)
             g.drawText (mark, r, juce::Justification::centred, false);
             nameWidth -= markWidth + 6;
             g.setFont (theme::font (theme::type::body, true));
@@ -169,6 +171,15 @@ public:
     {
         if (onPick)
             onPick();
+    }
+
+    // round 190qw (design190oj WG-9): the description is cut to one line in the 240 px list (en: "...on the first inserts, a
+    // lim..."; de: three cut): its whole text as the row's tooltip
+    juce::String getTooltipForRow (int row) override
+    {
+        if (row < 0 || row >= (int) items.size() || items[(std::size_t) row].description.isEmpty())
+            return {};
+        return items[(std::size_t) row].description;
     }
 
     void returnKeyPressed (int) override
@@ -246,7 +257,7 @@ public:
         folderValue.setFont (theme::font (theme::type::body));
         folderValue.setColour (juce::Label::textColourId, theme::colour::textPrimary);
         folderValue.setColour (juce::Label::backgroundColourId, theme::colour::bg0);
-        folderValue.setMinimumHorizontalScale (0.6f);
+        folderValue.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (folderValue);
         chooseFolder.onClick = [this] { pickFolder(); };
         addAndMakeVisible (chooseFolder);
@@ -261,7 +272,7 @@ public:
         addAndMakeVisible (ownFolder);
         pathNote.setFont (theme::font (theme::type::small));
         pathNote.setColour (juce::Label::textColourId, theme::colour::textDisabled);
-        pathNote.setMinimumHorizontalScale (0.5f);
+        pathNote.setMinimumHorizontalScale (1.0f);
         addAndMakeVisible (pathNote);
 
         label (tempoLabel, tr ("Tempo"));
@@ -303,6 +314,12 @@ public:
             name.setText ("Night Drive", false);
             genre.setText ("Synthwave", false);
             templates.selectRow (2);
+        }
+        else
+        {
+            // the name is filled in for you, as FL 2026's Save as window does: "Project_1", "Project_2"... (round 190qj; a
+            // folder or project file already there takes the next name instead of an "already exists" error)
+            refreshAutoName();
         }
         templateChosen();
         setSize (700, 540);
@@ -430,6 +447,7 @@ private:
         if (auto song = ProjectFile::load (item.file, error))
         {
             adoptFlPluginLevels (*song); // (round 190ad: FL's plugin levels, unless it holds plugins made under LYNX's)
+            clearProjectClock (song->info); // (issue #240: a new project, dated now, working time from 0:00:00)
             return std::move (*song);
         }
         return makeNewProject();
@@ -450,11 +468,29 @@ private:
         return s;
     }
 
+    // FL's filled-in name (round 190qj): "Project_N" for the folder chosen; it follows the folder until the user types a
+    // name of their own
+    juce::String autoName;
+    juce::String nameBase() const { return name.getText().trim() == autoName ? juce::String() : name.getText().trim(); }
+    void refreshAutoName()
+    {
+        auto s = setup();
+        const auto next = juce::String::fromUTF8 (freeProjectName (s.folder, {}, s.ownFolder, ProjectFile::extension).c_str());
+        if (autoName.isNotEmpty() && name.getText().trim() != autoName)
+            return; // (the user's own name)
+        autoName = next;
+        name.setText (autoName, juce::dontSendNotification);
+    }
+
     void updatePath()
     {
+        if (persistent)
+            refreshAutoName();
         ownFolder.setEnabled (saveNow.getToggleState());
         folderValue.setText ("  " + (folderText.isNotEmpty() ? folderText : folder.getFullPathName()), juce::dontSendNotification);
-        const auto path = newProjectPath (setup(), ProjectFile::extension);
+        auto shown = setup();
+        shown.name = freeProjectName (shown.folder, nameBase().toStdString(), shown.ownFolder, ProjectFile::extension);
+        const auto path = newProjectPath (shown, ProjectFile::extension);
         pathNote.setText (path.empty() ? tr ("Not saved until you choose File › Save") : juce::String::fromUTF8 (path.c_str()).replaceCharacter ('/', juce::File::getSeparatorChar()),
                           juce::dontSendNotification);
         create.setEnabled (true);
@@ -478,10 +514,11 @@ private:
         const auto row = templates.getSelectedRow();
         if (row < 0 || row >= (int) templates.items.size())
             return;
-        const auto s = setup();
+        auto s = setup();
+        s.name = freeProjectName (s.folder, nameBase().toStdString(), s.ownFolder, ProjectFile::extension); // (never "already exists")
         auto song = makeSong (templates.items[(std::size_t) row]);
         applySetup (song, s);
-        if (s.info.title.empty() && name.getText().trim().isEmpty())
+        if (s.info.title.empty() && nameBase().isEmpty()) // (FL: a filled-in name is no title)
             song.info.title.clear();
 
         juce::File file;
@@ -524,9 +561,36 @@ private:
 };
 } // namespace
 
-juce::File userTemplatesFolder()
+juce::File defaultTemplatesFolder()
 {
     return lynx::platform::documentsFolder().getChildFile ("LYNX/Templates");
+}
+
+juce::String chosenTemplatesFolder()
+{
+    return lynx::platform::settingsFile ("templates-folder.txt").loadFileAsString().trim();
+}
+
+void setTemplatesFolder (const juce::String& path)
+{
+    const auto file = lynx::platform::settingsFile ("templates-folder.txt");
+    if (path.trim().isEmpty())
+        file.deleteFile();
+    else
+        lynx::safewrite::replaceWithText (file, path.trim());
+}
+
+juce::File userTemplatesFolder()
+{
+    // (issue #406, round 190vm: a chosen folder; a relative or unusable text falls back to the default)
+    if (const auto chosen = chosenTemplatesFolder(); chosen.isNotEmpty() && juce::File::isAbsolutePath (chosen))
+        return juce::File (chosen);
+    return defaultTemplatesFolder();
+}
+
+juce::File templateFileOf (const TemplateChoice& choice)
+{
+    return choice.kind == TemplateChoice::Kind::user ? userTemplatesFolder().getChildFile (juce::String::fromUTF8 (choice.name.c_str())) : juce::File();
 }
 
 bool newProjectDialogEnabled()
@@ -599,6 +663,7 @@ std::optional<Song> makeFromTemplate (const TemplateChoice& choice)
             if (auto song = ProjectFile::load (file, error)) // (a user's template stays as saved)
             {
                 adoptFlPluginLevels (*song); // (round 190ad: FL's plugin levels, unless it holds plugins made under LYNX's)
+                clearProjectClock (song->info); // (issue #240: but the new project starts now, its working time at 0:00:00)
                 return song;
             }
             return std::nullopt;
@@ -628,7 +693,9 @@ bool saveUserTemplate (const Song& song, const juce::String& name, juce::String&
         error = tr ("could not create {0}", { folder.getFullPathName() });
         return false;
     }
-    return ProjectFile::save (song, folder.getChildFile (legal + ProjectFile::extension), error);
+    auto copy = song;
+    clearProjectClock (copy.info); // (issue #240: a template has no date or working time of its own)
+    return ProjectFile::save (copy, folder.getChildFile (legal + ProjectFile::extension), error);
 }
 
 void showNewProjectDialog (NewProjectCallback onCreate)
@@ -639,5 +706,10 @@ void showNewProjectDialog (NewProjectCallback onCreate)
 std::unique_ptr<juce::Component> makeNewProjectPanel()
 {
     return std::make_unique<NewProjectPanel> (NewProjectCallback {}, false);
+}
+
+std::unique_ptr<juce::Component> makeNewProjectPanelAsShown()
+{
+    return std::make_unique<NewProjectPanel> (NewProjectCallback {}, true); // (round 190qj: the remembered folder, FL's name)
 }
 } // namespace lynx

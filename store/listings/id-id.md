@@ -8,7 +8,7 @@ LYNX SHARE
 
 ## Short description
 
-DAW gratis dan open source dengan tiga alur kerja dalam satu program: pattern ala FL Studio (Channel Rack, Piano Roll, Playlist, Mixer), peluncuran klip ala Ableton Live, dan mode sederhana satu jendela bergaya BandLab dan FL Studio Mobile. Membuka proyek .flp, .als, .flm, .dawproject, .band GarageBand, dan .blx BandLab.
+DAW gratis dan open source dengan tiga alur kerja dalam satu program: pattern ala FL Studio (Channel Rack, Piano Roll, Playlist, Mixer), peluncuran klip ala Ableton Live, dan mode sederhana satu jendela bergaya BandLab dan FL Studio Mobile. Membuka proyek .flp (juga yang di-zip), .als, .flm, .dawproject, .band GarageBand, dan .blx BandLab, modul tracker, serta file MIDI, dan mengekspor .flp, .als, .dawproject, .flm, dan file MIDI.
 
 ## Description
 
@@ -21,15 +21,22 @@ dan Mixer dengan insert, send, dan sidechain.
 • Alur kerja sederhana yang memadukan gaya satu jendela BandLab yang mudah dengan cara kerja FL Studio Mobile: track
 dan linimasa, loop, pad, dan perekaman cepat, dengan lagu pertama yang dipandu.
 
-Dibuat agar tetap ringan dan cepat di PC mana pun.
+Saat pertama dijalankan, LYNX SHARE menanyakan dari mana kamu berasal dan membuka tata letak yang sesuai.
+
+Dibuat agar tetap ringan dan cepat.
 
 • Ringan: mesin audio lock-free yang membagi channel dan track mixer ke seluruh core CPU, melewati channel yang tidak aktif, dan melakukan streaming audio panjang langsung dari disk.
-• Lengkap: lebih dari 100 instrumen dan efek bawaan — synth, drum machine, sampler, EQ, compressor, limiter, reverb, delay, koreksi pitch, visualizer, dan banyak lagi.
+• Lengkap: lebih dari 100 instrumen dan efek bawaan — synth (wavetable, FM, dan model fisik instrumen mallet dari LYNX Model), drum machine, sampler, EQ, compressor, limiter, reverb, delay, koreksi pitch, visualizer, dan banyak lagi — plus modulator (LFO, envelope follower, step sequencer, dan lainnya) untuk knob apa pun.
 • Plugin Anda: mendukung instrumen dan efek VST3, CLAP, dan VST2, masing-masing opsional berjalan di proses sandbox tersendiri sehingga plugin yang crash tidak bisa merusak sesi Anda.
-• Proyekmu: membuka proyek FL Studio (.flp) beserta pattern, not, mixer, otomasi, dan sample; membuka dan menyimpan set Ableton Live 11/12 (.als), termasuk klip Session; membuka dan menyimpan file DAWproject (.dawproject) untuk Bitwig, Studio One, Cubase, dan aplikasi lain; mengekspor .flp kembali ke FL Studio; mengimpor proyek FL Studio Mobile (.flm, sebagian), GarageBand (.band, sebagian), BandLab (.blx, sebagian), dan file MIDI.
+• Proyekmu: membuka proyek FL Studio (.flp, juga yang di-zip) beserta pattern, not, mixer, otomasi, dan sample; membuka dan menyimpan set Ableton Live 11/12 (.als), termasuk klip Session; membuka dan menyimpan file DAWproject (.dawproject) untuk Bitwig, Studio One, Cubase, dan aplikasi lain; mengekspor .flp kembali ke FL Studio, menyimpan salinan .flm untuk FL Studio Mobile, dan mengekspor file MIDI; mengimpor proyek FL Studio Mobile (.flm, sebagian), GarageBand (.band, sebagian), BandLab (.blx, sebagian), LMMS (.mmp, .mmpz, sebagian), dan file MIDI. Instrumen DirectWave, SoundFont, GigaStudio (.gig), dan Kontakt yang tidak terproteksi (.nki) terbuka sebagai channel DirectWave, dan file video bisa ditaruh di Playlist lalu diekspor bersama mix-nya. LYNX SHARE tidak membuka file .bwproject milik Bitwig sendiri: ekspor DAWproject dari Bitwig.
+• Modul tracker: file .mod, .xm, .s3m, dan .it terbuka dengan sample, pattern, dan tempo-nya, dan tracker bawaan
+mengedit not-notnya.
+• Susun lebih cepat: jalur Bagian untuk seluruh bagian lagu, clip track dengan not sendiri, sembunyikan atau nonaktifkan track untuk menghemat CPU, pencarian perintah untuk setiap tindakan, dan dua proyek terbuka berdampingan dengan salin dan tempel di antaranya.
+• Bermusik bersama: kirim proyek sebagai satu file, atau edit langsung bersama hingga tiga teman, dengan enkripsi end-to-end.
 • Pengeditan audio: plugin ARA 2 seperti Melodyne bekerja langsung pada klip audio, editor not polifonik menggeser dan menyetel ulang not tunggal di dalam akor, dan audio bisa diubah menjadi MIDI.
 • Latensi rendah: ASIO (termasuk driver ASIO milik LYNX SHARE sendiri untuk perangkat apa pun), WASAPI mode shared dan exclusive.
 • Rekam audio dan MIDI (MPE juga), edit audio, otomatisasi apa saja, render ke WAV, FLAC, MP3, OGG, AIFF, M4A, atau stem.
+• Bekerja offline: tanpa akun, dan tidak ada yang online sampai kamu mengizinkannya.
 • Antarmuka dalam 15 bahasa, termasuk bahasa Indonesia, Inggris, Portugis, Spanyol, Prancis, Jerman, Italia, Belanda, Polandia, Rusia, Turki, Jepang, Korea, dan Tionghoa.
 
 Tanpa akun, tanpa langganan, tanpa iklan, dan tanpa telemetri. LYNX SHARE adalah perangkat lunak bebas (GNU AGPL-3.0); kode sumbernya ada di GitHub.
@@ -38,25 +45,33 @@ LYNX SHARE adalah proyek independen, tidak berafiliasi dengan atau didukung oleh
 dan FL Studio Mobile adalah merek dagang Image-Line Software; Ableton dan Live adalah merek dagang Ableton AG. Nama
 produk lain adalah merek dagang pemiliknya masing-masing.
 
-LYNX SHARE masih dalam tahap alfa: mungkin masih ada kekurangan di sana-sini, jadi silakan laporkan masalah di GitHub.
+LYNX SHARE kini dalam tahap beta: mungkin masih ada sedikit kekurangan di sana-sini, jadi silakan laporkan masalah di GitHub.
 
 ## What's new
 
-LYNX SHARE 0.1.30: lebih ringan dari sebelumnya, memakai sekitar separuh CPU FL Studio 2026 saat demo Thief dari FL diputar di PC uji kami; hosting ARA 2, sehingga Melodyne dan plugin ARA lain mengedit klip audio langsung di tempatnya; editor not polifonik dan audio ke MIDI polifonik; Newtone yang lebih natural; Helix, synth wavetable baru, dan Tetra, synth FM 4 operator; asisten akor; Drum Machine bergaya BandLab, tuner, dan Loop Browser di Alur kerja sederhana; track return, send, dan crossfader di Alur kerja peluncuran klip; MPE dan MIDI Out perangkat keras; editor DirectWave; proyek DAWproject, GarageBand, dan BandLab, instrumen dan sample .gig, .dwp, dan .ncw, serta ekspor AIFF dan M4A; lebih dari 40 pengganti plugin yang dirombak; dan perbaikan untuk sekitar 40 masalah yang dilaporkan.
+LYNX SHARE 0.1.34, versi beta pertama, membuka proyek LMMS (.mmp, .mmpz) dan menambahkan Panduan alat yang menjelaskan setiap jendela, alat, instrumen, dan efek, beserta tur jendela utama. Baru: panel Analyse sample (tempo, kunci nada beserta kode Camelot, panjang, dan loudness, dipakai di proyek dengan satu klik), Recent downloads di Browser, Diptych, chorus dimensi stereo, serta daftar Polyphony dan Glide mode di Morphine. Set Ableton Live mempertahankan envelope clip MIDI-nya. Mengekspor ke folder yang namanya berhuruf seperti ä, é, atau 例 kini berfungsi, Browser mencantumkan file M4A dan AAC, dan not yang dihapus saat pemutaran tidak lagi terus berbunyi. Baru juga: Chopper Piano roll FL Studio, set pintasan bergaya Live / Reaper, dan start aman jika LYNX SHARE tidak bisa selesai dimulai.
+
+LYNX SHARE 0.1.33 adalah rilis fitur: plugin bawaan FL Studio berbunyi tanpa FL Studio terpasang, efek bawaan mendapat preset pabrik, dan Playlist mendapat trek yang disematkan serta baris Master dan return. Juga: penanda stretch, sampel M4A dan AAC, instrumen SoundFont, .gig, dan Kontakt .nki di DirectWave, jendela Save as FL Studio dan sakelar efeknya, serta CPU lebih ringan saat berhenti.
 
 ## Features
 
 1. Tiga alur kerja dalam satu program: pattern ala FL Studio secara bawaan, peluncuran klip ala Ableton Live, atau Alur kerja sederhana bergaya BandLab dan FL Studio Mobile
-2. Membuka proyek FL Studio (.flp), Ableton Live (.als), FL Studio Mobile (.flm), DAWproject, GarageBand, dan BandLab serta file MIDI; menyimpan .flp, .als, dan .dawproject
+2. Membuka FL Studio (.flp dan zip), Ableton Live (.als), FL Studio Mobile (.flm), DAWproject, GarageBand, BandLab, LMMS, dan MIDI; menyimpan .flp, .als, .dawproject, salinan .flm, dan MIDI
 3. Lebih dari 100 instrumen dan efek bawaan
 4. Mendukung plugin VST3, CLAP, dan VST2, opsional diisolasi di proses tersendiri
 5. Audio latensi rendah: ASIO, WASAPI shared dan exclusive
-6. Mesin multi-core yang tetap ringan di PC lama
+6. Mesin multi-core yang memakai lebih sedikit CPU dan memori daripada FL Studio pada lagu demo FL Studio (diukur di satu PC)
 7. Rekaman audio dan MIDI, editor audio, klip otomasi
 8. Ekspor ke WAV, FLAC, MP3, OGG, AIFF, M4A, dan stem
 9. Antarmuka dalam 15 bahasa, termasuk bahasa Indonesia
 10. Gratis dan open source (AGPL-3.0): tanpa akun, tanpa iklan, tanpa telemetri
 11. Hosting plugin ARA 2, editor not polifonik, dan konversi audio ke MIDI
+12. Membuka modul tracker (.mod, .xm, .s3m, .it) dan mengedit not di tracker bawaan
+13. LYNX Model: model fisik marimba, vibraphone, xylophone, glockenspiel, tubular bells, dan kalimba
+14. Modulator untuk knob apa pun: LFO, envelope follower, ADSR, step, acak, makro, keytrack, dan velocity
+15. Jalur Bagian, sembunyikan dan nonaktifkan track, serta pencarian yang menemukan setiap perintah
+16. Sesi online: edit proyek secara langsung bersama hingga tiga teman, dengan enkripsi end-to-end
+17. Bekerja offline: tanpa akun, dan tanpa koneksi sampai kamu mengizinkannya
 
 ## Search terms
 
@@ -79,3 +94,4 @@ LYNX SHARE 0.1.30: lebih ringan dari sebelumnya, memakai sekitar separuh CPU FL 
 - 07-chord-helper.png — Asisten akor menyarankan kunci terkait dan akor pinjaman untuk akor yang dipilih
 - 08-drum-machine.png — Program beat di Drum Machine bergaya BandLab pada Alur kerja sederhana
 - 09-helix-plus.png — Helix, synth wavetable, dengan Helix+: osilator ketiga, lapisan granular dan spektral, 8 makro, LFO yang digambar, dan efek
+- 10-song-lanes-tracker.png — Lajur bagian dan lajur akor untuk bagian dan akor lagu, tracker bawaan, serta modulator yang menggerakkan kenop mana pun

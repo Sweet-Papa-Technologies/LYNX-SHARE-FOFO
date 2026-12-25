@@ -21,8 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # (the runners' package mirror sometimes fails to resolve for a minute: try again instead of failing the job)
-      - run: for i in 1 2 3 4 5 6; do sudo apt-get update -q && sudo apt-get install -y -q python3-aiohttp && break; [ $i = 6 ] && exit 1; sleep 30; done
+      # (python3-numpy: LYNX Model's timbre-score tests, tools/physmod; Ubuntu's system Python takes packages from apt, not pip)
+      - run: for i in 1 2 3 4 5 6; do sudo apt-get update -q && sudo apt-get install -y -q python3-aiohttp python3-numpy && break; [ $i = 6 ] && exit 1; sleep 30; done
       - run: /usr/bin/python3 -m unittest discover -s server/tests -p 'test_*.py' -v
+      - run: /usr/bin/python3 -m unittest discover -s tools/physmod -p 'test_*.py' -v
 
   # Round speed185a: a Core job took 76-130 min, ~90 % of it compiling the core again for every tool (now once, in
   # parallel: scripts/cxx-once.sh) and the rest running the tests one by one (now in parallel shards, then the
@@ -38,6 +40,9 @@ jobs:
           - { os: ubuntu-24.04, compiler: g++ }
           - { os: ubuntu-24.04, compiler: clang++ }
           - { os: macos-15, compiler: clang++ }
+          # Linux arm64 (round 190oy; free arm runner for public repositories). clang++: Ubuntu 24.04's g++ 13.3 fails
+          # 5 checks on arm64 that GCC 13.4 (the release's compiler, linux-arm64.yml) and clang pass
+          - { os: ubuntu-24.04-arm, compiler: clang++ }
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1500M
@@ -64,8 +69,11 @@ jobs:
       - name: ccache statistics
         if: always()
         run: ccache --show-stats || true
+      # (rollup 0.1.33, 2 Dec) the macOS job also saves on wip/* branches: main's macOS cache had been evicted, so Core (macos-15)
+      # started from nothing (0 of 512 hits, 1 h 40 of compiling); a rollup's next run starts from the previous one. Only macOS:
+      # the Linux jobs are fast enough, and their caches would crowd out main's in the repository's 10 GB.
       - uses: actions/cache/save@v4
-        if: always() && github.ref == 'refs/heads/main'
+        if: always() && (github.ref == 'refs/heads/main' || (runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/wip/')))
         with:
           path: .ccache
           key: ccache-core-${{ matrix.os }}-${{ matrix.compiler }}-${{ github.sha }}
@@ -129,14 +137,19 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFETCHCONTENT_SOURCE_DIR_JUCE="$RUNNER_TEMP/juce" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
             -DLYNX_LTO=OFF
-          cmake --build build --target LYNX lynx_remote_project_tests perfbench -- -k 0
+          # -j 2 on macOS (rollup 0.1.32 step 12): the macos-15 runner has 3 cores and 7 GB; three UI objects at once (clang peaks
+          # 1.1-1.9 GB each) made it swap: single files took 17-41 min (seconds on Linux). Runner RAM, as round 190ov's Windows JOBS=2.
+          # -j 3 on Linux (rollup 0.1.34 batch 5): ninja's default there is 6 on the 4-core, 16 GB ubuntu-24.04 runner; with
+          # src/Main.cpp (GCC peaks ~8 GB on it) and the big UI objects at once, the runner went away twice at the same build edge
+          # (~584 / 783, "The runner has received a shutdown signal": out of memory). Three at a time leaves it room.
+          cmake --build build --target LYNX lynx_remote_project_tests perfbench -- -k 0 ${{ runner.os == 'macOS' && '-j 2' || '-j 3' }}
           ccache --show-stats || true
 
       - name: Remote project document regressions
         run: ctest --test-dir build --output-on-failure -R '^lynx_remote_project_tests$'
 
       - uses: actions/cache/save@v4
-        if: always() && github.ref == 'refs/heads/main'
+        if: always() && (github.ref == 'refs/heads/main' || (runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/wip/')))
         with:
           path: .ccache
           key: ccache-app-${{ matrix.os }}-${{ github.sha }}
@@ -253,6 +266,21 @@ jobs:
           LYNX_PROFILE_DIR="$PWD/crash-profile" xvfb-run -a build/LYNX_artefacts/Release/LYNX --scantest "$PWD/crash-plugin" "$PWD/crash.txt" || true
           cat crash.txt
           grep -q 'blacklisted: .*crash.clap' crash.txt
+
+      # Issue #359 (round 190th): what a hosted plugin's child processes get from LYNX. Xfer Shrub's JUCE web view hung
+      # LYNX as its editor closed (JUCE's killChild loop spun once its helper died of SIGTERM). The test plugin starts
+      # children as its editor closes: their signals and descriptors, SIGTERM and end of input, a forked copy, JUCE's loop.
+      # (descriptors 3+ of the runner closed first: the probe lists every one a child inherits)
+      - name: Plugin child processes (CLAP)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p child-plugin
+          cc -shared -fPIC -O2 -Ithird_party/clap/include tools/testplugin/lynx_test_child.c -o "child-plugin/LYNX Test Child.clap"
+          LYNX_TEST_CHILD_REPORT="$PWD/child.txt" LYNX_PROFILE_DIR="$PWD/child-profile" xvfb-run -a perl -e 'use POSIX (); POSIX::close($_) for 3..1023; alarm 120; exec @ARGV' \
+            build/LYNX_artefacts/Release/LYNX --editortest "$PWD/child-plugin/LYNX Test Child.clap" "$PWD/child-editor.txt" || true
+          cat child-editor.txt child.txt || true
+          grep -q '^result=OK' child-editor.txt && grep -q '^done=1' child.txt && ! grep -q '=FAIL' child.txt
 
       # Issue #155: a VST3 that ignores bus activation (as every nih-plug plugin does) reads its sidechain bus while LYNX
       # keeps that bus off; JUCE passed null sample pointers there (nih-plug: memcpy from null, LYNX crashed). The test

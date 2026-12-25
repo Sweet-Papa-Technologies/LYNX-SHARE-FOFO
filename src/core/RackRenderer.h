@@ -3,6 +3,7 @@
 // Ties Song + instruments + scheduler together: given the transport state, renders
 // a block of stereo audio with notes triggered at the exact sample.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -65,6 +66,10 @@ struct LiveLevels
     std::atomic<float> crossfader { 0.0f };   // round 190kc: Live's crossfader position (-1..1)
 };
 
+// Round 190tk (FL's automation timing): LYNX ticks per FL tick for a song, 0 = LYNX's own timing (Song::flAutomationPpq;
+// the measurement switch LYNX_AUTOTIME = off | <ppq> overrides it)
+double flAutomationTicksOf (const Song& song) noexcept;
+
 // Immutable snapshot published by the UI. Instruments are shared between
 // consecutive snapshots so voices are not cut off when the song is edited.
 struct RackState
@@ -80,11 +85,41 @@ struct RackState
     std::uint64_t serial = 0, builtFrom = 0;
     std::vector<int> channelFrom;
     bool channelsMoved = false;
+    // Round 190un (issue #381, core/StretchDefer.h): [channel] 1 = its instrument is the previous build's, kept while the
+    // stretch for its new settings (a new tempo, other warp markers) renders off the message thread; it plays the old
+    // stretch at the new length meanwhile. The next build makes it again once the render is ready. Empty = none.
+    std::vector<std::uint8_t> staleStretch;
+    bool stale (std::size_t channel) const noexcept { return channel < staleStretch.size() && staleStretch[channel] != 0; }
+    // [channel] for a kept one: the speed its voices read the old stretch at so it lasts what the channel lasts now (the
+    // length it was rendered for over the one wanted; the renderer's tempo hook, Instrument::setTempoRatio), and that
+    // rendered length in seconds (a channel kept twice still plays the first one). Sized with staleStretch.
+    std::vector<double> staleSpeed, playedStretchSeconds;
+    // [channel] 1 = built anew in this build where the previous one played another stretch of its file (its new stretch is
+    // ready): its audio clips that are in progress start again there, mid-way, when this snapshot first plays (the old
+    // instrument's voices go with it). Empty = none.
+    std::vector<std::uint8_t> restretched;
 
     // Automation, preprocessed so the audio thread only does table lookups.
     // Indices into song.automations, or -1 = no automation.
     static constexpr int maxAutomations = 1024;
     std::vector<std::vector<int>> automationClips; // per automation: clips in the Playlist
+    // round 190ow (details DE-123): FL's triggered automation clips. Per automation, the clips its steps / notes on its
+    // Channel rack row start in Song mode (Pattern::autoNotes inside the Playlist's pattern clips), as clips of its own in
+    // song time: start = the note's song position, length = how long the note holds the clip, offset 0. Empty = none
+    // (every song without such steps: no work anywhere). `triggerSlot[a]` = the slot that carries automation a's value
+    // (its own, or the group's when it shares its target, issue #97); `patternTriggers` = some pattern has such steps
+    // (Pattern mode plays the current pattern's).
+    std::vector<std::vector<Clip>> triggerClips;
+    std::vector<int> triggerSlot;
+    std::vector<char> triggered; // per automation: steps / notes in some pattern (bound for Pattern mode too)
+    bool patternTriggers = false;
+    // the automation's value follows the song position: clips in the Playlist or triggered ones
+    bool positional (int a) const noexcept
+    {
+        return a >= 0 && (std::size_t) a < automationClips.size()
+               && (! automationClips[(std::size_t) a].empty() || ((std::size_t) a < triggerClips.size() && ! triggerClips[(std::size_t) a].empty()));
+    }
+    bool driven (int a) const noexcept { return positional (a) || (a >= 0 && (std::size_t) a < triggered.size() && triggered[(std::size_t) a] != 0); }
     std::vector<char> zoneAutomations;             // per automation: it has clips in the performance zone
     // round 177b: automation lanes (PlaylistTrack::lanes): the lane automations that play, and per lane the automations
     // of the same target that have clips (where one of their clips plays, it wins over the lane)
@@ -103,14 +138,25 @@ struct RackState
         float base = 0.5f;          // the target's own value
         int modulator = 0;
         float depth = 0.0f;
+        bool hosted = false;        // round 190ox: a hosted plugin's parameter (base = ModRoute::base)
     };
     std::vector<ModPlay> modRoutes;
+    // Round 190ox (modulators stage 2): per modulator, what feeds it — the follower's insert, the notes' channel (−1:
+    // none) — and the slot of an automation that drives a Macro's knob (−1: its own value). Empty without modulators.
+    struct ModFeed
+    {
+        int track = -1, channel = -1, macroSlot = -1;
+    };
+    std::vector<ModFeed> modFeeds;
+    std::vector<char> followedTracks; // per insert: a follower reads its level (empty: none)
+    bool modStateful = false;         // a follower, envelope, keytrack or velocity modulator routes somewhere
     // Several automations with clips on one target play as one (issue #97, FL's rule: docs/analise/REA_rodada177b.md):
     // the last of them holds the slot and lists them all here (ascending; empty = it plays alone); the others are
     // marked as followers: they bind nothing and compute nothing.
     std::vector<std::vector<int>> automationGroups;
     std::vector<char> automationFollowers;
     std::vector<int> channelVolumeAuto, channelPanAuto;
+    std::vector<int> channelPitchAuto; // round 190py: the automation slot of each channel's PITCH knob (−1 = none)
     // FL's Levels adjustment (round 190dz): the automation slot of each channel's pan / volume offset ([channel][param],
     // leveladjust::pan / volume; −1 = none). Mod X / Y offsets apply when the instrument is configured.
     std::vector<std::array<int, 2>> channelAdjustAuto;
@@ -128,14 +174,29 @@ struct RackState
     struct EventLane
     {
         int pattern = 0, lane = 0, slot = 0;
+        int shared = -1; // round 190om: several patterns' lanes of one target — the slot bound to it (else −1)
     };
     std::vector<EventLane> eventLanes;
+    // round 190om: the lanes (indices into eventLanes) of each target that several patterns' lanes drive, the bound slot
+    // first; the pattern whose clip started last drives the target, as in FL (before, only the last lane did)
+    std::vector<std::vector<int>> sharedLanes;
     // round 190gw: automation clips with several target links (FL's "Target links", Automation::links): each link takes
     // a slot after the event lanes whose value is the clip's own through the link's mapping formula
+    // Round 190ov (FL's demos: clips linked to several controls): a link's target that other clips drive too plays them as
+    // one, as issue #97's groups do — the clip that plays (the last one started) or else the last one that ended decides,
+    // through its own link (`link` ≥ 0) or 1:1 (−1: an automation of that one target, which then binds nothing itself).
+    struct LinkMember
+    {
+        int automation = 0, link = -1;
+        linkformula::Formula formula;
+        std::vector<float> scale;
+    };
     struct LinkSlot
     {
         int automation = 0, slot = 0;
         linkformula::Formula formula;
+        std::vector<float> scale;          // round 190ov: Automation::Link::scale
+        std::vector<LinkMember> members;   // round 190ov: empty = this link alone, from its automation's value
     };
     std::vector<LinkSlot> linkSlots;
     std::vector<std::vector<int>> patternClips; // per pattern: its clips in the Playlist, by start
@@ -204,6 +265,7 @@ struct RackState
         int channel = 0;
         OutputMode mode = OutputMode::stereo;
         std::shared_ptr<DelayLine> delay;
+        bool cue = false; // round 190nc (DL-110): a cued track to the Cue Out, at HardwareOutput::cueGain
     };
     std::vector<HwRoute> hwRoutes;
     // FL's "Bypass track latency compensation › When recording or not playing" (REA round 165f-mixer): these tracks'
@@ -217,6 +279,7 @@ struct RackState
     // count as 0 in the plan. The song itself is not changed.
     std::vector<char> lowLatencyTracks;                 // [track]
     int pdcCurrentSource = -1;                          // (round 190my: Factories::currentSource, for buildPdc)
+    bool movePdcLines = false;                          // (round 190qh: Factories::movePdcLines, for buildPdc)
     std::vector<lowlatency::SlotMask> lowLatencySlots;  // [track] bit s = slot s is bypassed
     // The latency of each bypassed slot when the plan was made ([track][slot], 0 elsewhere), for the UI.
     std::vector<std::vector<int>> lowLatencySaved;
@@ -224,6 +287,8 @@ struct RackState
     // Current latencies of instruments and effects, in the same layout as `latencies` (0 for the slots bypassed for
     // low latency).
     std::vector<int> currentLatencies() const;
+    // round 190of: currentLatencies() != known, without making the list (the engine asks 30 times a second)
+    bool latenciesDiffer (const std::vector<int>& known) const;
     void buildPdc (const RackState* previous);
 
     // Arpeggiators of channels with arpeggio on (nullptr for the others); reused across snapshots.
@@ -303,6 +368,15 @@ struct RackState
     void buildTaskGraph (const std::vector<int>& depth);
 
     void buildAutomationTables();
+    // Round 190tk (FL's automation timing, docs/analise/REA_rodada190tk.md): for a song with FL's timing
+    // (Song::flAutomationPpq), LYNX ticks per FL tick (0: LYNX's own timing) and the FL ticks at whose start a clip's value
+    // may change, as sorted, disjoint [first, last] ranges of FL tick indices (a clip's start and end, the ticks its
+    // sloped or LFO parts cross): the only FL ticks a block is cut on. Built with the automation tables.
+    double flTick = 0.0;
+    int flPpq = 0;
+    std::vector<std::pair<std::int64_t, std::int64_t>> flChangeTicks;
+    void buildFlChangeTicks (int count);
+    void buildTriggerClips (int count); // (round 190ow, DE-123)
     // The automation slots that drive `target` in a snapshot of `song` (its automations, then its pattern event
     // lanes, numbered as buildAutomationTables numbers them). REA round 146: a touched control overrides them.
     static void slotsOfTarget (const Song& song, const AutomationTarget& target, std::vector<int>& out);
@@ -390,6 +464,9 @@ struct RackState
         // Round 190my (DF-82): the mixer track FL's Current track runs on (the renderer's setCurrentSource), for the PDC
         // plan: its latency is added to that track's (−1 = none)
         int currentSource = -1;
+        // round 190qh (D2-MX9): a live engine's rebuild moves a changed PDC line to its new delay with a crossfade (an
+        // engine without an audio device — an export, a bounce — keeps making new lines: its renders stay bit for bit)
+        bool movePdcLines = false;
         // Round 190jb (FL renders with the instances that play): an export's hosted plugin channels / slots and its
         // Patchers that host plugins take the unit these return (the live engine's running one); nullptr or unset: built
         // new as usual
@@ -398,6 +475,11 @@ struct RackState
         // Round 190kx (core/AraLink.h): an audio clip channel edited in an ARA plugin takes the instrument this returns (the
         // plugin's playback renderer, engine/AraHost); nullptr or unset: its clips play through its sampler as usual
         std::function<std::shared_ptr<Instrument> (const ChannelDef&, double sampleRate)> araInstrument;
+        // Round 190un (issue #381, core/StretchDefer.h): a live engine's channel that keeps its pitch and was built with other
+        // stretch settings or at another tempo keeps its running instrument while its new stretch renders off the message
+        // thread. Asked with the channel and the song's tempo: true = deferred (keep the instrument); false = the render is
+        // ready (build it now: it reads the stretch from the cache). Unset (exports, offline renders, tests): built now.
+        std::function<bool (const ChannelDef&, double bpm)> deferStretch;
     };
 
     // Round 190gp: what the renderer's effect loop needs of each slot, worked out once per snapshot ([track][slot], one
@@ -415,6 +497,7 @@ struct RackState
         bool sends = false;         // it sends into its own buffers (Fruity Send, Patcher, Transmitter, Transporter, Equo, routed)
         bool hasMixAuto = false;    // effectMixAuto has its entry (mixAuto)
         bool tailHold = false;      // smart disable may take the effect's declared tail (a built-in with no side input)
+        bool stoppedSleep = false;  // round 190ts: a built-in that may sleep while stopped (RackRenderer::setStoppedSleep)
         int mixAuto = -1;
         float mix = 1.0f;
         int used = 0;               // the parameters its kind has (and the slot holds)
@@ -449,6 +532,19 @@ struct ClipAudio
 };
 ClipAudio renderClipAudio (const Song& song, std::size_t clipIndex, double sampleRate, const RackState::Factories& factories);
 
+// Round 190un (issue #381): the sample a sampler or audio clip channel plays as RackState::build makes it — its file, its
+// polyphonic edits, its precomputed effects and, when it keeps its pitch, its stretch to `bpm` (through the factories'
+// cache). Any thread but the audio thread. `keep` (optional) gets every intermediate copy the factories cached, so
+// they stay cached for the next build.
+std::shared_ptr<const SampleData> playedSample (const ChannelDef& channel, double bpm, const RackState::Factories& factories,
+                                               std::vector<std::shared_ptr<const SampleData>>* keep = nullptr);
+// What that stretch depends on, as text (the deferred renders' key): the file, the tempo, Time, the stretch mode and
+// pitch, the warp markers and modes, the precomputed span, the polyphonic edits.
+std::string stretchRequestKey (const ChannelDef& channel, double bpm);
+// Whether a channel's instrument may be kept while its stretch renders: a sampler or audio clip on the same file that keeps
+// its pitch with Time set now, and before kept it with Time set too or did not keep it (Auto-warp, a stretch mode chosen)
+bool stretchDeferrable (const ChannelDef& before, const ChannelDef& now) noexcept;
+
 // A channel's instrument heard alone before it is in the song (round 190bu: the Simple workflow's sound picker): the
 // notes `keys` (MIDI keys, 60 = C5) one after the other, `noteSeconds` each, then `tailSeconds` of release, at unity
 // through no mixer; then the whole is brought to `peak` (0 = left as rendered) so every sound previews at one level.
@@ -476,6 +572,29 @@ struct ProcessTimes
     std::array<std::atomic<std::uint64_t>, maxMixerTracks * maxEffectSlots> effectNs {}; // [track * maxEffectSlots + slot]
     std::atomic<std::uint64_t> audioNs { 0 };  // duration of the audio rendered while enabled
     std::atomic<std::uint64_t> wallNs { 0 };   // time the whole rack took for it
+    // Round 190of (the monitor's Longest and Spikes columns): per instrument / slot, the longest single call since the
+    // monitor last took it (exchange (0)), and the calls that took more than half of the time their own audio lasts
+    // (one plugin alone using half of the real-time budget: what makes the sound stutter), counted up
+    std::array<std::atomic<std::uint32_t>, channels> channelLongestNs {};
+    std::array<std::atomic<std::uint32_t>, maxMixerTracks * maxEffectSlots> effectLongestNs {};
+    std::array<std::atomic<std::uint32_t>, channels> channelSpikes {};
+    std::array<std::atomic<std::uint32_t>, maxMixerTracks * maxEffectSlots> effectSpikes {};
+    // one timed call of an instrument (channel = true, key = its channel) or effect slot (key = track * slots + slot):
+    // `spent` ns for `audio` ns of sound
+    void addCall (bool channel, std::size_t key, std::uint64_t spent, std::uint64_t audio) noexcept
+    {
+        if (channel ? key >= channelNs.size() : key >= effectNs.size())
+            return;
+        (channel ? channelNs[key] : effectNs[key]).fetch_add (spent, std::memory_order_relaxed);
+        auto& longest = channel ? channelLongestNs[key] : effectLongestNs[key];
+        const auto value = (std::uint32_t) std::min<std::uint64_t> (spent, 0xffffffffu);
+        auto seen = longest.load (std::memory_order_relaxed);
+        while (value > seen && ! longest.compare_exchange_weak (seen, value, std::memory_order_relaxed))
+        {
+        }
+        if (audio > 0 && spent * 2 > audio)
+            (channel ? channelSpikes[key] : effectSpikes[key]).fetch_add (1, std::memory_order_relaxed);
+    }
     // Live meters of the effects that have them (the mixing suite's gain reduction, REA round 96; LYNX Tune's pitch and
     // Facet EQ's dynamic gains, round 103; the dynamics suite's band gains and levels, round 108), always published:
     // [(track * maxEffectSlots + slot) * meterOutputs + output] = Effect::controlOutput (output) after the last block.
@@ -489,6 +608,9 @@ struct ProcessTimes
     // Round 190gp: the editors showing a slot's live meters (effectMeters) count themselves here; the renderer tells the
     // slot's effect before each block (Effect::setMetersShown), so a costly meter runs only while one is open.
     std::array<std::atomic<std::uint16_t>, (std::size_t) maxMixerTracks * maxEffectSlots> metersWanted {};
+    // Round 190ts: the editors open on a slot (a built-in's: its live displays, LFO positions, meters) count themselves
+    // here; while one is, the slot (or the Patcher holding the edited node) never sleeps while stopped.
+    std::array<std::atomic<std::uint16_t>, (std::size_t) maxMixerTracks * maxEffectSlots> editorsOpen {};
     std::array<std::atomic<float>, (std::size_t) maxMixerTracks * maxEffectSlots * 2> slotLevels {};
     // round 190lr (DL-87, Live's stereo meter after each device): the same peaks per side, [key * 2 + side], input and output
     std::array<std::atomic<float>, (std::size_t) maxMixerTracks * maxEffectSlots * 2> slotInputSides {}, slotOutputSides {};
@@ -656,11 +778,20 @@ public:
     // Round 190ih (FL's channel activity light, PLAN R4): how many blocks struck a note on the channel (any source: song,
     // pattern, typing keyboard, MIDI, Piano roll preview, arpeggiator); a change since the last look = a new note-on,
     // even one shorter than the UI's frame. Safe to read from any thread.
+    // Round 190oa (DF-29, owner decision F5; REA 190oa R1: FL's polyphony readout is the count of its voice pool's lists —
+    // generator voices kept until their release ends, audio clips, automation clips, plugin notes): the notes sounding on
+    // every channel plus the ones released whose channel still sounds (its release tail), as of the last block. Any thread.
+    int voicesSounding() const noexcept { return voicesNow.load (std::memory_order_relaxed); }
     std::uint32_t noteStrikes (int channel) const noexcept
     {
         return channel >= 0 && channel < maxChannels ? strikes[(std::size_t) channel].load (std::memory_order_relaxed) : 0u;
     }
     void setProfiling (bool on) noexcept { profiling.store (on, std::memory_order_relaxed); }
+    // Round 190ts (0.1.33 block E): the live engine's renderers only (off by default: exports, tools and tests never sleep).
+    // While the transport is stopped, the Patcher graphs of channels and inserts may put their silent built-in devices to
+    // sleep and skip themselves once all sleep (patcher::Graph::setStoppedSleep). LYNX_STOPPED_SLEEP=0 switches it off.
+    void setStoppedSleep (bool on) noexcept { stoppedSleep.store (on, std::memory_order_relaxed); }
+    bool stoppedSleepOn() const noexcept { return stoppedSleep.load (std::memory_order_relaxed); }
     bool isProfiling() const noexcept { return profiling.load (std::memory_order_relaxed); }
     const UnitTimes& unitTimes() const noexcept { return *units; }
     // Round 190gg: the slowest channel / effect call since the last take (core/Dropouts.h pack(); 0 = none). Audio thread,
@@ -720,6 +851,9 @@ public:
     // the renderer must be copied in adoptUnits too.
     void adoptGlobals (const RackRenderer& from) noexcept;
     void adoptUnits (const RackRenderer& from, const char* channels, const char* tracks) noexcept;
+    // (round 190ql) the render-ahead's renderer gets the per-channel note blocks this one makes (off the audio thread),
+    // so adoptUnits finds them on both sides; null: none. Set while neither renders (the render-ahead's lifetime).
+    void setPropsMirror (RackRenderer* mirror);
     // these automations' values (controllers: their value comes from a unit's output), or all of them (nullptr)
     void adoptAutomationValues (const RackRenderer& from, const int* automations, int count) noexcept;
     // the flagged channels' voices end now and their note state is cleared (what render-ahead played for them was dropped)
@@ -761,6 +895,8 @@ public:
     double lastWorkShare() const noexcept { return lastWorkShareValue; }
     // Blocks in which an insert effect output NaN / inf and was muted and reset (all renderers, since start; round 111)
     static std::uint64_t nonFiniteEffectBlocks() noexcept;
+    // Blocks in which a channel's instrument output NaN / inf and was muted and cut (all renderers, since start; round 190sm)
+    static std::uint64_t nonFiniteInstrumentBlocks() noexcept;
     void resetUnitTimes() noexcept;
 
     // FL's touched control wins over its playing automation while recording (REA round 146): the slots set here
@@ -771,6 +907,8 @@ public:
     // its automation until playback starts again, stopped or playing. The slots set here are released that way; the
     // renderer forgets them itself when the transport starts (and the engine its list of moved targets).
     void setReleasedSlots (const std::vector<int>& slots) noexcept;
+    // round 190oa (DL-58): Live's override — the released slots stay released when playback starts (FL: they go back)
+    void setKeepReleasedOnPlay (bool keep) noexcept { keepReleasedOnPlay.store (keep, std::memory_order_relaxed); }
     bool isSlotOverridden (int slot) const noexcept
     {
         if (slot < 0 || slot >= RackState::maxAutomations)
@@ -1032,12 +1170,36 @@ private:
     void updateAutomation (const RackState& state, double startTick) noexcept;
     void updateModulators (const RackState& state, double tick, int numSamples) noexcept; // round 177b
     double modSeconds = 0.0; // the free-running modulators' clock
+    // Round 190ox: the stateful modulators' state (envelopes, followers, the last note; audio thread), the followed
+    // inserts' last peak, and per channel the notes struck so far with the last one's key and velocity
+    static constexpr int maxStatefulModulators = 256;
+    std::array<modenv::State, maxStatefulModulators> modStates {};
+    std::array<float, maxMixerTracks> followPeak {};        // [insert]
+    std::array<std::uint32_t, maxChannels> notesStruck {};
+    std::array<std::uint8_t, maxChannels> lastNoteKey {};
+    std::array<float, maxChannels> lastNoteVelocity {};
+    void noteStruck (int channel, int key, float velocity) noexcept
+    {
+        if (channel >= 0 && channel < maxChannels)
+        {
+            ++notesStruck[(std::size_t) channel];
+            lastNoteKey[(std::size_t) channel] = (std::uint8_t) std::clamp (key, 0, 127);
+            lastNoteVelocity[(std::size_t) channel] = velocity;
+        }
+    }
     // ticks from `tick` to the next pattern event (or pattern clip edge) that changes a lane's value; +inf if none
     static double ticksToNextEvent (const RackState& state, double tick) noexcept;
+    // round 190tk (FL's automation timing): LYNX ticks per FL tick for a song (0 = LYNX's own timing); the FL tick of a
+    // sample; how many samples to FL's next tick, and to the next FL tick where an automation value may change
+    static double flAutomationTicks (const Song& song) noexcept;
+    static int flAutomationCuts() noexcept; // LYNX_AUTOTIME_CUTS: 1 = at value changes (default), 2 = every FL tick, 0 = none
+    static double flTickOf (double tick, double tps, double flT) noexcept;
+    static int samplesToFlTick (double tick, double tps, double flT) noexcept;
     // bindings from this automation slot on (andLive: and those of live controllers, the links)
     void applyPluginParams (const RackState& state, int firstSlot, bool andLive = false) noexcept;
     void applyPluginParam (const RackState& state, std::size_t index, int firstSlot, bool andLive) noexcept; // (one binding)
     void applyOrDeferParams (const RackState& state, int firstSlot, bool andLive) noexcept;               // (round 190kz)
+    bool updatePatternTriggers (const RackState& state, double startTick) noexcept; // (round 190ow, DE-123)
     // Round 190jg (sample-accurate automation): the automation's changes inside this chunk for hosted CLAP / VST3
     // plugins (Instrument / Effect::setParameterAt), after the chunk's values. Clip automation and lanes (not pattern
     // events: a chunk already ends at each of those). Checked every timedStep samples of the export grid (a ramp moves
@@ -1049,6 +1211,7 @@ private:
     PieceValue<double> compensateTick { -1.0 };          // the song position of this block's automation (song mode), −1 = none
     PieceValue<double> compensateTicksPerSample { 0.0 }; // > 0: compensation on in this block
     float automated (int automation, float base) const noexcept;
+    float channelKnobCents (const RackState& state, int channel) const noexcept;
     float* trackBuffer (int track, int channel) noexcept;
     // Round 190gp (lazy-zero track buffers): an insert's buffer nobody has written in this chunk holds zeros without
     // storing them (trackUnwritten). trackBuffer — for the insert's own work and what is added into it — stores the
@@ -1062,6 +1225,11 @@ private:
     PieceValue<int> trackSamples { 0 }; // the chunk's samples (what trackBuffer zeroes)
 
     double sampleRate = 44100.0;
+    // round 190of: how long `samples` of audio last, in ns (the Plugin performance monitor's spikes)
+    std::uint64_t audioNsOf (int samples) const noexcept
+    {
+        return samples > 0 && sampleRate > 0.0 ? (std::uint64_t) ((double) samples / sampleRate * 1.0e9) : 0;
+    }
     double bpm = 120.0;
     double ownBpm = 120.0;
     double tempoOverride = 0.0;
@@ -1069,6 +1237,7 @@ private:
     bool wasPlaying = false;
     double expectedTick = -1.0; // where the next block should start, to detect jumps
     bool resumeAudio = false;
+    bool resumeRestretched = false; // (round 190un: a new snapshot's restretched channels' clips start again mid-way)
     bool chaseNotes = false; // this block starts playback: notes crossing the position play (setTransportOptions)
     bool snapshotChanged = false;
     PlayMode lastPlayMode = PlayMode::pattern;
@@ -1154,7 +1323,56 @@ private:
         int k = 0, n = 0;   // the next step, the slide's length (FL ticks)
     };
     std::array<SlideTicks, maxChannels> slideTicks {};
+    // FL's slide notes move the note properties too (issue #236, round 190od; Song::slideNoteProps): each sounding key's
+    // velocity, pan and Mod X / Y as the channel's voices have them now (set at note on, moved by slides), and a slide in
+    // progress — the keys it moves, where they started and where they go — stepped on the slide's FL ticks
+    struct NoteProps
+    {
+        float velocity = 0.78125f, pan = 0.0f, modX = 0.5f, modY = 0.5f;
+        float cents = 0.0f; // (round 190pi) the note's own cents as its voice started (a chord slide's interval)
+        std::int8_t colour = 0; // (round 190pi) its colour: a slide note moves the notes of its own colour only
+    };
+    struct PropSlide
+    {
+        static constexpr int maxKeys = 16;
+        int count = 0; // keys it moves (0: none in progress)
+        std::array<std::uint8_t, maxKeys> keys {};
+        std::array<NoteProps, maxKeys> from {};
+        NoteProps to;
+        int steps = 0; // FL ticks (n): steps 0…n, the last one at the slide's end
+        // (round 190pi) its own ticks: where it started (song ticks) and the next step — a pitch slide that starts while
+        // it runs (an arpeggiator's Slide step) has its own schedule (SlideTicks) and no longer stops this one
+        double start = 0.0;
+        int k = 0;
+        bool flLaw = false; // an FL native generator: the level moves linearly in FL's volume (InitLevels.Vol), not in velocity
+    };
+    // Round 190ql (perf 8): one block per channel the songs use (the keys' properties and the slide in progress), made
+    // where the channel buffers are made (prepare, reserveFor, buffersFor's own growth: never in an audio callback) — no
+    // longer maxChannels × 128 at every prepare (3.6 MB per renderer, twice with the render-ahead's). A channel without
+    // its block has none, as a channel past the old vectors' end; process() renders only channels its buffers cover.
+    struct ChannelProps
+    {
+        std::array<NoteProps, 128> notes {};
+        PropSlide slide {};
+    };
+    std::array<std::atomic<ChannelProps*>, maxChannels> channelProps {};
+    std::vector<std::unique_ptr<ChannelProps>> ownedProps; // [channel], channels 0 … propsCount − 1 (under bufferLock)
+    std::atomic<int> propsCount { 0 };
+    RackRenderer* propsMirror = nullptr; // the render-ahead's renderer: gets each block this one makes (adoptUnits copies)
+    void ensureProps (int channels);     // (under bufferLock)
+    ChannelProps* propsOf (std::size_t channel) const noexcept
+    {
+        return channel < (std::size_t) maxChannels ? channelProps[channel].load (std::memory_order_acquire) : nullptr;
+    }
+    // (`only`: the keys it moves — round 190pi, the slide note's colour —; null: every held key)
+    void startPropSlide (int channel, const NoteEvent& slide, int flTicks, bool flLaw, const NoteMask* only = nullptr) noexcept;
+    void stepPropSlide (Instrument& instrument, int channel, int step) noexcept;
     std::array<NoteMask, maxChannels> publishedNotes {};     // what soundingKeys holds (stored only on a change)
+    std::atomic<bool> keepReleasedOnPlay { false };         // (round 190oa, DL-58)
+    // round 190oa (DF-29): per channel, the notes released since the channel last fell silent (their voices still
+    // release; renderChannel zeroes it once the channel is idle / below −100 dB), and the block's total
+    std::array<std::uint16_t, maxChannels> releasingVoices {};
+    std::atomic<int> voicesNow { 0 };
     int publishedTop = 0;                                   // channels past it have nothing published
     void publishSoundingKeys (int channels) noexcept;
     std::array<VoiceOrder, maxChannels> voiceOrders {};      // sounding notes in order, for the channels' Max polyphony
@@ -1181,6 +1399,27 @@ private:
     // where playback started (or jumped: a seek, the loop), not from each block's start, so the values change at the
     // same samples whatever the audio device's block size; an export (blocks of 512 from its start) is unchanged
     std::int64_t gridSample = 0;   // (audio thread) samples played since the start or the last jump
+    // Round 190tk: FL's tick starts from the grid's origin (FLEngine 0xd0ece0: a running double sum of samples per tick,
+    // rint (half to even) of it is the sample where each tick starts). Exact while the tempo stands still and the origin
+    // is on an FL tick; otherwise the FL tick of a position is its nearest sample's (flTickOf). Audio thread.
+    struct FlTickClock
+    {
+        bool exact = false;
+        std::int64_t origin = 0; // the FL tick that starts at grid sample 0
+        double spt = 0.0, bpm = 0.0;
+        std::int64_t last = -1;  // the highest relative tick computed, its sum in acc
+        double acc = 0.0;
+        std::array<std::int64_t, 1024> starts {}; // [j % 1024]: where relative tick j starts (the last 1024 ticks)
+        std::int64_t start (std::int64_t j) noexcept;  // the grid sample where FL tick origin + j starts (j >= 0)
+        std::int64_t tickAt (std::int64_t pos) noexcept; // the FL tick (absolute) grid sample `pos` is in
+    } flClock;
+    // the FL tick of a piece (exact on the grid; else from its song position), and the samples from it to FL tick `to`
+    std::int64_t flTickOfPiece (const RackState& state, double tick, std::int64_t gridPos, double tps) noexcept;
+    int samplesToFlTickAt (const RackState& state, double tick, std::int64_t gridPos, double tps, std::int64_t to) noexcept;
+    int samplesToFlCut (const RackState& state, double tick, std::int64_t gridPos, double tps, int mode) noexcept;
+    bool flCutStartsAt (const RackState& state, double tick, std::int64_t gridPos, double tps, int mode) noexcept;
+    static bool flTicksGrid() noexcept;
+    bool flInRange (const RackState& state, double tick, std::int64_t gridPos, double tps) noexcept;
     std::int64_t pieceStart = 0;   // where the current piece began (on that count): a block's end may cut it
     double gridNextTick = -1.0;    // the tick the next block starts at when nothing jumps; < 0: not playing
     bool routesLiveNotes (const RackState& state, int channel) const noexcept;
@@ -1250,6 +1489,8 @@ private:
     bool runTaskGraph (const RackState& state, bool playing, int channels, int numSamples, MeterBank* meters) noexcept;
     void sumChannelsInto (const RackState& state, int track, int channels, int n) noexcept;
     std::atomic<bool> profiling { false };
+    std::atomic<bool> stoppedSleep { false }; // round 190ts (setStoppedSleep)
+    bool sleepNow() const noexcept { return ! chunkPlaying && stoppedSleep.load (std::memory_order_relaxed); }
     std::unique_ptr<UnitTimes> ownUnits = std::make_unique<UnitTimes>();
     std::unique_ptr<ProcessTimes> ownTimes = std::make_unique<ProcessTimes>();
     UnitTimes* units = ownUnits.get();
@@ -1259,8 +1500,24 @@ private:
     {
         const Effect* effect = nullptr;
         int silentSamples = 0;
+        std::uint32_t stop = 0; // round 190ts: the stop its stopped-sleep count belongs to (stopSerial)
     };
+    std::uint32_t stopSerial = 0; // round 190ts: +1 at each stop (a slot's stopped-sleep count starts again)
+    bool sleptLast = false;
     std::vector<SmartDisableState> smartDisable; // [track * maxEffectSlots + slot]
+    // Round 190qh (D2-MX9): an effect slot switched off or on while the audio runs crossfades between its input and its
+    // output over switchFade samples (Pdc.h switchFadeSamples: no click) instead of stepping. `gain` is where the slot is
+    // (1 = on); a slot first seen here (a new renderer, an export, another effect in the slot) starts where it is.
+    // A slot switched on waits first for its effect's latency (`hold`): until then the effect's output is what it held
+    // from before (or nothing), and the delay compensation of the other paths waits the same time (DelayLine's move).
+    struct SlotFade
+    {
+        const Effect* effect = nullptr;
+        float gain = 1.0f, target = 1.0f;
+        int hold = 0;
+    };
+    std::vector<SlotFade> slotFades; // [track * maxEffectSlots + slot]
+    int switchFade = 141;
 
     struct TrackEqState
     {
@@ -1271,6 +1528,8 @@ private:
     std::vector<TrackEqState> trackEqs; // built-in EQ of each track
     PieceValue<double> chunkTick { 0.0 };   // start of the block (for the global LFOs)
     PieceValue<bool> chunkPlaying { false }; // the song plays during the block (effects that follow the transport)
+    // issue #356 (round 190te, core/LatencyTransport.h): this chunk tells each effect slot the position of its own audio
+    PieceValue<bool> latencyTransport { false };
     PieceValue<bool> pdcBypassNow { false }; // the "When recording or not playing" tracks skip their PDC delays this chunk
     bool pdcBypassBefore = false;       // ... and did in the previous chunk (back to compensated: their lines are emptied)
     void applyTrackEq (const MixerTrack& track, int t, bool bypassed, float* l, float* r, int n) noexcept;

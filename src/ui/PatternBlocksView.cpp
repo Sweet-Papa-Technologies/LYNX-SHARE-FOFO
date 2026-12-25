@@ -22,6 +22,7 @@ PatternBlocksView::PatternBlocksView (AudioEngine& e, PlaylistComponent& p)
     setMouseClickGrabsKeyboardFocus (false);
     vBar.addListener (this);
     vBar.setAutoHide (false);
+    vBar.onWheel = [this] (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) { mouseWheelMove (e.getEventRelativeTo (this), wheel); }; // (issue #336)
     addAndMakeVisible (vBar);
 }
 
@@ -304,7 +305,7 @@ void PatternBlocksView::paint (juce::Graphics& g)
             g.setColour (current ? colour::textPrimary : colour::textSecondary);
             const auto& name = song.patterns[(std::size_t) r].name;
             textcache::drawFittedText (g, name.empty() ? juce::String (r + 1) : juce::String::fromUTF8 (name.c_str()), 10,
-                                       y, playlist.headerWidth - 16, rowHeight, juce::Justification::centredLeft, 1, 0.8f);
+                                       y, playlist.headerWidth - 16, rowHeight, juce::Justification::centredLeft, 1, 1.0f);
         }
         g.setColour (colour::border);
         g.fillRect (playlist.headerWidth - 1, area.getY(), 1, area.getHeight());
@@ -649,6 +650,12 @@ void PatternBlocksView::mouseDoubleClick (const juce::MouseEvent& e)
         if (playlist.onOpenPattern)
             playlist.onOpenPattern();
     }
+}
+
+// issue #290 (round 190sv): a touchpad pinch zooms the Playlist's time line, as Ctrl+wheel over here does
+void PatternBlocksView::mouseMagnify (const juce::MouseEvent& e, float scale)
+{
+    playlist.mouseMagnify (e.getEventRelativeTo (&playlist), scale);
 }
 
 void PatternBlocksView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)

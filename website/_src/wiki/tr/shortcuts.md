@@ -1,11 +1,11 @@
 ---
-source: 98cfcfdbfe
+source: 45d25cc16d
 ---
 ![Kısayolları yönet penceresi: her eylemin tuşlarıyla aranabilir bir liste](/assets/img/wiki/shortcuts.webp)
 
-Bunlar 0.1.26 alfadaki varsayılan tuşlardır. `Yardım › Kısayollar` (`F1`) uygulamanın içinde kısayol listesini gösterir. `Seçenekler › Kısayolları yönet...` resimdeki, tuşları değiştirdiğiniz editörü açar.
+Bunlar 0.1.33 alfadaki varsayılan tuşlardır. `Yardım › Kısayollar` (`F1`) uygulamanın içinde kısayol listesini gösterir. `Seçenekler › Kısayolları yönet...` resimdeki, tuşları değiştirdiğiniz editörü açar.
 
-> macOS'ta uygulama tuşları Mac adlarıyla gösterir: Ctrl, ⌘ olarak ve Alt, ⌥ olarak görünür.
+> macOS'ta uygulama tuşları Mac adlarıyla gösterir: Ctrl, ⌘ olarak ve Alt, ⌥ olarak görünür; menülerde, ipuçlarında, araç ipuçlarında ve arama kutularında aynı şekilde. Bir kısayolu anan metin, kendi ayarladığınız tuşları gösterir.
 
 ## Kısayol değiştirme
 
@@ -16,6 +16,16 @@ Bunlar 0.1.26 alfadaki varsayılan tuşlardır. `Yardım › Kısayollar` (`F1`)
 5. Tuşlar aynı yerde zaten kullanılıyorsa bir ileti diğer eylemin adını verir ve tuşları taşımanıza izin verir.
 
 `Kaldır` eylemin tuşlarını temizler. `Varsayılana sıfırla` bir eylemi, `Tümünü sıfırla...` hepsini geri yükler. Değişiklikleriniz ayarlar klasöründeki `keys.json` dosyasına kaydedilir (Windows'ta `%APPDATA%\LYNX`, macOS'ta `~/Library/Application Support/LYNX`, Linux'ta `~/.config/LYNX`). `keys.json'u aç` o dosyayı açar.
+
+## Sisteminizin tuttuğu tuşlar
+
+LYNX SHARE, macOS, GNOME ve KDE Plasma'nın tuşlarını sisteme bırakır. Sistem FL Studio'nun tuşlarından birini kullanıyorsa eylem başka bir tuş alır; FL Studio for Mac'in kendine ait bir tuşu varsa o tuşu. Windows, FL Studio'nun her tuşunu korur. Kendi ayarladığınız tuşlar sizin kalır ve `Kısayolları yönet`, bir eyleme sistemin tuttuğu bir tuşu vermeden önce uyarır.
+
+| Sistem | Ne değişir |
+|---|---|
+| macOS | Hızlı kuantize `⌥⌘Q` (Piano roll ve Playlist), Sesi durdur `⇧⌘H`, Çal veya duraklat `⇧⌘Space`, Geri alma geçmişi `⌥⇧⌘H`, Dışa aktar › Master `⌥⇧⌘M`. Metronom ve Piano roll'un MIDI içe aktarma komutunun tuşu yoktur. `⌘Q`, `⌘H`, `⌘M`, `⌘W`, `⌘Space` ve `⌃⌘F`, macOS'un yaptığını yapar |
+| GNOME | Browser `Shift+Alt+F8`, Dokunmatik klavye `Shift+Alt+F7`. MIDI yakalamanın tuşu yoktur |
+| KDE Plasma | `Ctrl+Shift+F4` (sonraki boş pattern, ad vermeden), `Ctrl+Shift+F12` (odaktaki dışında tüm pencereleri kapat) ve `Ctrl+Shift+Alt+L` (ayrıntı görünümü), `Ctrl+F4`, `Ctrl+F12` ve `Ctrl+Alt+L` yerine geçer |
 
 ## Transport ve kayıt
 
@@ -42,11 +52,11 @@ Bu tuşların bazıları odaktaki bir editörde başka bir şey yapar. Piano Rol
 
 | Tuş | Ne yapar |
 |---|---|
-| `Ctrl+N` | Yeni proje |
+| `Ctrl+N` | Pattern yerleşiminde yeni sürüm kaydet (FL Studio'daki gibi); Klip başlatma ve Basit yerleşimlerde yeni proje |
 | `Ctrl+O` | Proje aç |
 | `Ctrl+S` | Kaydet |
 | `Ctrl+Shift+S` | Farklı kaydet |
-| `Ctrl+Alt+S` | Yeni sürüm kaydet |
+| `Ctrl+Alt+S` | Yeni sürüm kaydet (her yerleşimde) |
 | `Ctrl+R` | Ses dışa aktar |
 | `Ctrl+Shift+R` | MP3 dosyası dışa aktar |
 | `Ctrl+Shift+M` | MIDI dosyası dışa aktar |
@@ -55,6 +65,7 @@ Bu tuşların bazıları odaktaki bir editörde başka bir şey yapar. Piano Rol
 | `Ctrl+Y` veya `Ctrl+Shift+Z` | Yinele |
 | `Ctrl+Alt+H` | Geri alma geçmişi |
 | `Ctrl+F` | Browser'da ara |
+| `Alt+F4` | Önce değişiklikleri kaydetmeyi sorarak çıkar (FL Studio'nun Close FL Studio komutu). Bir eklenti veya araç penceresinde o pencereyi kapatır |
 
 ## Pencereler
 
@@ -118,7 +129,7 @@ Bu tuşlar yalnızca Klip başlatma iş akışında çalışır.
 | `Alt+C` | Seçili kanalları klonla |
 | `Alt+Del` | Seçili kanalları sil |
 | `Alt+G` | Seçili kanalları grupla |
-| `Ctrl+L` | Seçili kanalları boş Mixer insert'lerine gönder |
+| `Ctrl+L` | Boş mikser kanalına yönlendir (seçili kanallar boş Mixer insert'leri alır) |
 | `Ctrl+K` | Step grafik şeritlerini aç veya kapat |
 | `1` - `0` | 1 ile 10 arası kanalları sustur veya seslerini aç |
 | `Ctrl+1` - `Ctrl+0` | 1 ile 10 arası kanalları solo yap |
@@ -136,17 +147,18 @@ Bu tuşlar yalnızca Klip başlatma iş akışında çalışır.
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Kopyala, kes, yapıştır |
 | `Ctrl+B` | Çoğalt |
 | `Del` | Seçimi sil |
-| `Up` / `Down` | Seçimi bir yarım ses taşı |
+| `Shift+Up` / `Shift+Down` | Seçimi bir yarım ses taşı |
 | `Ctrl+Up` / `Ctrl+Down` | Seçimi bir oktav taşı |
-| `Left` / `Right` | Seçimi bir grid step'i taşı |
+| `Shift+Left` / `Shift+Right` | Seçimi bir grid step'i taşı |
+| `Up` / `Down` / `Left` / `Right` | Görünümü kaydır. LYNX ekstrası `Ok tuşları seçimi Shift olmadan taşır (LYNX)` açıkken ve Klip başlatma ile Basit yerleşimlerde seçimi taşırlar |
 | `Ctrl+Shift+Left` / `Ctrl+Shift+Right` | Notaları ölçü içinde döndür |
 | `Backspace` | Snap'i kapat veya aç |
-| `Ctrl+Q` | Hızlı kuantize (başlangıçlar ve uzunluklar) |
+| `Ctrl+Q` | Hızlı kuantize (başlangıçlar ve uzunluklar). macOS'ta `⌥⌘Q` |
 | `Shift+Q` | Başlangıçları kuantize et |
 | `Ctrl+U` | Grid'e göre doğra |
 | `Ctrl+G` | Bitişik notaları birleştir |
 | `Ctrl+L` | Legato |
-| `Shift+D` | Notaları grid'e kısalt |
+| `Shift+D` | Uzunlukları at: notalar uzunluklarını kaybeder (FL'nin adım notaları, hap şeklinde çizilir) |
 | `Ctrl+P` | Seçim için porta'yı aç veya kapat |
 | `Alt+M` / `Shift+Alt+M` | Seçimi sustur, sesini aç |
 | `Alt+V` | Hayalet notaları aç veya kapat |
@@ -198,6 +210,8 @@ Her tuş Piano Roll'da bir nota aracının iletişim kutusunu açar.
 | `Shift+Del` | Seçili klipleri sil ve boşlukları kapat |
 | `Shift+Left` / `Shift+Right` | Seçili klipleri bir snap adımı sola, sağa kaydır |
 | `Shift+Up` / `Shift+Down` | Seçili klipleri bir iz yukarı, aşağı kaydır |
+| `Up` / `Down` | Görünümü bir iz yukarı, aşağı kaydır |
+| `Alt+Up` / `Alt+Down` | Seçili izleri yukarı, aşağı taşı (hiç iz seçili değilse görünümü kaydırır) |
 | `Alt+Left` / `Alt+Right` | Seçili klipleri snap olmadan ince bir adımla sola, sağa it. `Shift+Alt` aynısını yapar |
 | `Ctrl+D` | Klip ve zaman seçimini kaldır |
 | `Shift+I` | Seçimi ters çevir |
@@ -211,11 +225,12 @@ Her tuş Piano Roll'da bir nota aracının iletişim kutusunu açar.
 | `Ctrl+Shift+G` | Benzer pattern kliplerini birleştir |
 | `Ctrl+Alt+G` | Otomasyon kliplerini birleştir |
 | `Ctrl+Shift+B` | Seçili Playlist izlerini klonla |
-| `Ctrl+Q` | Kliplerin başlangıçlarını kuantize et |
+| `Ctrl+Q` | Kliplerin başlangıçlarını kuantize et. macOS'ta `⌥⌘Q` |
 | `7` / `8` | Seçili ses kliplerinin pitch'ini bir yarım ses aşağı, yukarı al |
 | `9` | Seçili ses kliplerini ters çevir |
 | `Ctrl+Ins` / `Ctrl+Del` | Zaman seçiminin uzunluğunu tüm izlere ekle, tüm izlerden kaldır |
 | `Ctrl+Alt+Ins` | Klipleri dilimle ve boşluk ekle |
+| `Ins` | Farenin altındaki klibi en yakın grid çizgisinden dilimle |
 | `Ctrl+Alt+Home` | Klipleri soldan yeniden boyutlandırma, açık veya kapalı |
 | `Ctrl+Left` / `Ctrl+Right` | Önceki, sonraki zamanı seç |
 | `Ctrl+Enter` | Seçimin çevresindeki zamanı seç |
@@ -239,12 +254,13 @@ Her tuş Piano Roll'da bir nota aracının iletişim kutusunu açar.
 | `F2` | Seçili insert'i yeniden adlandır ve renklendir |
 | `S` | Seçili insert'leri solo yap |
 | `Alt+S` | Seçili insert'leri, onları besleyen insert'lerle birlikte solo yap |
-| `Ctrl+L` | Seçili kanalları seçili insert'e bağla |
-| `Ctrl+Shift+L` | Seçili kanalları seçili olandan başlayarak insert'lere bağla |
+| `Ctrl+L` | Seçili kanalları bu mixer kanalına yönlendir (seçili insert) |
+| `Ctrl+Shift+L` | Seçili kanalları bu mixer kanalından başlayarak yönlendir (seçili insert) |
 | `Alt+L` | Seçili insert'e bağlı kanalları seç |
 | `Del` | Seçili insert'leri sil. LYNX SHARE önce sorar |
 | `Ctrl+E` | Ses editörünü aç |
 | `Shift+E` | Ses editörünü aç ve kaydet |
+| `Ctrl+Shift+S` | Seçili insert'in durumunu farklı kaydet... (bir mikser kanalı durumu; mikser dışında Farklı kaydet) |
 | `Alt+R` | Kayda hazır insert'leri wave dosyalarına render et |
 | `Shift+Alt+R` | Seçili insert'leri wave dosyalarına render et |
 
@@ -257,7 +273,9 @@ Her tuş Piano Roll'da bir nota aracının iletişim kutusunu açar.
 | `Enter` | Dosyayı seçili kanala yükle |
 | `Left` | Klasörü kapat ya da üst klasöre git |
 | `Right` | Klasörü aç |
-| `F2` | Seçili plugin'i yeniden adlandır (Plugin veritabanı) |
+| `F2` / `Shift+F3` | Önceki arama eşleşmesi |
+| `F3` | Sonraki arama eşleşmesi |
+| `Ctrl+Up` | Bütün klasörleri kapat |
 
 ## Bilmekte fayda var
 

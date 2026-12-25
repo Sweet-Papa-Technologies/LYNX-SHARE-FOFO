@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![Okno Nagrywanie pyta, co nagrywać: audio, nuty i automatykę, wszystko albo audio do edytora audio](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ Przycisk nagrywania w transporcie albo klawisz `R` włącza nagrywanie. Za pierw
 1. Otwórz `Opcje › Ustawienia audio...` i wybierz urządzenie wejściowe.
 2. Otwórz [Mixer](/wiki/mixer/) (`F9`) i zaznacz pusty insert.
 3. Kliknij pole wejścia nad slotami efektów insertu i wybierz wejście. Pary stereo są na początku, pojedyncze kanały są oznaczone `(mono)`.
-4. Kliknij przycisk uzbrojenia nagrywania obok pola wejścia.
+4. Kliknij przycisk uzbrojenia nagrywania obok pola wejścia albo kropkę w rzędzie ikon pod paskiem insertu.
 5. Naciśnij `R` i wybierz `Audio do Playlisty jako klip audio`.
 6. Naciśnij odtwarzanie, jeśli samo się nie zaczęło, i graj.
 7. Naciśnij stop. Ujęcie to klip audio na Playliście.
 
 `Shift+R` robi kroki od 4 do 6 jednym klawiszem: uzbraja zaznaczony insert, nagrywa tylko audio i uruchamia odtwarzanie. Naciśnij go ponownie, żeby zatrzymać.
+
+Uzbrojony insert nie potrzebuje wejścia. Bez niego nagrywa audio kierowane do niego (sample, instrumenty, inne inserty) w punkcie wybranym w menu pola wejścia, domyślnie `Po EQ`, więc możesz zgrać insert do klipu, słuchając go. Gdy ma też wejście, nagranie zawiera wejście i kierowane audio razem, jak w FL Studio.
 
 Gdy wybierasz wejście dla insertu, który nagrywa więcej niż to wejście (nagrywane są też inne kanały wysyłające do niego), LYNX SHARE pyta, tak jak FL Studio, czy przełączyć na `Tylko wejście zewnętrzne`. Odpowiedz `Tak`, aby nagrać samo wejście na tym insercie.
 
@@ -81,13 +83,13 @@ Opcje są w `Opcje › Nagrywanie` i w menu prawego przycisku przycisku nagrywan
 
 `Niska latencja podczas nagrywania` jest w menu prawego przycisku myszy przy przycisku nagrywania i w menu inserta Mixera w sekcji `Nagrywanie na dysk`. Domyślnie jest wyłączone. Gdy insert z wejściem jest uzbrojony albo jego monitoring ma wartość `Wł.`, efekty dodające latencję na drodze do Master są omijane. Zmienia to tylko to, co słyszysz: insert zachowuje wszystkie swoje efekty, gdy ujęcie jest pobierane po nich, na przykład przez `Po efektach`. Efekty wracają, gdy insert przestaje być uzbrojony.
 
-`Kompensacja opóźnienia` jest w tym samym menu `Nagrywanie na dysk` i jest domyślnie włączone, jak w FL Studio. Przesuwa każde ujęcie wstecz o czas podróży w obie strony urządzenia audio, wartość `Precyzyjna korekta (próbki)` z ustawień audio i kompensację opóźnienia pluginów. Wyłącz je, aby zachować ujęcia tam, gdzie zostały nagrane.
+`Wyrównuj nagrania do opóźnienia audio` (FL Studio: Latency compensation) jest w tym samym menu `Nagrywanie na dysk` i jest domyślnie włączone, jak w FL Studio. Przesuwa każde ujęcie wstecz o czas podróży w obie strony urządzenia audio, wartość `Precyzyjna korekta (próbki)` z ustawień audio i kompensację opóźnienia pluginów. Wyłącz je, aby zachować ujęcia tam, gdzie zostały nagrane.
 
 `Narzędzia › Anuluj nagrywanie` wyrzuca to, co zapisał bieżący przebieg nagrywania (jego nuty, automatykę i ujęcia audio) i wyłącza nagrywanie. Odtwarzanie trwa dalej, a uzbrojone inserty zostają uzbrojone.
 
 ## Nagrywanie do slotów klipów
 
-W [sposobie pracy Clip-launch](/wiki/layouts/) ujęcia mogą trafiać do siatki klipów zamiast na Playlistę, jak w Ableton Live.
+W [układzie Clip-launch](/wiki/layouts/) ujęcia mogą trafiać do siatki klipów zamiast na Playlistę, jak w Ableton Live.
 
 - Uzbrój ścieżkę jej przyciskiem uzbrojenia w Mikser sesji. Jej puste sloty pokazują wtedy okrągły przycisk nagrywania w miejscu kwadratu stop. Kliknij jeden, aby nagrywać do tego slotu.
 - `Nagrywanie sesji` pod siatką nagrywa uzbrojone ścieżki do wybranej sceny. Gdy ich klipy grają, nowe nuty są do nich dodawane (overdub).

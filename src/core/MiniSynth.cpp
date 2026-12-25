@@ -1,4 +1,6 @@
 #include "core/MiniSynth.h"
+#include "core/Utf8Path.h"
+#include "core/NativeData.h"
 #include "core/MidiControls.h" // round 190dw item 4
 #include "core/HostSlide.h"
 
@@ -108,12 +110,12 @@ std::optional<std::array<float, paramCount>> parseState (const std::vector<std::
 
 std::vector<std::uint8_t> readFileBytes (const std::string& path)
 {
-    std::ifstream in (path, std::ios::binary);
+    std::ifstream in (upath::fromUtf8 (path), std::ios::binary);
     if (! in)
     {
         auto local = path;
         std::replace (local.begin(), local.end(), '\\', '/');
-        in.open (local, std::ios::binary);
+        in.open (upath::fromUtf8 (local), std::ios::binary);
     }
     return std::vector<std::uint8_t> ((std::istreambuf_iterator<char> (in)), std::istreambuf_iterator<char>());
 }
@@ -147,8 +149,29 @@ std::shared_ptr<const Tables> buildTables (const std::vector<std::uint8_t>& byte
     }
     return T;
 }
-std::shared_ptr<const Tables> tablesFor (const std::string& path)
+// `bytes`' layout from amplitudes and phases
+std::vector<std::uint8_t> tableBytes (const std::vector<float>& amp, const std::vector<float>& phase)
 {
+    std::vector<std::uint8_t> b (8192);
+    std::memcpy (b.data(), amp.data(), 4096);
+    std::memcpy (b.data() + 4096, phase.data(), 4096);
+    return b;
+}
+// LYNX's own oscillator (core/NativeData.h)
+std::shared_ptr<const Tables> ownTables()
+{
+    static const auto t = [] {
+        std::vector<float> amp, phase;
+        nativedata::fallingSaw (amp, phase);
+        return buildTables (tableBytes (amp, phase));
+    }();
+    return t;
+}
+std::shared_ptr<const Tables> tablesFor (const std::string& saved)
+{
+    if (nativedata::isOwn (saved))
+        return ownTables();
+    const auto path = nativedata::locate (saved); // (round 190rh: FL at another place of this computer)
     static std::mutex mutex;
     static std::map<std::string, std::shared_ptr<const Tables>> cache;
     if (path.empty())
@@ -158,7 +181,10 @@ std::shared_ptr<const Tables> tablesFor (const std::string& path)
         if (const auto it = cache.find (path); it != cache.end())
             return it->second;
     }
-    auto T = buildTables (readFileBytes (path));
+    const auto bytes = readFileBytes (path);
+    if (bytes.size() < 8192) // (FL's file is not on this computer: LYNX's own oscillator; not cached, it may come back)
+        return ownTables();
+    auto T = buildTables (bytes);
     const std::lock_guard<std::mutex> lock (mutex);
     return cache.emplace (path, T).first->second;
 }
@@ -1247,6 +1273,16 @@ public:
         delete incoming.exchange (s.release());
     }
 
+    // FL's slide notes move a sounding note's Final.Pan (issue #236, round 190od). Its level stays: FL's MiniSynth takes
+    // the velocity at the note's start only (FL 2026's renders of a slide note at another velocity keep the level)
+    void voiceProperty (int key, int prop, float value) noexcept override
+    {
+        if (prop != 2 /* pan */ || ! std::isfinite (value) || key < 0 || key >= 128)
+            return;
+        notePan[key] = std::clamp (value, -1.0f, 1.0f);
+        plugin.setLevels (key, channelVol, std::clamp ((double) notePan[key] + channelPan, -1.0, 1.0));
+    }
+
     void setNextNoteExpression (float pan, float cents, bool) noexcept override
     {
         nextPan = pan;
@@ -1433,6 +1469,11 @@ private:
 } // namespace
 
 bool miniSynthStateUsable (const std::vector<std::uint8_t>& state) { return parseState (state).has_value(); }
+
+bool miniSynthDataUsable (const std::string& path)
+{
+    return ! path.empty() && ! nativedata::isOwn (path) && readFileBytes (nativedata::locate (path)).size() >= 8192;
+}
 
 bool miniSynthIsFlm (const ChannelDef& channel) noexcept
 {

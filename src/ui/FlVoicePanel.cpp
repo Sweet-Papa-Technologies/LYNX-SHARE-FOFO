@@ -1,4 +1,5 @@
 #include "ui/FlVoicePanel.h"
+#include "engine/SafeWrite.h"
 
 #include <array>
 #include <cmath>
@@ -473,7 +474,7 @@ public:
         if (clean.isEmpty() || ! envelopePresetFolder().createDirectory())
             return false;
         const auto bytes = chenv::write (current.articulators[(std::size_t) target]);
-        return envelopePresetFolder().getChildFile (clean + ".CHENV").replaceWithData (bytes.data(), bytes.size());
+        return safewrite::replaceWithData (envelopePresetFolder().getChildFile (clean + ".CHENV"), bytes.data(), bytes.size());
     }
 
 private:
@@ -502,7 +503,7 @@ private:
         l.setJustificationType (juce::Justification::centred);
         l.setFont (theme::font (theme::type::caption).withHeight (9.5f));
         l.setColour (juce::Label::textColourId, theme::colour::textSecondary);
-        l.setMinimumHorizontalScale (0.6f);
+        l.setMinimumHorizontalScale (1.0f);
         l.setBorderSize ({});
         l.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (l);

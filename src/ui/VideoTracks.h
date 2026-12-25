@@ -31,6 +31,12 @@ bool isVideoFile (const juce::File& file);
 // a file that does not exist when the video has no sound that can be read. Handed to the sample library at start-up
 // (round als190ka, issue #193: the sound of a Live set's video clips).
 juce::File soundTrackWav (const juce::File& video);
+// Round 190ud (issue #375): an M4A / AAC file the sample library hands over (engine/SampleLibrary setSoundFileDecoder),
+// decoded to a checked 32-bit float WAV in the cache (Windows: Media Foundation; Linux: the user's ffmpeg); blocking, any
+// thread. When it can't be (no ffmpeg on Linux / the file can't be decoded) a file that does not exist, and the user is
+// told once per file and session (soundFileProblem: a notice; with no ffmpeg its button shows how to install it).
+juce::File soundFileWav (const juce::File& file);
+void soundFileProblem (const juce::File& file, bool noDecoder);
 // Adds `file` as a clip at song time `songSeconds` on video track `track` (−1: the first track with room, a new
 // track when none has); one undo step. False when no decoder can read it (the user is told why).
 bool importVideo (AudioEngine& engine, const juce::File& file, double songSeconds, int track = -1);
@@ -72,6 +78,7 @@ public:
     static int contentHeight (const Song& song);
 
     void paint (juce::Graphics& g) override;
+    void visibilityChanged() override; // (round 190rn: the timer only while shown)
     void mouseDown (const juce::MouseEvent& e) override;
     void mouseDrag (const juce::MouseEvent& e) override;
     void mouseUp (const juce::MouseEvent& e) override;
@@ -79,11 +86,16 @@ public:
     void mouseExit (const juce::MouseEvent& e) override;
     void mouseDoubleClick (const juce::MouseEvent& e) override;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseMagnify (const juce::MouseEvent& e, float scale) override; // (issue #290, round 190sv: the Playlist's pinch zoom)
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void filesDropped (const juce::StringArray& files, int x, int y) override;
     ui::Hint hintAt (juce::Point<int> position) override;
 
     void refresh(); // the song changed
+
+    // Shot routes / tests (rollup 0.1.31 step 3, #193 flake): waits until every thumbnail strip asked for so far is made
+    // (they come from a background thread). False when one is still being made after `timeoutMs`.
+    static bool waitForThumbnails (int timeoutMs);
 
 private:
     void timerCallback() override;

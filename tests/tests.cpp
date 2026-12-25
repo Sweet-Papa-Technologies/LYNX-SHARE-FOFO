@@ -24,11 +24,13 @@
 
 #include "core/FlTrackMenus.h" // round 190dx
 #include "core/OneClickRec.h"
+#include "core/StretchDefer.h" // round 190un
 #include "core/TakeRecording.h"
 
 #if defined(__SSE__) || defined(_M_X64) || defined(__x86_64__) || defined(__aarch64__) || defined(_M_ARM64) // x86 SSE, or ARM64 through core/Simd.h (sse2neon)
 #include "core/FlControlMenus.h"
 #include "core/LinkFormula.h"
+#include "core/ModulatorExport.h"
 #include "core/Multilink.h"
 #include "core/Simd.h"
 #endif
@@ -102,6 +104,7 @@
 #include "core/IppCos.h"
 #include "core/Dx10.h"
 #include "core/Kepler.h"
+#include "core/NativeData.h"
 #include "core/ThreeOsc.h"
 #include "core/FlResampler.h"
 #include "core/FlKeys.h"
@@ -175,6 +178,10 @@
 #include "core/LiveRecordView.h"
 #include "core/Recorder.h"
 #include "core/KeyMap.h"
+#include "core/OsKeys.h"
+#include "core/KeyText.h"
+#include "core/NoLength.h"
+#include "core/EditorPolish.h"
 #include "core/EventPaneSplit.h" // round 190fz
 #include "core/UndoKeys.h"
 #include "core/SortOnce.h"
@@ -199,6 +206,7 @@
 #include "core/Templates.h"
 #include "flp/Flp.h"
 #include "ui/I18nData.h"
+#include "ui/I18nEnglish.h"
 #include "ui/I18nLocale.h"
 #include "core/CrashReport.h"
 #include "core/RenderAhead.h"
@@ -6415,7 +6423,12 @@ TEST (set_target_value_round_trips)
         CHECK (std::abs (s.targetValue (t) - 0.25f) < 1e-5f);
     }
 
-    CHECK (! s.setTargetValue ({ lynx::AutomationTargetKind::channelParam, 0, 0, 3 }, 0.5f)); // lives in the plugin
+    // round 190sy: the default song's first channel is LYNX's Kick, whose parameter 3 (Amp decay) lives in the channel
+    // now (core/LynxDrums.h); a parameter the Kick doesn't have (8, the Clap's Snaps) still has no value in the song
+    CHECK (s.channels[0].instrument == lynx::InstrumentKind::kick);
+    CHECK (s.setTargetValue ({ lynx::AutomationTargetKind::channelParam, 0, 0, 3 }, 0.5f));
+    CHECK (std::abs (s.targetValue ({ lynx::AutomationTargetKind::channelParam, 0, 0, 3 }) - 0.5f) < 1e-5f);
+    CHECK (! s.setTargetValue ({ lynx::AutomationTargetKind::channelParam, 0, 0, 8 }, 0.5f));
 }
 
 TEST (cut_groups_stretch_and_envelope_import)
@@ -6812,7 +6825,7 @@ std::map<std::string, std::string> sourceKeys (const std::filesystem::path& srcD
         }
 
         auto isIdent = [] (char c) { return std::isalnum ((unsigned char) c) || c == '_'; };
-        for (const std::string name : { "tr", "trc", "TR_NOOP" })
+        for (const std::string name : { "tr", "trc", "TR_NOOP", "trKeys" }) // (trKeys: issue #393)
             for (auto at = text.find (name); at != std::string::npos; at = text.find (name, at + 1))
             {
                 if ((at > 0 && isIdent (text[at - 1])) || isIdent (text[at + name.size()]))
@@ -6914,6 +6927,55 @@ TEST (translations_embedded_table_is_up_to_date)
                 std::printf ("  %s.txt changed since the last python3 tools/make_i18n.py\n", id.c_str());
         }
     CHECK (files == (int) std::size (lynx::i18n::data::tables));
+}
+
+TEST (translations_english_display_table)
+{
+    // rollup 0.1.31 step 3 (round 190ny): English shows the three styles of View › Layout style as layouts through its
+    // display table (resources/i18n/en/display.txt, embedded as ui/I18nEnglish.h); the tr() keys stay, so every key of
+    // the table is a key of the translation tables, keeps its placeholders, and the embedded copy is up to date
+    using namespace i18ntest;
+    const auto text = readFile ("resources/i18n/en/display.txt");
+    CHECK (text == std::string (lynx::i18n::data::englishDisplay));
+    if (text != std::string (lynx::i18n::data::englishDisplay))
+        std::printf ("  resources/i18n/en/display.txt changed since the last python3 tools/make_i18n.py\n");
+    std::vector<std::string> duplicates, unused;
+    const auto table = parseTable (text, duplicates);
+    const auto reference = parseTable (readFile ("resources/i18n/pt-BR.txt"), unused);
+    CHECK (duplicates.empty());
+    CHECK (table.size() >= 15);
+    const auto placeholders = [] (const std::string& s) {
+        std::multiset<std::string> out;
+        for (auto at = s.find ('{'); at != std::string::npos; at = s.find ('{', at + 1))
+            if (const auto end = s.find ('}', at); end != std::string::npos)
+                out.insert (s.substr (at, end - at + 1));
+        return out;
+    };
+    int notKeys = 0, workflow = 0;
+    for (const auto& [key, value] : table)
+    {
+        if (reference.count (key) == 0)
+        {
+            ++notKeys;
+            std::printf ("  English display key \"%s\" is not a key of the translation tables\n", key.c_str());
+        }
+        CHECK (placeholders (key) == placeholders (value));
+        workflow += value.find ("orkflow") != std::string::npos ? 1 : 0;
+    }
+    CHECK (notKeys == 0);
+    CHECK (workflow == 0);
+    CHECK (table.count ("Pattern workflow (default)") == 1 && table.at ("Pattern workflow (default)") == "Pattern layout (default)");
+    CHECK (table.count ("Clip-launch workflow") == 1 && table.at ("Clip-launch workflow") == "Clip-launch layout");
+    CHECK (table.count ("Simple workflow") == 1 && table.at ("Simple workflow") == "Simple layout");
+    // every key with "workflow" that English shows is in it
+    int missing = 0;
+    for (const auto& [key, value] : reference)
+        if (key.find ("orkflow") != std::string::npos && table.count (key) == 0)
+        {
+            ++missing;
+            std::printf ("  \"%s\" still shows \"workflow\" in English\n", key.c_str());
+        }
+    CHECK (missing == 0);
 }
 
 TEST (translations_no_value_is_a_python_dict)
@@ -7071,12 +7133,18 @@ TEST (workflow_split_pattern_by_channel)
     lynx::Clip clip;
     clip.pattern = 0;
     song.playlist = { clip };
+    // round 190qu: FL's Split by channel (checked live in FL 2026): the pattern keeps its first channel, named after it
     const auto created = lynx::splitPatternByChannel (song, 0);
-    CHECK (created == 2 && song.patterns.size() == 3);
-    CHECK (song.patterns[0].notes.size() == 4); // the original is unchanged
-    CHECK (song.patterns[1].name == "Beat - " + song.channels[0].name && song.patterns[1].notes.size() == 2);
-    CHECK (song.patterns[2].colour == 0xff112233u && song.patterns[2].notes.size() == 2 && song.patterns[2].notes[0].channel == 2);
+    CHECK (created == 1 && song.patterns.size() == 2);
+    CHECK (song.patterns[0].name == song.channels[0].name && song.patterns[0].notes.size() == 2 && song.patterns[0].notes[0].channel == 0);
+    CHECK (song.patterns[1].name == song.channels[2].name && song.patterns[1].notes.size() == 2 && song.patterns[1].notes[0].channel == 2);
     CHECK (song.playlist[0].pattern == 0);
+    // LYNX's Convert to Track-only keeps the pattern's name in the parts
+    auto other = lynx::Song::makeDefault();
+    other.patterns.resize (1);
+    other.patterns[0].name = "Beat";
+    other.patterns[0].notes = { { 0, lynx::ticksPerStep, 0, 60 }, { lynx::ticksPerStep, lynx::ticksPerStep, 2, 60 } };
+    CHECK (lynx::splitPatternByChannel (other, 0, true) == 1 && other.patterns[0].name == "Beat - " + other.channels[0].name);
     CHECK (lynx::splitPatternByChannel (song, 99) == 0);
 }
 
@@ -9634,7 +9702,7 @@ TEST (ogun_engine)
     {
         auto dry = c;
         for (int i : { 19, 29, 40, 53 })
-            CHECK (lynx::ogunSetParam (dry.pluginState, i, 0)); // chorus, delay wet, EQ band and reverb off
+            CHECK (lynx::ogunSetParam (dry.pluginState.edit(), i, 0)); // chorus, delay wet, EQ band and reverb off
         CHECK (lynx::ogunStateUsable (dry.pluginState) && lynx::ogunParam (dry.pluginState, 19) == 0);
         const auto full = std::get<0> (render (dry, 32768, 1.0f, 1.0f, true));
         const auto half = std::get<0> (render (dry, 32768, 0.5f, 0.5f, true));
@@ -10584,7 +10652,10 @@ TEST (autogun_template_channels)
         opt.autogun = true;
         opt.sgState = sgState;
         opt.tempo = 120.0; // the instrument is configured at 120 BPM
-        const auto ref = lynx::ogun::renderReference (c.pluginState, { { 0, 60, 0.75, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 6144 } }, 44100.0, 16384, opt);
+        // (round 190pi: FL's host hands a velocity-linked voice Final.Vol = Init.Vol, (11^(1.28·v) − 1)/10 — Autogun's
+        // default patch scales with the velocity in FL 2026's renders, REA_rodada190pi §3; this state links it)
+        const auto finalVol = (std::pow (11.0, 1.28 * 0.75) - 1.0) / 10.0;
+        const auto ref = lynx::ogun::renderReference (c.pluginState, { { 0, 60, 0.75, finalVol, 0.0, 0.0, 0.0, 0.0, 0.5, 6144 } }, 44100.0, 16384, opt);
         auto inst = lynx::makeInstrument (lynx::InstrumentKind::autogun);
         inst->configure (c, 120.0);
         inst->prepare (44100.0);
@@ -14732,6 +14803,66 @@ TEST (fl_plugin_db_nfo_parsing)
     CHECK (lynx::pluginFormatFromPath ("a\\b.CLAP") == lynx::ForeignPlugin::Format::clap);
 }
 
+// round 190sb: FL's plugin database kept between starts (FlPluginDbCache): what goes in comes back field for field,
+// a file whose size or time changed is not found, and a damaged or cut cache file is an empty cache
+TEST (fl_plugin_db_cache_round_trip)
+{
+    lynx::FlPluginDbEntry a;
+    a.name = "Odd\tname\\with\nbreaks";
+    a.vendor = "Vendor";
+    a.path = "C:\\VST3\\Odd.vst3";
+    a.source = "C:\\FL\\Installed\\Generators\\VST3\\Odd.fst";
+    a.format = lynx::ForeignPlugin::Format::vst3;
+    a.role = 2;
+    for (int i = 0; i < 16; ++i)
+        a.classId[(std::size_t) i] = (std::uint8_t) (0xF0 + i);
+    a.hasClassId = true;
+    lynx::FlPluginDbEntry b;
+    b.name = "Clapper";
+    b.path = "E:\\CLAP\\Clapper.clap";
+    b.format = lynx::ForeignPlugin::Format::clap;
+    b.role = 1;
+    b.clapId = "org.clapper";
+    b.vst2Id = 0xFFFFFFFFu;
+    const auto same = [] (const lynx::FlPluginDbEntry& x, const lynx::FlPluginDbEntry& y) {
+        return x.name == y.name && x.vendor == y.vendor && x.path == y.path && x.source == y.source && x.format == y.format && x.role == y.role
+            && x.classId == y.classId && x.hasClassId == y.hasClassId && x.clapId == y.clapId && x.vst2Id == y.vst2Id;
+    };
+
+    lynx::FlPluginDbCache cache;
+    const lynx::FlPluginDbFileStamp one { "C:\\FL\\Installed\\Generators\\VST3\\Odd.fst", 1234, 1700000000123 };
+    const lynx::FlPluginDbFileStamp two { "C:\\FL\\Installed\\Effects\\CLAP\\Clapper.nfo", 77, -5 };
+    const lynx::FlPluginDbFileStamp none { "C:\\FL\\Installed\\Effects\\broken.fst", 3, 9 };
+    cache.put (one, { a });
+    cache.put (two, { b, a });
+    cache.put (none, {});
+    const auto text = cache.serialise();
+    const auto back = lynx::FlPluginDbCache::parse (text);
+    CHECK (back.size() == 3);
+    const auto* got = back.find (one);
+    CHECK (got != nullptr && got->size() == 1 && same ((*got)[0], a));
+    got = back.find (two);
+    CHECK (got != nullptr && got->size() == 2 && same ((*got)[0], b) && same ((*got)[1], a));
+    got = back.find (none);
+    CHECK (got != nullptr && got->empty());
+    CHECK (back.serialise() == text);
+
+    // a changed size or time, or another file: not in the cache
+    CHECK (back.find ({ one.path, one.size + 1, one.modified }) == nullptr);
+    CHECK (back.find ({ one.path, one.size, one.modified + 1 }) == nullptr);
+    CHECK (back.find ({ "C:\\other.nfo", 1, 1 }) == nullptr);
+
+    // damaged: another header, a cut file, a bad field: nothing is used
+    CHECK (lynx::FlPluginDbCache::parse ("").size() == 0);
+    CHECK (lynx::FlPluginDbCache::parse ("LYNX FL plugin database cache 0\nend\n").size() == 0);
+    CHECK (lynx::FlPluginDbCache::parse (text.substr (0, text.size() - 4)).size() == 0);
+    CHECK (lynx::FlPluginDbCache::parse (text.substr (0, text.size() / 2)).size() == 0);
+    auto bad = text;
+    bad.replace (bad.find ("\t2\t"), 3, "\tx\t");
+    CHECK (lynx::FlPluginDbCache::parse (bad).size() == 0);
+    CHECK (lynx::FlPluginDbCache::parse (text + "F\textra\n").size() == 0);
+}
+
 TEST (fl_plugin_db_fst_parsing_and_matching)
 {
     std::vector<std::uint8_t> cid;
@@ -14943,6 +15074,7 @@ TEST (simsynth_engine)
     lynx::ChannelDef c;
     c.instrument = lynx::InstrumentKind::simsynth;
     c.pluginState = blobA;
+    c.engineRev = 1; // (round 190om: the revision before the velocity law, every note at Final.Vol 1)
     auto inst = lynx::makeInstrument (lynx::InstrumentKind::simsynth);
     inst->prepare (44100.0);
     inst->configure (c, 120.0);
@@ -15592,7 +15724,7 @@ TEST (slayer_host_levels_and_automation)
 
 TEST (slayer_and_fruity_dance_import)
 {
-    // FL Slayer plays on the exact engine when the installation's engine DLL is there (otherwise it stays unsupported);
+    // FL Slayer plays on the exact engine when the installation's engine DLL is there (otherwise on the engine with LYNX SHARE's own data);
     // Fruity Dance (a visual plugin) becomes a silent channel that keeps its state
     std::vector<std::uint8_t> slayer (4 + 28 * 4, 0), dance (40, 1);
     FlpBuilder b;
@@ -15610,7 +15742,8 @@ TEST (slayer_and_fruity_dance_import)
     CHECK (plain.channels.size() == 2u);
     if (plain.channels.size() == 2u)
     {
-        CHECK (plain.channels[0].instrument != lynx::InstrumentKind::slayer);
+        // (round 190rh: without FL's engine it plays on LYNX SHARE's own picks)
+        CHECK (plain.channels[0].instrument == lynx::InstrumentKind::slayer && plain.channels[0].samplePath == lynx::nativedata::ownPath (lynx::InstrumentKind::slayer));
         CHECK (plain.channels[1].instrument == lynx::InstrumentKind::fruitydance && plain.channels[1].pluginState == dance);
     }
     auto inst = lynx::makeInstrument (lynx::InstrumentKind::fruitydance);
@@ -16567,6 +16700,7 @@ TEST (flp_pattern_events_import)
 
 #include "PrefsTests.inc"
 #include "core/ProjectSafety.h"
+#include "core/DeviceLoss.h" // round 190rp
 #include "core/SearchIndex.h"
 #include "core/PluginCatalog.h"
 #include "SafetyTests118.inc"
@@ -17506,6 +17640,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Menus168zTests.inc"
 #include "Session168aTests.inc"
 #include "Live169bTests.inc"
+#include "Hotfix01313Tests.inc" // round 190rj: hotfix 0.1.31.3 (Online Sessions, PipeWire channel order)
 #include "Live169jTests.inc"
 #include "Live190ahTests.inc"
 #include "Remote190aiTests.inc"
@@ -17563,6 +17698,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Mixer168hTests.inc"
 #include "Mute53fTests.inc"
 #include "Issue32cTests.inc"
+#include "Wheel190vyTests.inc"
 #include "Drumaxx169eTests.inc"
 #include "PatternBlocks170fTests.inc"
 #include "Mixfx170bTests.inc"
@@ -17599,6 +17735,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Comp177Tests.inc"
 #include "AlsImport175aTests.inc"
 #include "Als190kaTests.inc" // round als190ka (issue #193): .als automation laws, sends, device on / off, Main devices, video clips
+#include "Als190ugTests.inc" // round 190ug: MIDI clip envelopes as pattern events (and back), Create Follow Action Chain
 #include "AlsColours190igTests.inc" // round 190ig (CL-6): Live's colour table for .als imports in the Clip-launch layout
 #include "FlmImport182cTests.inc"
 #include "FlmEngines190uTests.inc"
@@ -17644,16 +17781,23 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Meld190koTests.inc" // round 190ko: Meld → Braid, Spectral Time → Timeprism, Spectral Resonator → Harmonia (uses als190cf::)
 #include "AlsDevices190ekTests.inc"
 #include "Tetra190hsTests.inc" // round 190hs
+#include "LynxModel190niTests.inc" // round 190ni
+#include "LynxModel190nlTests.inc" // round 190nl
+#include "LynxModel190nmTests.inc" // round 190nm
+#include "LynxModel190nnTests.inc" // round 190nn
 #include "Tetra190ixTests.inc" // round 190ix
 #include "Helix190jaTests.inc" // round 190ja
 #include "Helix190miTests.inc" // round 190mi
 #include "Helix190mlTests.inc" // round 190ml
 #include "Helix190mtTests.inc" // round 190mt
+#include "Helix190ocTests.inc" // round 190oc: Helix round 4 (grain / spectral unison, reverse grains)
 #include "AlsDevices190fmTests.inc"
 #include "Merge180cTests.inc"
 #include "Slicer180cTests.inc"
 #include "Slicer190fTests.inc"
 #include "Issue160Tests.inc"
+#include "Issue353Tests.inc"
+#include "AudioEdit190stTests.inc"
 #include "Issue159Tests.inc"
 #include "Issue165Tests.inc"
 #include "Bugs190gyTests.inc"
@@ -17680,6 +17824,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Lfo177bTests.inc"
 #include "Curves190bwTests.inc"
 #include "Mod177bTests.inc"
+#include "Mod190oxTests.inc" // round 190ox: modulators stage 2
 #include "UiFont179aTests.inc"
 #include "Multilink177bTests.inc"
 #include "Issue97Tests.inc"
@@ -17690,6 +17835,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "LayoutStyle184aTests.inc"
 #include "Rack116Tests.inc"
 #include "Issue116DetachedTests.inc"
+#include "Issue282TrialMarkTests.inc" // round 190qs: issue #282, FL's trial mark and the FL generators' round trip
 #include "Trial187bTests.inc"
 #include "ProjectKey184aTests.inc"
 #include "KeyGuess184aTests.inc"
@@ -17738,11 +17884,16 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Slicex190ajTests.inc"
 #include "Slicex190hgTests.inc"
 #include "Slicex190hzTests.inc"
+#include "Parity190tiTests.inc" // round 190ti: Slicex master / channel pitch automation, the Playlist's key markers
+#include "Presets190tnTests.inc" // round 190tn (issue #363): LYNX's own banks for FL's native effects
 #include "ScaleSnap190anTests.inc"
 #include "TruePeak190amTests.inc"
 #include "Loudness190amTests.inc"
 #include "UsedOnly190amTests.inc"
 #include "Extras190amTests.inc"
+#include "Extras190qkTests.inc" // round 190qk: the extras on by default, the user-set list
+#include "Extras190roTests.inc" // round 190ro: Clip-launch strips on (the .flp export unchanged), one-row picks into .als
+#include "PlaylistView190soTests.inc" // round 190so: pinned tracks, mixer rows, wide meters, marker keys, FL's Playlist digits
 #include "Workflow190iuTests.inc" // round 190iu: issues #186 and #191
 #include "Reload190aoTests.inc"
 #include "Pin190aoTests.inc"
@@ -17789,6 +17940,8 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "SimpleGate190dgTests.inc"
 #include "SimpleNext190dsTests.inc"
 #include "FirstSongTour190dvTests.inc"
+#include "Onboarding190npTests.inc" // round 190np: first-run onboarding (core/Onboarding.h)
+#include "Offline190nxTests.inc" // round 190nx: offline mode (core/Offline.h)
 #include "SimplePads190foTests.inc"
 #include "Rollup027Tests.inc"
 #include "Edison190cdTests.inc"
@@ -17863,6 +18016,10 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Parity190lnTests.inc" // round 190ln: Eiosis AirEQ / Slate Infinity EQ translated onto Facet EQ in physical units
 #include "Parity190lnKhsTests.inc" // round 190ln: Kilohearts states (kHs snapins, Faturator, Disperser) on LYNX stand-ins
 #include "Parity190nbKhsTests.inc" // round 190nb: Kilohearts laws on Effector (Ring Mod, Reverser, Resonator, Phase Distortion, Shaper) + measured maps
+#include "Parity190nhKhsTests.inc" // round 190nh: Kilohearts part 2 (Comb Filter, Chorus, Trance Gate, Phaser, Distortion, Bitcrush, Frequency Shifter, Ensemble)
+#include "Parity190ocKhsTests.inc" // round 190oc: Kilohearts Nonlinear Filter
+#include "Parity190pyKhsTests.inc" // round 190py: Kilohearts Flanger and Dual Delay on Effector
+#include "Parity190qzKhsTests.inc" // round 190qz: Kilohearts Ring Mod 2× path, Formant Filter, Delay, Clipper on Effector
 #include "Parity190kwR2Tests.inc" // round 190kw: Pro-R 2 → LuxeVerb Space, the Space engine's revision 1 (recovered laws)
 #include "Parity190lpR2Tests.inc" // round 190lp: Pro-R 2 → LuxeVerb Space revision 1, the reference's fixed early taps (after Parity190kwR2: its helpers)
 #include "Parity190mgC4Tests.inc" // round 190mg: Prism's hidden C4 law (REA of the Waves C4), C4 on it
@@ -17895,6 +18052,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "StemPass190gjTests.inc"
 #include "Small190ghTests.inc"
 #include "GoBack190hlTests.inc"
+#include "Beta190vrTests.inc"
 #include "Link190glTests.inc"
 #include "SynthLanes190gpTests.inc"
 #include "SchedIndex190gpTests.inc"
@@ -17902,6 +18060,9 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "ApexMeter190gpTests.inc"
 #include "Toolchain190gtTests.inc"
 #include "RenderAhead190gqTests.inc"
+#include "Morphine399_190vdTests.inc" // round 190vd (issue #399): Morphine chords (FL mono presets), notes deleted while they play
+#include "Diptych190vkTests.inc" // round 190vk (issue #398): Diptych, the dimension chorus (core/Diptych.h)
+#include "Ui034_190vmTests.inc" // round 190vm: #399, a native's preset changed while its notes sound
 #include "EvPane190fzTests.inc"
 #include "U190heLinkTests.inc" // round 190he (issue #152 item 2: linkable LYNX instruments, knobs that follow links)
 #include "PluginDrop190hfTests.inc" // issue #152 point 6: plugins dropped on the tracks (FL and Live layouts)
@@ -17914,6 +18075,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "UserFix190ibTests.inc" // round 190ib: issues #165 (SoundFont same-step slide), #170, #181, #182, #183
 #include "LiveRack190hrTests.inc" // round 190hr: Live Racks finish (Group / Ungroup of an instrument, .adg presets)
 #include "Formats190iiTests.inc" // round 190ii (issue #149): .dwp / .dwb / .gig / NCW / Kontakt detection
+#include "Formats190sxTests.inc" // round 190sx (issue #149): SoundFont → DirectWave, .gig release / switches / compression, Kontakt
 #include "Simple190jcTests.inc" // round 190jc: the Simple layout's BandLab / FLM look (design190ia slices 5, 14, 15, 22, 24)
 #include "Rollup030Tests.inc" // round 190il: semantic interactions of the 0.1.30 rollup (keep last)
 #include "Bug190ieTests.inc" // round 190ie (issue #185: tempo automation through the basic Delay)
@@ -17929,6 +18091,9 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Warp190ikTests.inc" // round 190ik: Complex Pro, granular Texture, the pitch-aware Beats detector
 #include "Details190imTests.inc" // round 190im: activity meter reader, deactivated grid clips, Live keys 0 / Ctrl+E
 #include "Toolbar190ivTests.inc" // round 190iv: the toolbar per layout style (Simple capsules, Live control bar)
+#include "Toolbar190qgTests.inc" // round 190qg: nothing hidden silently, FL's single line, the Grouped look
+#include "Custom190ssTests.inc" // round 190ss: toolbar presets, pinned actions, working time, widths by hand, track header elements
+#include "Menus190trTests.inc" // round 190tr: #300 the menu editor, #349 the defaults for clip fades and crossfades
 #include "MidiOutHw190jlTests.inc" // round 190jl: MIDI Out channels to hardware MIDI outputs (Discord #help)
 #include "Hosting190jgTests.inc" // round 190jg: sample-accurate automation for hosted plugins (BUILD-LIST 18)
 #include "G1menus190jeTests.inc" // round 190je: contrast floors, one state language, grid intensity, FL menus (design190ia G1, FW-S3)
@@ -17939,6 +18104,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Livefix190jdCTests.inc" // round 190jd: Mixer peak hold and Extra large list, Limiter / Maximus history
 #include "Folders190jfTests.inc" // round 190jf: B17 Playlist folders (nested groups, FL group mute / solo, Alt+drag)
 #include "DawProject190jfTests.inc" // round 190jf B22: DAWproject import / export (core/DawProject.h, core/ZipLite.h)
+#include "Iox190rmTests.inc" // round 190rm: the 0.1.32 import / export sweep (DAWproject audio formats)
 #include "Polish190jpTests.inc" // round 190jp: Theme Adjustments and colour dots, bold interface text, Simple follow-ups
 #include "LiveLook190jnTests.inc" // round 190jn: the Clip-launch layout in Live's look (the Info View key)
 #include "Playlist190jqTests.inc" // round 190jq: Playlist header width (#164), pointer click (#191), automation clip lanes (#191.3)
@@ -17947,6 +18113,7 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Pr190jvTests.inc" // round 190jv: Piano roll Scale highlighting › Automatic (FL's key guess)
 #include "PrArp190jvTests.inc" // round 190jv: FL's Piano roll arpeggiator patterns (TPRArpForm law)
 #include "Flm190jvTests.inc" // round 190jv: FL Studio Mobile racks with several instruments / an effect first (BUILD-LIST 19)
+#include "FlmExport190ogTests.inc" // round 190og: Save a copy as FL Studio Mobile project (.flm), the writer, the LYNX chunk
 #include "Spin190kbTests.inc" // round 190kb: the worker pool's waiting (statistics, tuning, bounded task-graph waits, adaptive spin)
 #include "Beat190krTests.inc" // round 190kr: the worker pool wakes only the workers a chunk's work needs; the same samples
 #include "Lighter190laTests.inc" // round 190la: timed waits without the sub-millisecond spin (platform/CvWait.h)
@@ -17985,14 +18152,19 @@ TEST (fl_low_lifter_matches_fl_engine)
 #include "Issue208Tests.inc" // round 190ma: issue #208, the graph editor's Note pitch, Shift and Repeat (FL note repeat)
 #include "Details190mfTests.inc" // round details5_190mf: FL normal meter law (Pattern default), Channel rack "+" menu cache, details pass 5
 #include "Modal190mcTests.inc" // round 190mc: the Piano roll's Chord helper (discussion #105) and Transistor Bass's program row (discussion #202)
+#include "KeyRegions190nuTests.inc" // round chord2_190nu: key regions (FL key markers), the Scale degree chord, pinned Chord helper relationships (discussion #105)
+#include "ChordKey190tyTests.inc" // round 190ty (issue #369): the Chord helper reads the key from all the chords and the scale set
 #include "Details190mkTests.inc" // round details6_190mk: Live insert marker, rack zip, details pass 6
 #include "Details190mpTests.inc" // round details7_190mp: FL Half speed, Auto name clips, Restretch all, details pass 7
 #include "Issues190mqTests.inc" // round 190mq: issues #211 / #212 / #213 (paste per layout, key-row shading, ruler double click)
 #include "core/Details190mr.h"
 #include "Details190mrTests.inc" // round details8_190mr: click-and-hold, rack Auto Select, undo / warning / layout options, details pass 8
 #include "core/Details190mv.h"
+#include "core/PluginHelp.h" // (round 190oa)
 #include "Details190mvTests.inc" // round details9_190mv: undo knob tweaks and the rest of details pass 9
 #include "Details190myTests.inc" // round details10_190my: the Current track follow-ups and details pass 10
+#include "Details190oaTests.inc" // round details11_190oa: details pass 11 (the audit's last open rows)
+#include "Details190tbTests.inc" // round 190tb: details pass for 0.1.33 (hint readouts, FL's arrow keys)
 #include "Mixer221_190ngTests.inc" // round 190ng: issue #221 (Del with only the used inserts shown)
 #include "Issues190ngTests.inc" // round 190ng: issues #215, #217, #219, #220, #222
 
@@ -18203,3 +18375,131 @@ TEST (live_playback_reactivity)
         CHECK (renderBlocks (8) > 0.01f);
     }
 }
+#include "Rack190ncTests.inc" // round 190nc (0.1.31): Live's Solo / Cue (DL-110) and the Macro Map pick (DL-95)
+#include "TrackClips190neTests.inc" // round 190ne (0.1.31): track clips, "Clips own their notes" (core/TrackClips.h)
+#include "Leftovers190nrTests.inc" // round 190nr: leftovers of the 0.1.30 release
+#include "Bugs190nqTests.inc" // round 190nq: issues #229, #193, #223, #226 (bugs)
+#include "Issues190nqTests.inc" // round 190nq: issues #225, #227, #228, #230
+#include "Issues190nsTests.inc" // round 190ns: issues #231, #233, #234, #235
+#include "Tracker190nwTests.inc" // round 190nw (0.1.31): the built-in tracker, stage 1 (core/TrackerGrid.h, core/ModuleImport.h)
+#include "CrossPaste190nzTests.inc" // round 190nz: issue #232 stage 2 (copy and paste between windows)
+#include "Issues190odTests.inc" // round 190od: issues #236, #238, #239, #240
+#include "Issues190oqTests.inc" // round 190oq: issues #243 (ARA insert, tempo map), #252 (start page)
+#include "Perf190ofTests.inc" // round 190of: the monitor's Longest / Spikes, the split CPU meter (P24), latency check
+#include "Tracker190obTests.inc" // round 190ob (0.1.31): tracker follow-ups (module volume automation, the default key)
+#include "Gap190ogTests.inc" // round gap190og (0.1.31): Live Duplicate Loop, Crop Clip, velocity Randomize, mappable transport, Edit menu on devices
+#include "Host190ohTests.inc" // round 190oh: plugin host review, FL's wrapper Settings › GUI (P3)
+#include "Sections190olTests.inc" // round 190ol (0.1.31): the Sections lane (P1) and Simple time signature changes (P6)
+#include "ChordLane190pfTests.inc" // round 190pf (0.1.32): the Chord lane (P13) and Smart Tempo (P12)
+#include "Research190onTests.inc" // round 190on: command palette (P2), Tab to transient (P8), stacked lanes (P10), removing a guest
+#include "Perf190okTests.inc" // round 190ok: safe overloads (P24), generator smart disable (D2), the smart-disable tip (D1), fast maths (D3)
+#include "Design190ooTests.inc" // round 190oo (0.1.31): design review 2, the owner's options with rules in core
+#include "Lanes190ooTests.inc" // round 190oo (design review 2, lanes): Live envelope lanes (CS-19), lanes folded on open (CS O-3), Live scale control (O-5)
+#include "SimpleFl190ooTests.inc" // round 190oo (design review 2, CS-24): S / volume / pan on an FL project's tracks in Simple
+#include "Pat6_190ooTests.inc" // round 190oo (design review 2): PAT-6, the Playlist row from FL's vertical zoom (event 0xF2)
+#include "DialogRules190ooTests.inc" // round 190oo: the one dialog system's button order and pixel bands (core/DialogRules.h)
+#include "RackAutomation190ooTests.inc" // round 190oo (design review 2, PAT-7): FL's automation clip channels in the Channel rack
+#include "RackAutomation190owTests.inc" // round 190ow (PAT-7 rest, DE-123): triggered automation clips, MIN / MAX, mute, rack order export
+#include "TextFit190ooTests.inc" // round 190oo (design review 2, fit): translated menu titles give up width before toolbar panels drop, knob captions
+#include "OldSteps190ozTests.inc" // round 190oz: FL <= 11 step grids (0x41 + 0x5B / 0x48 ... in a channel) become step notes
+#include "HeldSteps190ozTests.inc" // round 190oz: FL step notes on generators are held (no note-off)
+#include "FlParity190piTests.inc" // round 190pi: Sytrus slide velocity, arpeggio glides, chord slides, Ogun link velocity, FL 11 parameters
+#include "FlParity190prTests.inc" // round 190pr: Harmor automation, FL song-start values of Harmor / Sytrus / FL effects
+#include "PatcherXyz190ptTests.inc" // round 190pt: Patcher Control Surface / X-Y-Z links, Vocodex controls under automation
+#include "Parity190pyTests.inc" // round 190py: channel PITCH automation, Gross Beat automation, Love Philter / Harmless scales, 3x Osc automation
+#include "Parity190qzTests.inc" // round 190qz: Peak / Envelope Controller links before the controller's first value
+#include "Perf190osTests.inc" // round 190os: the safe-overload guard lets go at the stop and within 1 s of the overload's end
+#include "Perf190pxTests.inc" // round 190px: AVX half-band, kept minimum-phase poles, Ogg samples without spare room, render-ahead paced
+#include "NativePerf190pzTests.inc" // round 190pz: recording path (no yield while takes record, durable sync every 5 s, two-piece copies)
+#include "Tracker190omTests.inc" // round 190om (0.1.31): tracker stage 2 (pattern events, pitch curves, Bxx / Vxx), SimSynth velocity
+#include "Rollup031s6Tests.inc" // rollup 0.1.31 step 6: gold sweep for 190om decisions 4-5 (LYNX_SWEEP_DIR)
+#include "TrackStates190opTests.inc" // round 190op (0.1.31): Hide / Deactivate tracks (P4), Capture automation (P7)
+#include "SimpleDuck190otTests.inc" // round 190ot (0.1.31): Simple "Duck under..." (sidechain in one pick) and the shared Echo send (P5)
+#include "HWheel254Tests.inc" // round 190ou: issue #254, the horizontal wheel
+#include "AutoLinks190ovTests.inc" // round 190ov (0.1.31): FL automation clips linked to several controls
+#include "PluginPack190ovTests.inc" // round 190ov (0.1.31): the later LYNX-own engines in the plugin pack
+#include "AutoModes190paTests.inc" // round 190pa (0.1.31): automation write modes (P21), range edits on chosen tracks (P14)
+#include "Tracks190peTests.inc" // round 190pe (0.1.31): track versions (P20) and the import of tracks from another project (P11)
+#include "Jsfx190pjTests.inc" // round 190pj (0.1.32): JSFX support stages 1-2 (issue #241)
+#include "Issue258_190pvTests.inc" // round 190pv: issue #258, a cloned channel's own automation drives its sound
+#include "Issues190qbTests.inc" // round 190qb: issue follow-ups (#215 folders in the export name)
+#include "RenderKhz392Tests.inc" // issue #392: the render file name's sample rate in kHz
+#include "Repeats190pmTests.inc" // round 190pm (0.1.32): Note Repeats and Conditions (research190oe P19)
+#include "MixerQol190qhTests.inc" // round 190qh (0.1.32 R5): Mixer QoL, FL's PDC rule for a switched-off slot (D2-MX9)
+#include "Hotfix190qpTests.inc" // round 190qp (0.1.31.1): imported FL volume / send / filter automation, linked clips shown
+#include "Hotfix190raTests.inc" // round 190ra (0.1.31.2): a set pattern length grows with the notes drawn past it
+#include "Cliploop190ufTests.inc" // round 190uf: a stretched clip repeats right after its notes (draft lengths, .flp sections)
+#include "Issue269_190qmTests.inc" // round 190qm: issue #269, the hint bar's right-click crash
+#include "TextFit190ulTests.inc" // round 190ul: issue #379, no text is squeezed to fit (reads the sources)
+#include "UnicodePath190viTests.inc" // round 190vi: issue #400, Unicode paths (UTF-8 -> wide on Windows; reads the sources)
+#include "Overview190uoTests.inc" // round 190uo: issue #383, a press outside the overview's window waits to become a drag
+#include "Flatpak386Tests.inc" // round 190uo: PR #386, the Flatpak plugin extensions' folders (core/FlatpakPlugins.h)
+#include "HelperDock190urTests.inc" // round 190ur: issue #385, helper processes out of macOS's Dock and App Switcher
+#include "Hotfix190qpWfTests.inc" // round 190qp: 0.1.31.1 hotfix (track clips open their notes)
+#include "Issues274_190qrTests.inc" // round 190qr: issues #274-#281 (markers delete, AppImage manager entries, zoom, rack meter...)
+#include "Feel190qeTests.inc" // round 190qe (0.1.32): edge scroll (FL law), view stack, zoom glide and anchor, selection history, keep labels
+#include "Picker190qiTests.inc" // round 190qi (0.1.32 R6): Recent / Hidden / one row per plugin, MIDI preview, file types, Tab completion, tag tree
+#include "Issues190qjTests.inc" // round 190qj (0.1.32): issue #265 (a linked track's M and clips on other inserts), PRs #261-#266, #238
+#include "Pr268_190qmTests.inc" // round 190qm: PR #268, a switched-off Playlist track (FL's greyed clips + the LYNX row veil)
+#include "Qa190rbTests.inc" // round 190rb (0.1.32 quality): crash / memory fixes from the crash reports, ASan / UBSan and the UI monkey
+#include "Issues190qoTests.inc" // round 190qo: issues #270 (typing keyboard layouts), #271 (SoundFont slide velocity)
+#include "Discord1124_190quTests.inc" // round 190qu (0.1.32): Discord 11-24 (automation lanes, Split by channel, Track-only, Simple)
+#include "Hotfix190rcFlpDataTests.inc" // round 190rc: the .flp export writes the project data folder only when it is on this computer (FL 2026: "Invalid project data folder")
+#include "Hotfix190rcPresetsTests.inc" // round 190rc: issue #288, FL presets of the native generators open the generator itself
+#include "TrialMark190qtTests.inc" // round 190qt: a project from an FL trial save goes back to FL as one (option A)
+#include "Backlog190rcTests.inc" // round 190rc (0.1.32): #285 split at the song position, #286 the project folder, ghosts in Track-only / Simple
+#include "Undo190spTests.inc" // round 190sp (0.1.33): the undo history shares the song's big containers (core/CowVector.h)
+#include "Community190riTests.inc" // round 190ri (0.1.32): clone names, transpose, rendered mixer tracks, imported data folders
+#include "Sweep190reTests.inc" // round 190re (0.1.32 regression sweep): the defects it found and fixed
+#include "Sweep190rjTests.inc" // round 190rj (0.1.32 regression sweep 2): the defects it found and fixed
+#include "GuestNote190uyTests.inc" // round 190uy: a 0.1.32 copy in a 0.1.33 Online session, the version notice on both sides
+#include "GuestNote190vzTests.inc" // round 190vz: a 0.1.33 copy in a 0.1.34 Online session (Diptych), the gate follows the downgrade steps
+#include "Stab190rpTests.inc" // round 190rp (0.1.32 Q4 stability): recovery, device loss
+#include "Plugsweep190rkTests.inc" // round 190rk (0.1.32 hosted plugin sweep): the defects it found and fixed
+#include "Issue309SamplerEnvelopeTests.inc" // round 190rt: issue #309, the Sampler's envelope ends a short note (FL: Envelope on)
+#include "Issue310AutoTargetsTests.inc" // round 190rt: issue #310, FL automation clips keep their targets on import
+#include "Issue311ChannelControlsTests.inc" // round 190rt: issue #311, every channel settings control changes the sound
+#include "Q5fix190rsTests.inc" // round 190rs (0.1.32 Q5 fixes): selection kept by content over undo (G-31), routing hints (G-01), Ctrl+N (D-4)
+#include "Q1a190rwTests.inc" // round 190rw (0.1.32 stage Q1 part A: Playlist, Piano roll, Channel rack): the defects it found and fixed
+#include "Q1c190rzTests.inc" // round 190rz (0.1.32 Q1 part C): the rows parts A and B left not exercised
+#include "Q1b190rxTests.inc" // round 190rx (0.1.32 Q1 part B): the defects the feature audit found and fixed
+#include "Q3190ryTests.inc" // round 190ry (0.1.32 stage Q3, fluidity): native engines offered without listing FL's folders; the big UI project
+#include "Issues190seTests.inc" // round 190se: #324 a looped time selection past the song's end plays its clips once, #323 the Browser's double click
+#include "Issue325Tests.inc" // round 190sg (issue #325): a sample dropped on an audio clip replaces its channel's sample (FL 2026)
+#include "KeySheet190sjTests.inc" // round 190sj (issue #327): every F1 sheet key is a key-map action, in its panel
+#include "Noflnatives190rhTests.inc" // round 190rh (0.1.33): FL natives without FL Studio: LYNX's own data sets and banks
+#include "Nofl190snTests.inc" // round 190sn (0.1.33): FL natives without FL Studio, step 6 (cabinets, compressors, FL Keys, effect starts)
+#include "Markers190svTests.inc" // round 190sv (issue #304): REAPER-style command markers and =START / =END (LYNX extras)
+#include "SmallBugs190srTests.inc" // round 190sr (0.1.33 small bugs): #349 a cut audio clip's fades, item 42 the AppImage's update note
+#include "Sytrus288_190suTests.inc" // round 190su (0.1.33, issue #288): FL's older Sytrus (5-16) and Ogun (0-9) presets
+#include "LynxDrums190syTests.inc" // round 190sy (0.1.33 item 2): LYNX Kick / Snare / Clap / Hat parameters, pages and banks
+#include "Batch292Tests190sw.inc" // round 190sw (0.1.33): #292 routing cables, #322 macOS's menu bar, #289 the hardware outputs export
+#include "Rea033_190taTests.inc" // round 190ta (0.1.33 REA gap-hunt): the small FL-exact gaps it fixed
+#include "Details2_190tdTests.inc" // round 190td (0.1.33 details follow-ups): undo names per layout (D2), the Esc switch (D1), undo reselects
+#include "FlParity190tcTests.inc" // round 190tc (0.1.33 FL parity D1): notes of no length, Discard lengths, Shift+5 rows, ghosts, target links
+#include "Latency356teTests.inc" // round 190te (0.1.33, issue #356): effect slots told the song position of their own audio (LYNX extra)
+#include "CacheCheck190tgTests.inc" // round 190tg (0.1.33, QUEUE item 85): the disk caches' integrity check (core/CacheCheck.h)
+#include "Notes358_190tjTests.inc" // round 190tj (issue #358): the Notes window's texts (core/ItemNotes.h)
+#include "AutoTime190tkTests.inc" // round 190tk (0.1.33, QUEUE item 92): FL's automation timing for imported FL projects; the NewTick fix
+#include "Sleep190tsTests.inc" // round 190ts (0.1.33 block E): sleep while stopped (Patcher graphs, built-in effects)
+#include "MixFx190toTests.inc" // round 190to (0.1.33, QUEUE item 96): FL's per-insert effects switch; the Master's arm tap
+#include "InsRec190ubTests.inc" // round 190ub (0.1.33, issue #371): armed inserts record their routed audio without an input device
+#include "Pitch190udTests.inc" // round 190ud (0.1.33, issue #375): the channel's PITCH reaches sounding audio clips and shifted voices
+#include "Browser190vhTests.inc" // round 190vh (0.1.34, issue #375 follow-up): the Browser lists m4a / aac, one audio list
+#include "StretchDefer190unTests.inc" // round 190un (0.1.33, issue #381): tempo changes never render a warped clip's stretch on the message thread
+#include "Tempo190tvTests.inc" // round 190tv (0.1.33, QUEUE item 99 / issue #364): FL's tempo digits, the number wheel, History rows
+#include "UxTracks190tpTests.inc" // round 190tp (issues #365 / #366): the header drag that moves a track, Ctrl+V of copied files
+#include "OsKeys190ukTests.inc" // round 190uk (issue #378): the keys each system keeps, the key map per platform
+#include "KeyText190uvTests.inc" // round 190uv (issue #393): every text naming a key shows the platform's key
+#include "SlotCopy190uaTests.inc" // round 190ua (issue #370): an effect dragged from a mixer slot onto another insert is copied
+#include "Newtone190ucTests.inc" // round 190uc (issue #372): Newtone's edited sample at 44.1 / 48 / 96 kHz in any block size; the knobs' values
+#include "Simple190uqTests.inc" // round 190uq (Discord 12-03): a clip's editor channel, the + row under the last track, an empty Song mode never wraps
+#include "Round190usTests.inc" // round 190us: #388 font list faces; item 134 Clip-launch plays on past the song end, plugins see what plays
+#include "Round190utTests.inc" // round 190ut (issues #389, #390, item 132): linked mutes agree, rack selection knobs, FL's Playlist Ctrl / Shift
+#include "ToolsGuide190vgTests.inc" // round 190vg (0.1.34 block D): the Tools guide (core/ToolsGuide.h, core/ToolsGuideCatalog.h)
+#include "AnalyseSample190vjTests.inc" // round 190vj (0.1.34 block C): the Analyse sample panel's logic, Recent downloads' watcher, links
+#include "Lmms190txTests.inc" // round 190tx (issue #362, queue 0.1.34 item 9): LMMS .mmp / .mmpz import (core/LmmsImport.h)
+#include "Crashes190vlTests.inc" // round 190vl (issues #401, #403, #402): the quick tip never asks its own scale; dialogs scroll above the buttons
+#include "Round190vqTests.inc" // round 190vq (issues #411, #407, #412): Chopper Group notes, Clone keeps names, the shortcut set
+#include "QuickWins190vtTests.inc" // round 190vt: the 0.1.34 REA quick wins (FL, Live, FL Studio Mobile)
+#include "Startup190vuTests.inc" // round 190vu (issue #433): a start that does not finish makes the next one a safe start (core/StartupGuard.h)

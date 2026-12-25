@@ -17,6 +17,8 @@ namespace lynx
 constexpr int audioClipKeyBase = 128;
 constexpr int audioClipKey (std::size_t playlistIndex) noexcept { return audioClipKeyBase + (int) (playlistIndex % 1000000u); }
 
+constexpr float noOffLength = -2.0f; // NoteEvent::lengthTicks of a note that gets no "off" (round 190tc)
+
 struct NoteEvent
 {
     enum class Type : std::uint8_t { on, off, slide, choke, control, voiceProp }; // slide: glides the sounding notes to `key`; choke: cut group
@@ -38,6 +40,9 @@ struct NoteEvent
     float slideSamples = 0.0f; // slide: glide duration
     bool porta = false;        // the note inverts the channel's porta
     bool echo = false;         // a repeat of the channel's echo delay (FL's generated voices: not in the Mono list, round 168l)
+    // slide: the arpeggiator's own Slide step (round 190pi) — it glides the arpeggio's voice to its next key and moves
+    // nothing else (a slide note of the song still moves the voice's velocity, pan and Mod X / Y, issue #236)
+    bool arpGlide = false;
     // audio clips: fades (in samples) and the position within the clip when the note starts
     float clipElapsed = 0.0f, clipRemaining = 0.0f, fadeIn = 0.0f, fadeOut = 0.0f;
     // bit 0: the fade-in is a crossfade (FL's S curve, clipops::crossfadeCurve), bit 1: the fade-out (round 166e);
@@ -72,7 +77,9 @@ struct NoteEvent
     // A VFX channel (round 164b): −1 = an ordinary note; −2 = one its processor takes (it goes nowhere else); N ≥ 0 =
     // what the processor sent on MIDI port N (only the routes on that port take it)
     std::int16_t port = -1;
-    // a scheduled note's "on" (round 169d): the ticks from it to the note's "off" (0 = not known), for ScheduledNotes
+    // a scheduled note's "on" (round 169d): the ticks from it to the note's "off" (0 = not known), for ScheduledNotes;
+    // −1: a note of no length on a generator (its channel's next note ends it, round 190oz); noOffLength (−2): one on FL's
+    // Sampler, which never gets an "off" (round 190tc, core/NoLength.h)
     float lengthTicks = 0.0f;
     std::int16_t track = -1;
     std::int16_t pattern = -1;
@@ -129,6 +136,7 @@ public:
     void clear() noexcept
     {
         count = 0;
+        heldCount = 0;
         overflow = false;
         clock = 0.0;
     }
@@ -156,7 +164,16 @@ public:
     void shortenInactiveSongNotes (const Song& song, double loopStart, double offsetTicks) noexcept;
     // channels inserted, removed or moved: from[c] = the old index of channel c (−1 = a new channel)
     void moveChannels (const std::vector<int>& from) noexcept;
+    // Issue #399 (round 190vd): the channels flagged in `channels` (maxChannels entries, non-zero = taken) move here from
+    // another renderer that played them (render-ahead's two parts, core/RenderAhead.h): this ledger forgets its own notes of
+    // those channels and takes `from`'s, their ends moved onto this clock. The renderer that played a channel's notes is
+    // the one that knows them; without this, notes the part rendered ahead had started were never ended once the channel
+    // came back to the live renderer (a chord deleted while the pattern wrapped kept sounding, its keys lit).
+    void adoptChannels (const ScheduledNotes& from, const char* channels, int channelCount) noexcept;
+    // the notes of the flagged channels are forgotten (their sound was ended: RackRenderer::silenceChannels)
+    void forgetChannels (const char* channels, int channelCount) noexcept;
     int sounding() const noexcept { return count; }
+    int heldSteps() const noexcept { return heldCount; }
 
 private:
     struct Entry
@@ -169,6 +186,10 @@ private:
     };
     std::array<Entry, capacity> entries {};
     int count = 0;
+    // FL's held step notes (round 190oz, REA_rodada190oz §5): a step note on a generator (an "on" with lengthTicks < 0)
+    // sounds until its channel's next note starts; then its "off" comes on that note's sample, before it. One per channel.
+    std::array<Entry, 1024> held {};
+    int heldCount = 0;
     bool overflow = false; // a note could not be kept: every "off" passes until the next clear()
     double clock = 0.0;    // ticks played since clear()
     std::uint32_t nextId = 1; // (round 190ej: 1 … 2^24 − 1; the top byte is left for NoteEcho's repeats, noteEchoId)
@@ -202,8 +223,10 @@ void schedulePatternLoop (const Pattern& pattern,
                           const std::vector<ChannelDef>* channels = nullptr,
                           bool chase = false,
                           double linearOrigin = -1.0,
-                          std::uint32_t chanceSeed = 0) noexcept;
+                          std::uint32_t chanceSeed = 0,
+                          bool fill = false) noexcept;
 // `chanceSeed` (round 187c): Song::chanceSeed, for the notes with Chance or a Velocity Range (core/NoteChance.h).
+// `fill` (round 190pm): Fill on, for the notes with a Fill / Not fill Condition (core/NoteConditions.h; live playback only).
 // `linearOrigin` >= 0 (round 170e5, Loop record off in Pattern mode): the pattern plays once from that transport tick,
 // every note (also those past `patternLength`) and no repeat; before it nothing plays.
 // `chase` (both schedulers): playback starts at startTick and FL's Settings › Audio › "Play truncated notes on
@@ -220,14 +243,41 @@ struct PlaybackLoop
 // (songStart > 0: Performance mode, the song loops back to its Start marker)
 PlaybackLoop playbackLoop (bool songMode, double loopStart, double loopEnd, double songLength, double songStart = 0.0) noexcept;
 
+// Round 190us (queue item 134; round 190uq's note "plugins still see the one-bar loop in an empty song"): how live
+// playback's transport runs in Song mode, so hosted plugins are told what plays. `live`: the app's playback (a renderer
+// with the engine's LiveInput), not an export, whose plugins keep seeing what they always did (an export's output must
+// not change). `runsOn`: the position never wraps: an empty song (core/SongWrap.h), the Clip-launch layout past the
+// song's end, a linear recording or a real-time bounce. `noLoopRegion`: the loop region is played through (a recording
+// punching on it, a bounce).
+struct HostRun
+{
+    bool live = false, runsOn = false, noLoopRegion = false;
+};
 // The position hosted plugins see (their play head): within the pattern in Pattern mode, within the song in Song
-// mode, so plugins synced to the host follow the loop like in FL instead of counting on forever.
-double hostPositionTick (const Song& song, double tick, std::int64_t songLength) noexcept; // songLength = song.songLength()
+// mode, so plugins synced to the host follow the loop like in FL instead of counting on forever (round 190us: on past
+// the song's end while live playback runs on: `run.runsOn`).
+double hostPositionTick (const Song& song, double tick, std::int64_t songLength, HostRun run = {}) noexcept; // songLength = song.songLength()
+// Issue #199 (round 190od): where that position wraps while it plays (the pattern's end in Pattern mode; the loop's
+// end, or the song's end without a loop region, in Song mode) and where it goes on from, in the same terms. at = 0: none.
+// (round 190us, live: the loop's end only while the region loops — Song::loopPlays —, the song's end while the loop
+// switch is off, none while the position runs on)
+struct HostPositionWrap
+{
+    double at = 0.0, to = 0.0;
+};
+HostPositionWrap hostPositionWrap (const Song& song, std::int64_t songLength, HostRun run = {}) noexcept;
+// Whether plugins are told the transport loops (and the loop's points): an export's view: a loop range (Song::hasLoop);
+// live Song mode (round 190us): the region loops (Song::loopPlays) and isn't played through.
+bool hostLooping (const Song& song, HostRun run = {}) noexcept;
 
 // Index built once per snapshot so scheduleSong doesn't scan every note on every block:
 // song length and the longest note of each pattern. Requires notes sorted by start.
 struct ScheduleIndex
 {
+    // Where the song's time wraps for the scheduler, the automation and the tempo: the song's length, or the end of a
+    // looped time selection that reaches past it (issue #324, round 190se: a selection longer than the song played its
+    // clips again every song length inside it, a one-shot four times a bar; FL 2026 plays the selection once, silent
+    // after the song's last clip). scheduleIndexLength() below.
     std::int64_t songLength = 0;
     std::vector<std::int64_t> maxNoteLength; // per pattern
     std::vector<std::int64_t> patternLength; // per pattern: effectiveLength, the period of a long clip's repeats
@@ -264,6 +314,9 @@ PlayedTiming playedTiming (const Note& note, float swing, const ChannelDef* c) n
 std::int64_t maxChannelShift (const std::vector<ChannelDef>& channels) noexcept;
 
 ScheduleIndex makeScheduleIndex (const Song& song);
+// ScheduleIndex::songLength of a song: max (songLength(), loopEnd) while the time selection loops (loopPlays()), else
+// songLength(). The transport keeps the position inside [loopStart, loopEnd) then, so nothing wraps inside the selection.
+std::int64_t scheduleIndexLength (const Song& song) noexcept;
 
 // Generates the Playlist's events (playing the whole song in a loop). Each pattern clip
 // plays the pattern's notes that fall in [offset, offset + length), the pattern repeating along a clip longer than
@@ -278,19 +331,32 @@ void scheduleSong (const Song& song,
                    bool resume = false,
                    const ScheduleIndex* index = nullptr,
                    bool wrap = true,
-                   bool chase = false) noexcept;
+                   bool chase = false,
+                   bool fill = false) noexcept; // (round 190pm: Fill on, for the notes' Conditions)
 // The Playlist while clips of the grid hold tracks (Clip-launch workflow, core/ClipLauncher.h). As scheduleSong, except: on a
 // `taken` track nothing starts (the ends of what was sounding still come), and on a `givenBack` track what is in
 // progress at startTick starts there, in the middle.
 constexpr int scheduleMaskTracks = 500;
 using TrackMask = std::bitset<scheduleMaskTracks>;
+// Round 190un (issue #381): the audio clips of the channels marked in `channels` that are in progress at startTick start
+// there, in the middle, as at a start of playback — their channel's instrument was just built anew (its new stretch) while
+// they played, and the old one's voices are gone. Only those starts (the block's other events are scheduleSong's);
+// `skipTracks`: tracks whose Playlist clips are silent (taken by the clip grid).
+void scheduleResumedAudio (const Song& song, const std::vector<std::uint8_t>& channels, double startTick, int numSamples,
+                           double ticksPerSampleValue, EventBuffer& out, const ScheduleIndex* index = nullptr, bool wrap = true,
+                           const TrackMask* skipTracks = nullptr) noexcept;
+// One audio clip in progress at `at` (a tick of the clip's own timeline) started there, in the middle, on the block's first
+// sample (as a start of playback resumes it); `key` its voice key (its Playlist index, a grid slot's). False when it is
+// not in progress there.
+bool resumeAudioClipAt (const Song& song, const Clip& clip, std::size_t key, double at, double ticksPerSampleValue, EventBuffer& out) noexcept;
 void scheduleSongAround (const Song& song, const TrackMask& taken, const TrackMask& givenBack, double startTick, int numSamples,
                          double ticksPerSampleValue, EventBuffer& out, bool resume, const ScheduleIndex* index, bool wrap,
-                         bool chase) noexcept;
+                         bool chase, bool fill = false) noexcept;
 
 // One clip played once where it is (no song loop), its events in the block (not sorted): Performance mode's passes.
+// Round 190pm: `pass` = the clip's loops played before this one (a launched clip's), for its notes' Conditions; `fill` = Fill on.
 void scheduleSingleClip (const Song& song, const Clip& clip, std::size_t clipIndex, double startTick, int numSamples, double tps,
-                         EventBuffer& out, const ScheduleIndex* index = nullptr) noexcept;
+                         EventBuffer& out, const ScheduleIndex* index = nullptr, std::int64_t pass = 0, bool fill = false) noexcept;
 // Emits chased note-ons (and note-offs falling in the block) for notes in `clip` that cross `loopStart`
 // (`onlyChannel >= 0` filters to that channel), used when a pattern clip or channel becomes newly audible during playback.
 void schedulePatternClipChased (const Song& song, const Clip& clip, std::size_t clipIndex, double startTick, int numSamples,

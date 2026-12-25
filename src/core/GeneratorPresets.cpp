@@ -77,6 +77,7 @@ constexpr std::pair<InstrumentKind, const char*> ids[] = {
     { InstrumentKind::tetra, "tetra" },
     { InstrumentKind::helix, "helix" },
     { InstrumentKind::braid, "braid" },
+    { InstrumentKind::lynxModel, "lynxmodel" },
 };
 
 constexpr const char* b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -467,7 +468,7 @@ std::optional<Preset> fromText (const std::string& text)
             c.samplePath = unescape (value);
         else if (key == "pluginState")
         {
-            if (! base64Decode (value, c.pluginState))
+            if (! base64Decode (value, c.pluginState.edit()))
                 return std::nullopt;
         }
         else if (key == "controllerState")

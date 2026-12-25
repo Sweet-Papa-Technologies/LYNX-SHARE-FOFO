@@ -1,5 +1,5 @@
 ---
-source: a5c1d056c8
+source: 4ad450a61a
 ---
 LYNX SHAREは、ウィンドウを開かずに実行することもできます。プロジェクトをオーディオにレンダリングするオプション、FL StudioプロジェクトやAbleton Liveセットに変換するオプション、テスト用のオプションがいくつかあります。プロジェクト自身のチェックも、同じオプションを使っています。
 
@@ -18,7 +18,7 @@ LYNX SHAREは、ウィンドウを開かずに実行することもできます�
 LYNX.exe project.lynx
 ```
 
-ウィンドウつきでLYNX SHAREを起動し、そのファイルを開きます。受け付けるのは `.lynx`、`.flp`、`.als`、`.flm`、`.mid` です。相対パスは、現在のフォルダーを基準にします。
+ウィンドウつきでLYNX SHAREを起動し、そのファイルを開きます。受け付けるのは `.lynx`、`.flp`、`.als`、`.flm`、`.dawproject`、`.band`、`.blx`、`.zip`、`.mid` です。相対パスは、現在のフォルダーを基準にします。
 
 ```
 LYNX.exe --no-plugins project.lynx
@@ -30,15 +30,17 @@ LYNX.exe --no-plugins project.lynx
 
 | オプション | 働き |
 |---|---|
-| `--export <project> <out>` | エクスポートウィンドウと同じように、テールを含む曲全体をレンダリングする。`<out>` の拡張子で形式が決まる: `.wav` (24ビット)、`.flac`、`.ogg`、`.mp3` (320 kbps) |
+| `--export <project> <out>` | エクスポートウィンドウと同じように、テールを含む曲全体をレンダリングする。`<out>` の拡張子で形式が決まる: `.wav` (24ビット)、`.flac`、`.ogg`、`.mp3` (320 kbps)、`.aif` / `.aiff` (24ビット)、`.m4a` (192 kbps、Linuxでは使えません) |
 | `--export ... --pattern` | 現在のパターンだけをレンダリングする |
 | `--export ... --insert N` | ミキサーのインサートNの出力だけをレンダリングする |
 | `--export ... --rate N` | 別のサンプルレート (Hz) でレンダリングする |
 | `--stems <project> <base.wav>` | チャンネルのあるミキサーのインサートごとに1つのWAVを書き出す: `base - 1.wav`、`base - 2.wav` のように続く |
 | `--export-flp <project> <out.flp>` | FL Studioプロジェクトを書き出す。`out.zip` を指定すると、zip形式のループパッケージを書き出す |
 | `--export-flp ... --substitute` | LYNX専用のプラグインを、オーディオにレンダリングする代わりに、最も近いFLのプラグインに置き換える |
+| `--export-flm <project> <out.flm>` | FL Studio Mobileのプロジェクトを書き出し、サンプルを隣の `<name> Samples` フォルダーにコピーする |
 | `--export-als <project> <folder>` | Live 12向けに、Ableton Liveセットを `<folder>/<name> Project/<name>.als` に書き出す |
 | `--export-als ... --live11` | Live 11向けのセットを書き出す |
+| `--export-dawproject <project> <out.dawproject>` | DAWprojectファイルを書き出す。`ファイル › エクスポート › DAWproject (.dawproject)...` と同じ |
 | `--export-bundle <project> <folder>` | `ファイル › エクスポート › 他のアプリ用...` のパッケージを、フォルダーに書き出します |
 | `--export-bundle ... --zip` | フォルダーをzipにします。フォルダーは `<folder>.zip` に置き換えられます |
 | `--export-bundle ... --no-mixdown` | パッケージからミックスダウンを除きます |
@@ -47,7 +49,7 @@ LYNX.exe --no-plugins project.lynx
 | `--lang <id>` | 今回の実行だけ、別のインターフェース言語を使う。例: `--lang pt-BR` |
 | `--menu-entry on` または `オフ` | Linux AppImageのみ: LYNX SHAREをアプリケーションメニューに追加する、または削除する |
 
-`--export`、`--stems`、`--export-flp` は、プロジェクトとして `.lynx`、`.flp`、`.als` を受け付けます。`--export-als` は `.flm` も受け付けます。`--export-bundle` は `.lynx`、`.flp`、`.als` を受け付けます。
+`--export-flp`、`--export-flm`、`--export-dawproject` は、`ファイル › 開く...` で開けるすべてのプロジェクトを受け付けます。`.lynx`、`.flp`、`.als`、`.flm`、`.dawproject`、`.band`、`.blx`、トラッカーモジュール (`.mod`、`.xm`、`.s3m`、`.it`) です。`--export-als` は、`.dawproject` を除いて同じものを受け付けます。`--export` は `.lynx`、`.flp`、`.als`、トラッカーモジュールを受け付け、`--stems` と `--export-bundle` は `.lynx`、`.flp`、`.als` を受け付けます。
 
 例:
 
@@ -88,7 +90,7 @@ LYNX --devicetest PipeWire "System default" out.txt
 
 ## 知っておくと便利なこと
 
-- 結果はターミナルではなく、ファイルに出力されます。`--export` は `<out>.txt`、`--export-flp` は `<out.flp>.txt`、`--export-als` はフォルダー内の `export-als.txt`、`--export-bundle` はフォルダー内の `export-bundle.txt`、`--stems` は `<base.wav>.txt` に書きます。
+- 結果はターミナルではなく、ファイルに出力されます。`--export` は `<out>.txt`、`--export-flp` は `<out.flp>.txt`、`--export-als` はフォルダー内の `export-als.txt`、`--export-bundle` はフォルダー内の `export-bundle.txt`、`--export-dawproject` は `<out.dawproject>.txt`、`--stems` は `<base.wav>.txt` に書きます。
 - プログラムは標準入力を読みます。シェルのループの中では、各呼び出しに `< /dev/null` を付けてください。
 - `--snapshot` は、環境変数 `LYNX_SNAPSHOT_SIZE` で指定しない限り、1280x720で描画します。指定の例: `1920x1080`。
 - `--lang` には、`オプション › 全般設定...` に並ぶ言語のIDを指定できます。`en`、`pt-BR`、`de`、`es`、`fr`、`ja` などです。未知のIDは無視されます。

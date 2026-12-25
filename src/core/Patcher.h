@@ -115,6 +115,8 @@ public:
     // a voice property of a note that came in on MIDI port `port` (a Channel Rack VFX's output, round 165c): the
     // instruments on that pin take it (VFX nodes as a property event of that voice)
     void voicePropertyPort (int port, int key, int prop, float value, int midiChannel) noexcept;
+    void voiceProperty (int key, int prop, float value) noexcept; // issue #271: on the channel's own notes (pin 0)
+    std::atomic<bool> voiceProps { true }; // (the channel's ChannelDef::engineRev >= 5)
     // what the VFX nodes sent to "To LYNX SHARE" MIDI ports since the last call (round 165c); the rest wait
     int takeHostEvents (Instrument::PortEvent* out, int max) noexcept;
     // a controller's mod wheel, other CCs, channel pressure and pitch wheel played into the Patcher's channel (round
@@ -133,6 +135,20 @@ public:
     void setNextNoteColour (int colour) noexcept;
     bool hasInstruments() const noexcept;
     bool instrumentsIdle() const noexcept;
+
+    // Round 190ts (0.1.33 block E, "Patcher racks use CPU while stopped"): sleep while stopped. Only the live engine's
+    // renderer allows it, and only while the transport is stopped (RackRenderer::setStoppedSleep -> setStoppedSleep here,
+    // before each block). Then a node made of LYNX's own devices whose input has been silent (below -96 dBFS) and whose
+    // output has stayed silent past its tail (its declared Effect::tailSamples, else 4 s) is not called: its input passes
+    // through, as FL's smart disable does; an idle instrument node (Instrument::idle) is not rendered. Once every node
+    // sleeps, nothing comes in (notes, VFX voices, audio above -96 dBFS) and the graph's delays have emptied, the whole
+    // graph is skipped (asleep(): a generator Patcher then reports idle, so the rack skips its channel and its insert).
+    // Never asleep: hosted plugins (an LFO, a host sync, an analyser may need their calls; FL keeps calling them), the
+    // nodes FL's smart disable leaves out (analysers, controllers, Gross Beat, Edison, hardware inserts...), side-chained
+    // nodes, the sources of control cables, VFX nodes. Playing, exports and every offline render never sleep: what they
+    // render is the same to the bit. Audio thread.
+    void setStoppedSleep (bool on) noexcept;
+    bool asleep() const noexcept { return sleepOk && wholeAsleep; }
 
     // The delay the graph adds (its longest path to "To LYNX SHARE"). If a node's latency moved since the graph planned
     // its compensation (latencyStale), the latency it will have once built again. UI thread (allocates when stale).
@@ -281,6 +297,14 @@ private:
     HardwareOutput* hwOut = nullptr;
     int hwOffset = 0, pieceOffset = 0; // (pieceOffset: the current piece's first sample in the callback piece)
     bool hardwareNodes = false;
+    // round 190ts: sleep while stopped (setStoppedSleep)
+    bool sleepOk = false;          // allowed now (the live engine, stopped)
+    bool wholeAsleep = false;      // the last piece skipped every node
+    bool allNodesAsleep = false;   // every node slept in the last piece rendered
+    bool canWholeSleep = false;    // every node may sleep (nothing that never does)
+    int quietSamples = 0;          // the whole graph quiet that long
+    std::vector<Graph*> nestedGraphs;
+    int sleepHold (const Node& node) const noexcept;
     std::atomic<std::int64_t> watchLeft { 0 };          // round 190ld: frames still measured (watch())
     std::atomic<std::uint64_t> graphNs { 0 }, framesWatched { 0 };
     std::atomic<float> inputPeak { 0.0f };

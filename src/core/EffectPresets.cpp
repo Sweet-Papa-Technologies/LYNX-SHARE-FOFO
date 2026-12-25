@@ -5,14 +5,21 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <sstream>
 
 #include "core/Effects.h"
 #include "core/FruityBasicFx.h"
+#include "core/DistructorFx.h"
 #include "core/GrossBeat.h"
+#include "core/MaximusFx.h"
+#include "core/NativeSlots.h"
 #include "core/EffectPresetTable.inc"
 #include "core/EffectBanks168r.inc" // round 168r: LYNX's banks for the FL effects and the simple built-ins
+#include "core/EffectBanks190tn.inc" // round 190tn: LYNX's banks for the rest of FL's native effects (issue #363)
+#include "core/ConvolverFx.h"
+#include "core/StateParams.h"
 
 namespace lynx::presets
 {
@@ -90,7 +97,7 @@ int paramIndexOf (EffectKind kind, const std::string& name);
 Table parseTable()
 {
     Table table;
-    std::istringstream in (std::string (builtInTable) + effectBanks168rA + effectBanks168rB);
+    std::istringstream in (std::string (builtInTable) + effectBanks168rA + effectBanks168rB + effectBanks190tn);
     std::string line, folder;
     auto kind = EffectKind::plugin;
     while (std::getline (in, line))
@@ -130,7 +137,14 @@ Table parseTable()
         std::string entry;
         while (std::getline (values, entry, ';'))
             if (const auto eq = entry.find ('='); eq != std::string::npos)
-                p.values.emplace_back (trim (entry.substr (0, eq)), trim (entry.substr (eq + 1)));
+            {
+                const auto name = trim (entry.substr (0, eq)), value = trim (entry.substr (eq + 1));
+                // round 190tn: "{control} = raw", a control of the effect's own state
+                if (name.size() > 2 && name.front() == '{' && name.back() == '}')
+                    p.stateEdits.emplace_back (name.substr (1, name.size() - 2), std::atoi (value.c_str()));
+                else
+                    p.values.emplace_back (name, value);
+            }
         table.presets[kind].push_back (std::move (p));
     }
     return table;
@@ -194,11 +208,16 @@ void addGrossBeat (Table& table)
     }
 }
 
+#include "core/EffectBanks190sn.inc"
+#include "core/EffectBanks190tnState.inc"
+
 const Table& table()
 {
     static const auto t = [] {
         auto parsed = parseTable();
         addGrossBeat (parsed);
+        addOwnStateBanks (parsed); // round 190sn
+        addOwnStateBanks190tn (parsed); // round 190tn
         return parsed;
     }();
     return t;
@@ -219,6 +238,11 @@ int paramIndexOf (EffectKind kind, const std::string& name)
 
 const std::vector<Preset>& factory (EffectKind kind)
 {
+    if (kind == EffectKind::convolver) // (round 190tn: its rooms are built on their own, when asked for)
+    {
+        static const auto rooms = convolverRooms190tn();
+        return rooms;
+    }
     static const std::vector<Preset> none;
     const auto& t = table().presets;
     const auto it = t.find (kind);
@@ -239,6 +263,24 @@ std::vector<EffectKind> kindsWithFactoryPresets()
     for (const auto& [kind, list] : table().presets)
         if (! list.empty())
             kinds.push_back (kind);
+    if (std::find (kinds.begin(), kinds.end(), EffectKind::convolver) == kinds.end()) // (round 190tn: its rooms, built apart)
+        kinds.push_back (EffectKind::convolver);
+    return kinds;
+}
+
+const std::vector<EffectKind>& flNativesWithOwnBank()
+{
+    using K = EffectKind;
+    static const std::vector<EffectKind> kinds {
+        K::fruityFilter, K::fruityFreeFilter, K::fruityFastLP, K::parametricEq, K::fl7BandEq, K::equo, K::flBassBoost,
+        K::fruityLimiter, K::fruityCompressor, K::fruityMultiband, K::maximus, K::fruitySoftClipper, K::fruityWaveShaper,
+        K::fruityFastDist, K::fruityBloodOverdrive, K::hardcore, K::distructor, K::emphasizer, K::flEmphasis,
+        K::transientProcessor, K::transmitter, K::fruityChorus, K::hyperChorus, K::vintageChorus, K::fruityFlanger,
+        K::fruityFlangus, K::fruityPhaser, K::vintagePhaser, K::flDelay1, K::fruityDelay2, K::fruityDelay3,
+        K::fruityDelayBank, K::multibandDelay, K::reeverb1, K::reeverb2, K::luxeVerb, K::convolver, K::fruityPanOMatic,
+        K::fruityBalance, K::stereoShaper, K::stereoEnhancer, K::spreader, K::flPitchShifter, K::flFrequencyShifter,
+        K::flLowLifter, K::squeeze, K::vocoder, K::vocodex, K::effector, K::frequencySplitter, K::lovePhilter,
+        K::flTransporter, K::grossBeat, K::flCenter, K::flPhaseInverter };
     return kinds;
 }
 

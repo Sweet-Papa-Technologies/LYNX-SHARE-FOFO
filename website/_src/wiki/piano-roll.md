@@ -32,7 +32,7 @@ Each tool has a letter key. The letters work while the typing keyboard piano (`C
 | Eraser | `D` | Click or drag deletes |
 | Mute | `T` | Click or drag mutes or unmutes notes |
 | Knife | `C` | Drag a line to cut across notes, click cuts at that point |
-| Lasso | `E` | Drag draws a selection box. `Shift` adds |
+| Lasso | `E` | Drag draws a selection box. `Shift` adds, or takes out when the first note it meets is selected |
 | Zoom | `Z` | Click zooms in, drag a range to zoom to it, right-click zooms out |
 | Listen | `Y` | Click or drag plays the notes under the cursor |
 
@@ -43,7 +43,8 @@ Each tool has a letter key. The letters work while the typing keyboard piano (`C
 - Right-click deletes a note, in any tool.
 - Double-click a note to open its properties.
 - `Alt`+wheel over a note changes its velocity.
-- `Ctrl`+drag selects. `Ctrl`+click adds a note to the selection or removes it.
+- `Ctrl`+drag selects. `Ctrl`+click selects a note alone, and `Ctrl+Shift`+click adds it to the selection or takes it out, as in FL Studio 2026.
+- `Shift selects with the Draw tool too, and only adds (LYNX)` in the View menu (off by default) lets `Shift`+drag with the Pencil draw a selection box and `Shift`+click select a note.
 - Hold `Alt` while dragging to ignore the snap. `Backspace` turns snap off and on.
 - With several notes selected, the stretch handle stretches or squeezes them in time.
 
@@ -61,10 +62,10 @@ Click the ruler to set the position. `Ctrl`+drag, right-drag or double-click-dra
 |---|---|
 | Snap | "Main" follows the snap in the main toolbar, or pick one for this window. |
 | Chord | Clicking creates the chosen chord, with the clicked note as the root. `Shift+N` goes back to single notes. The same list is `Chord stamp` in the Piano roll's menu. |
-| Scale | Highlights the notes of a scale. A separate button snaps new and moved notes, and incoming MIDI, to the chosen scale. Moved notes then move by scale steps, so a chord stays in the scale, and `Up` and `Down` move one scale step. |
+| Scale | Highlights the notes of a scale. A separate button snaps new and moved notes, and incoming MIDI, to the chosen scale. Moved notes then move by scale steps, so a chord stays in the scale, and `Shift+Up` and `Shift+Down` move one scale step. |
 | Slide (`S`) | New notes are slide notes. The note that is sounding glides to them (808 glide). |
 | Ghost notes (`Alt+V`) | Shows the other channels' notes behind yours. |
-| Note colour | New notes get this colour. There are 16. |
+| Note color | New notes get this color. There are 16. |
 | Follow | The view scrolls with the playhead while the pattern plays. |
 | Lane box | Chooses what the bottom lane edits: Velocity, Pan, Fine pitch, Release, Mod X, Mod Y, Chance or Velocity range. |
 
@@ -80,9 +81,11 @@ The `Tools` menu of the Piano roll opens FL Studio's note tools as dialogs. They
 |---|---|---|
 | Limit | `Alt+K` | Moves notes by octaves into a key range, then clamps them. Under `Key / scale restriction` it keeps notes on a base key and one of FL Studio's chords or scales, with `Snap` set to `Above`, `Under` or `Alternate`. `Wrap to top / bottom` and `Transpose` set where notes outside the range go |
 | Flip | `Alt+Y` | `Flip horizontally` mirrors the notes in time. With `Preserve start times`, on at first, the start times are mirrored and the notes keep their lengths. `Flip vertically` mirrors the keys around the middle of their range |
-| Randomise | `Alt+R` | Random changes to velocity, pan, fine pitch, timing and length, and to Mod X, Mod Y and release |
+| Randomize | `Alt+R` | Random changes to velocity, pan, fine pitch, timing and length, and to Mod X, Mod Y and release |
 | Scale levels | `Alt+X` | Scales a note level from the start to the end of the selection, with `Offset`, `Center` (the value it scales around) and `Tension` |
 | LFO | `Alt+O` | Writes an LFO shape into a note level. Right-click a `Period` slider for a list from 1 step to 512 steps |
+
+![The Chopper of the Piano roll: a chop pattern, Time mul and the levels it sets on the new notes](/assets/img/wiki/chopper.webp)
 
 ## MIDI tools and scripts
 
@@ -99,10 +102,11 @@ The `Scripts` column of the `Tools` menu lists piano roll scripts: LYNX SHARE's 
 | Copy, cut, paste | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copies, cuts or pastes notes |
 | Duplicate | `Ctrl+B` | Duplicates the selection |
 | Delete | `Del` | Deletes the selection |
-| Transpose | `Up` / `Down` | Moves the selection a semitone |
+| Transpose | `Shift+Up` / `Shift+Down` | Moves the selection a semitone |
 | Transpose octave | `Ctrl+Up` / `Ctrl+Down` | Moves the selection an octave |
-| Nudge | `Left` / `Right` | Moves the selection one grid step |
-| Quick quantize | `Ctrl+Q` | Quantizes starts and lengths |
+| Nudge | `Shift+Left` / `Shift+Right` | Moves the selection one grid step |
+| Scroll | `Up` / `Down` / `Left` / `Right` | Scrolls the view. With the LYNX extra `Arrow keys move the selection without Shift (LYNX)`, and in the Clip-launch and Simple layouts, they move the selection |
+| Quick quantize | `Ctrl+Q` (`⌥⌘Q` on macOS) | Quantizes starts and lengths |
 | Quantize starts | `Shift+Q` | Quantizes the starts only |
 | Chop | `Ctrl+U` | Chops the notes to the grid |
 | Glue | `Ctrl+G` | Joins touching notes |
@@ -112,7 +116,7 @@ The `Scripts` column of the `Tools` menu lists piano roll scripts: LYNX SHARE's 
 | Export MIDI | `Ctrl+Shift+M` | Exports the pattern as a MIDI file |
 | Zoom | `PageUp` / `PageDown` | Zooms in or out |
 
-The note tools (Arpeggiate, Strum, Flip, Randomise, Quantize, Chop and others) open dialogs. Their keys are on the [Shortcuts](/wiki/shortcuts/) page.
+The note tools (Arpeggiate, Strum, Flip, Randomize, Quantize, Chop and others) open dialogs. Their keys are on the [Shortcuts](/wiki/shortcuts/) page.
 
 ## Good to know
 

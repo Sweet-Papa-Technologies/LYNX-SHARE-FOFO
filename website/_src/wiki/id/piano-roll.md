@@ -1,5 +1,5 @@
 ---
-source: a73763934f
+source: a069aa377c
 ---
 ![Piano Roll](/assets/img/pianoroll.webp)
 
@@ -30,7 +30,7 @@ Setiap alat punya tombol huruf. Huruf-huruf itu berfungsi saat piano keyboard ke
 | Penghapus | `D` | Klik atau seret untuk menghapus |
 | Mute | `T` | Klik atau seret untuk me-mute atau meng-unmute not |
 | Pisau | `C` | Seret garis untuk memotong melintasi not, klik memotong di titik itu |
-| Laso | `E` | Seret menggambar kotak seleksi. `Shift` menambah |
+| Laso | `E` | Seret menggambar kotak seleksi. `Shift` menambah, atau mengeluarkan jika not pertama yang disentuhnya sudah terpilih |
 | Zoom | `Z` | Klik memperbesar, seret sebuah rentang untuk zoom ke sana, klik kanan memperkecil |
 | Dengarkan | `Y` | Klik atau seret memainkan not di bawah kursor |
 
@@ -41,7 +41,8 @@ Setiap alat punya tombol huruf. Huruf-huruf itu berfungsi saat piano keyboard ke
 - Klik kanan menghapus not, di alat apa pun.
 - Klik dua kali sebuah not untuk membuka propertinya.
 - `Alt`+roda di atas not mengubah velocity-nya.
-- `Ctrl`+seret untuk memilih. `Ctrl`+klik menambahkan not ke seleksi atau menghapusnya.
+- `Ctrl`+seret untuk memilih. `Ctrl`+klik memilih satu not saja, dan `Ctrl+Shift`+klik menambahkannya ke seleksi atau mengeluarkannya, seperti di FL Studio 2026.
+- `Shift juga memilih dengan alat Gambar, dan hanya menambah (LYNX)` di menu Tampilan (mati secara bawaan) membuat `Shift`+seret dengan Pensil menggambar kotak seleksi dan `Shift`+klik memilih sebuah not.
 - Tahan `Alt` saat menyeret untuk mengabaikan snap. `Backspace` mematikan dan menyalakan snap.
 - Dengan beberapa not terpilih, handle stretch meregangkan atau memampatkannya dalam waktu.
 
@@ -59,7 +60,7 @@ Klik penggaris untuk mengatur posisi. `Ctrl`+seret, seret dengan klik kanan, ata
 |---|---|
 | Snap | "Main" mengikuti snap di toolbar utama, atau pilih satu untuk jendela ini. |
 | Chord | Mengklik membuat chord yang dipilih, dengan not yang diklik sebagai root. `Shift+N` kembali ke not tunggal. Daftar yang sama adalah `Stempel akor` di menu Piano roll. |
-| Tangga nada | Menyorot not dari sebuah tangga nada. Tombol terpisah men-snap not baru dan not yang dipindahkan, serta MIDI masuk, ke tangga nada yang dipilih. Not yang dipindahkan lalu bergerak per langkah tangga nada, sehingga chord tetap berada di tangga nada, dan `Up` serta `Down` memindahkan satu langkah tangga nada. |
+| Tangga nada | Menyorot not dari sebuah tangga nada. Tombol terpisah men-snap not baru dan not yang dipindahkan, serta MIDI masuk, ke tangga nada yang dipilih. Not yang dipindahkan lalu bergerak per langkah tangga nada, sehingga chord tetap berada di tangga nada, dan `Shift+Up` serta `Shift+Down` memindahkan satu langkah tangga nada. |
 | Slide (`S`) | Not baru menjadi not slide. Not yang sedang berbunyi meluncur ke sana (glide 808). |
 | Ghost note (`Alt+V`) | Menampilkan not channel lain di belakang notemu. |
 | Warna not | Not baru mendapat warna ini. Ada 16. |
@@ -82,6 +83,8 @@ Menu `Alat` di Piano roll membuka alat not FL Studio sebagai dialog. Alat-alat i
 | Scale levels | `Alt+X` | Menskalakan level not dari awal sampai akhir seleksi, dengan `Offset`, `Tengah` (nilai yang menjadi pusat skala), dan `Tegangan` |
 | LFO | `Alt+O` | Menulis bentuk LFO ke level not. Klik kanan slider `Periode` untuk daftar dari 1 step sampai 512 step |
 
+![Chopper di Piano roll: pola potongan, Time mul, dan level yang diberikannya pada not baru](/assets/img/wiki/chopper.webp)
+
 ## Alat MIDI dan skrip
 
 `Alat › Alat MIDI...` di menu Piano roll membuka panel dengan Arpeggiate, Chop, Connect, Ornament, Quantize, Recombine, Span, Strum, Time Warp, dan Velocity Shaper.
@@ -97,10 +100,11 @@ Kolom `Skrip` di menu `Alat` mencantumkan skrip piano roll: milik LYNX SHARE sen
 | Salin, potong, tempel | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Menyalin, memotong, atau menempel not |
 | Duplikat | `Ctrl+B` | Menduplikasi seleksi |
 | Hapus | `Del` | Menghapus seleksi |
-| Transpose | `Up` / `Down` | Menggeser seleksi satu semiton |
+| Transpose | `Shift+Up` / `Shift+Down` | Menggeser seleksi satu semiton |
 | Transpose oktaf | `Ctrl+Up` / `Ctrl+Down` | Menggeser seleksi satu oktaf |
-| Geser sedikit | `Left` / `Right` | Menggeser seleksi satu langkah grid |
-| Kuantisasi cepat | `Ctrl+Q` | Mengkuantisasi awal dan panjang |
+| Geser sedikit | `Shift+Left` / `Shift+Right` | Menggeser seleksi satu langkah grid |
+| Gulir | `Up` / `Down` / `Left` / `Right` | Menggulir tampilan. Dengan ekstra LYNX `Tombol panah memindahkan pilihan tanpa Shift (LYNX)`, dan di tata letak Clip-launch dan Sederhana, tombol ini menggeser seleksi |
+| Kuantisasi cepat | `Ctrl+Q` (`⌥⌘Q` di macOS) | Mengkuantisasi awal dan panjang |
 | Kuantisasi awal | `Shift+Q` | Mengkuantisasi awalnya saja |
 | Cacah | `Ctrl+U` | Mencacah not ke grid |
 | Rekatkan | `Ctrl+G` | Menggabungkan not yang bersentuhan |

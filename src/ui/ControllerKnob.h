@@ -4,9 +4,11 @@
 // Controller, Control Surface, Voltage Controller).
 
 #include "engine/AudioEngine.h"
+#include "ui/FlMods.h" // (issue #393: FL's Ctrl role, ⌘ on a Mac, as the texts say)
 #include "ui/AutomationUi.h"
 #include "ui/I18n.h"
 #include "ui/LiveLook.h"
+#include "ui/ModRing.h"
 #include "ui/Theme.h"
 #include "ui/ValueControl.h"
 
@@ -14,9 +16,10 @@ namespace lynx::ctlui
 {
 // A small rotary control with LYNX's control contract (drag, Ctrl = fine, wheel, Alt / middle-click reset, right-click
 // menu with automation and controller links when `spec.target` is set).
-class Knob final : public juce::Component
+class Knob final : public juce::Component, public modring::TargetSource
 {
 public:
+    std::optional<AutomationTarget> modTargetAt (juce::Point<int>) override { return spec.target; } // (round 190ox: drag-to-assign)
     Knob (AudioEngine* e, ui::ValueSpec s, std::function<double()> get, std::function<void (double)> set)
         : engine (e), spec (std::move (s)), getter (std::move (get)), setter (std::move (set))
     {
@@ -50,6 +53,8 @@ public:
         arc.addCentredArc (box.getCentreX(), box.getCentreY(), radius, radius, 0.0f, -sweep * 0.5f, -sweep * 0.5f + sweep * (float) v, true);
         g.setColour (isMouseOverOrDragging() ? theme::colour::accent : theme::colour::knobArc);
         g.strokePath (arc, juce::PathStrokeType (3.0f));
+        if (spec.target) // round 190ox: the modulation rings (inside the value arc)
+            modring::drawFor (g, box, (float) v, *spec.target);
 
         if (compact)
             return; // (just the dial: the value is in the hint)
@@ -73,11 +78,23 @@ public:
             repaint();
             return;
         }
+        // round 190ox: a modulator armed in the Modulators panel: the drag sets its depth here
+        if (spec.target && modring::armed() >= 0 && modring::beginDepthDrag (*spec.target))
+        {
+            depthAnchor = e.position.y;
+            return;
+        }
         drag.begin (e, getter());
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (modring::depthDragging())
+        {
+            modring::dragDepth (depthAnchor - e.position.y, flmods::ctrl (e.mods) || e.mods.isShiftDown());
+            repaint();
+            return;
+        }
         if (! drag.isActive())
             return;
         setter (drag.update (e, spec));
@@ -87,6 +104,8 @@ public:
 
     void mouseUp (const juce::MouseEvent&) override
     {
+        if (modring::depthDragging())
+            modring::endDepthDrag();
         drag.end();
         ui::hideValueTip();
     }
@@ -117,6 +136,7 @@ private:
     std::function<double()> getter;
     std::function<void (double)> setter;
     ui::ValueDrag drag;
+    float depthAnchor = 0.0f;
 };
 
 inline ui::ValueSpec unitSpec (const juce::String& name, double def, std::optional<AutomationTarget> target)

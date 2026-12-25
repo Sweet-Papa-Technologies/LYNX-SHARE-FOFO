@@ -63,10 +63,24 @@ public:
     QuickTipWindow();
     ~QuickTipWindow() override;
     juce::String getTipFor (juce::Component& c) override;
+    // Issue #331 (round 190sk, audio2000): JUCE gives a tooltip window the scale of the component under the mouse
+    // WITHOUT the global UI zoom (Component::getApproximateScaleFactorForComponent divides it out), so with LYNX's
+    // interface zoom (Options › UI scale, 150 %...) the bubble was drawn unzoomed and placed in unzoomed pixels: far to the
+    // left of the control (at 150 %, two thirds of its x). The window's scale is that one times the global zoom.
+    float getDesktopScaleFactor() const override;
+    static float scaleFor (const juce::Component* underMouse);
+    // Issues #401 / #403 (round 190vl, yannikthegenius; ~30 Linux crash reports of 0.1.33): on X11 / XWayland the bubble's
+    // own window still gets the pointer's enter and move events (JUCE's windowIgnoresMouseClicks drops only the clicks), so
+    // the component under the mouse could be this bubble, and its scale asked this window's scale again, without end: a
+    // stack overflow as soon as the pointer touched a quick tip. The scale for `underMouse` as the window uses it: the last
+    // good one while the pointer is on the bubble (or the question comes back round), else scaleFor.
+    float scaleForPointerOn (const juce::Component* underMouse) const;
 
 private:
     struct Look;
     std::unique_ptr<Look> look;
+    mutable float lastScale = 0.0f;  // (0 = none yet: the global zoom)
+    mutable bool askingScale = false; // (a question that comes back round gets lastScale)
 };
 
 class HintBar final : public juce::Component
@@ -75,12 +89,17 @@ public:
     // `live`: the value is changing under the mouse (drawn in the accent colour).
     void setHint (const Hint& hint, bool live = false);
     const Hint& getHint() const noexcept { return current; }
+    // Issue #296 (round 190ri): what the bar shows while the pointer is on it — the hint it shows, or a hint it had to
+    // cut in the last `seconds` (on its way to the bar the pointer crosses other controls, whose hints replaced it). A cut
+    // hint shows whole in the bar's quick-tip bubble.
+    Hint hintToKeep (double seconds = 4.0) const;
     void paint (juce::Graphics& g) override;
     // Round 190kn (DF-47): a right-click on the hint bar opens what FL 2026 opens there, the toolbars menu (captured:
     // details190kn raw/f09), which the owner gives through `onMenu`; LYNX adds the shown value and text for the clipboard
     // at its end (FL's own "copy any value" is the controls' Copy value, which LYNX's value menus have too)
     void mouseDown (const juce::MouseEvent& e) override;
     juce::PopupMenu copyMenu() const; // (tests / shots)
+    juce::PopupMenu rightClickMenu() const; // what the right-click opens: onMenu's menu, a separator, copyMenu's items
     std::function<juce::PopupMenu()> onMenu;
     // Round 190jo (design190ia FM-7, the Pattern toolbar only): the hint a step larger and brighter, as FL's (cap 8 on one
     // line, cap 7 on two; FL cap 11 / 9); the other toolbars and windows keep the smaller text
@@ -95,6 +114,8 @@ public:
 
 private:
     Hint current;
+    Hint lastCut;           // (issue #296) the last hint that did not fit, and when it was last shown
+    double lastCutMs = 0.0;
     bool live = false;
     bool larger = false;
     // rollup 0.1.30 step 13: the text's items and lines as last laid out (HintBar.cpp), made again only when the text, the

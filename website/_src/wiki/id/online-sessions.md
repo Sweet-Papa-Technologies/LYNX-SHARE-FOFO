@@ -1,5 +1,5 @@
 ---
-source: 7db9a73959
+source: df14a107f8
 ---
 Ada dua cara mengerjakan proyek bersama orang lain, dan keduanya ada di `File › Sesi online`. Paket adalah file yang kamu kirim ke teman, yang lalu mengirim sebuah bagian kembali. Tidak butuh jaringan, akun, atau server. Sesi live menghubungkan semua orang lewat internet melalui relay LYNX SHARE, dan setiap perubahan sampai ke semua orang. Hingga 4 orang ikut dalam satu proyek, termasuk kamu.
 
@@ -69,7 +69,7 @@ Menu `File › Sesi online` punya perintah berikut selama sesi berjalan:
 | `Akhiri sesi live` | Untuk host. Semua orang keluar, dan kodenya berhenti berlaku |
 | `Keluar dari sesi live` | Untuk tamu. Bagianmu dari proyek tetap bersamamu |
 
-Di `Orang dan izin...`, setiap orang mendapat salah satu dari empat peran: `Channel, pattern, insert, dan barisnya sendiri`, `Bagiannya sendiri + tempo dan pengaturan proyek`, `Semuanya`, atau `Hanya mendengarkan (tanpa suntingan)`. Mematikan sebuah izin tidak pernah menghapus apa pun.
+Di `Orang dan izin...`, setiap orang mendapat salah satu dari empat peran: `Channel, pattern, insert, dan barisnya sendiri`, `Bagiannya sendiri + tempo dan pengaturan proyek`, `Semuanya`, atau `Hanya mendengarkan (tanpa suntingan)`. Mematikan sebuah izin tidak pernah menghapus apa pun. Pilihan kelima, `Keluarkan dari sesi`, mengeluarkan orang itu dari sesi. Secara bawaan sesi lalu mendapat kode undangan baru untuk yang bergabung berikutnya, dan orang yang masih di dalamnya terus berjalan; `Pertahankan kode yang sama` mempertahankan kode lama.
 
 ## Plugin yang tidak dimiliki orang lain
 
@@ -108,7 +108,8 @@ Sesi live hanya terhubung selama kamu berada di dalamnya. Semuanya lewat relay `
 ## Baik diketahui
 
 - `Hanya bagiannya sendiri` adalah kesopanan antar musisi, bukan perlindungan salin. Paketnya zip biasa.
-- Kedua pihak sebaiknya memakai versi LYNX SHARE yang sama. Ringkasan paket memberi peringatan kalau berbeda.
+- Semua orang dalam sesi sebaiknya memakai LYNX SHARE 0.1.33. Tamu dengan 0.1.32 bisa bergabung dan mengedit, tetapi insert yang efeknya dimatikan tetap diputar dengan efek menyala di sana, dan trek yang disematkan serta catatan trek dan insert tidak ditampilkan; sisi 0.1.33 menampilkan pemberitahuan untuk memperbarui. Dalam sesi yang host-nya memakai 0.1.32, sakelar efek, trek yang disematkan, dan catatan dari tamu 0.1.33 tidak bertahan. Tamu dengan 0.1.31.x juga tetap memakai tempo dan pengaturan proyeknya sendiri, dan host diberi tahu. Ringkasan paket memberi peringatan kalau versinya berbeda.
+- Belum dibagikan dalam sesi langsung: VCA, volume utama, modulator, kisi klip, groove, snapshot mix, dan tampilan Master. Perubahan pada salah satunya tetap di komputermu, dan sebuah petunjuk menyebutkannya saat pertama kali.
 - Tamu yang koneksinya putus tersambung kembali sendiri dan suntingannya tetap ada.
 - Kalau LYNX SHARE milik host tertutup selama sesi, saat dijalankan berikutnya program menawarkan untuk melanjutkannya, dan para tamu tersambung kembali sendiri.
 - Jika LYNX SHARE milik tamu tertutup selama sesi, saat dibuka berikutnya akan ditanya apakah mau masuk kembali. `Masuk lagi` mengembalikanmu sebagai orang yang sama, dengan bagianmu dan semua yang sudah kamu ubah. Ini berlaku selama 12 jam.

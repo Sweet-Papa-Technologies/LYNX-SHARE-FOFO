@@ -25,7 +25,7 @@ The friend does this:
 2. Add your own channels, patterns and audio on your inserts and Playlist tracks. The host's material is left as it is.
 3. Choose `File › Online session › Send my part back...` and send the new package to the host.
 
-Each guest gets a colour, 20 mixer inserts and 16 Playlist tracks.
+Each guest gets a color, 20 mixer inserts and 16 Playlist tracks.
 
 ## Merge a part
 
@@ -33,7 +33,7 @@ The host does this:
 
 1. Open the project that was sent.
 2. Choose `File › Online session › Merge a part...` and pick the package your friend sent back.
-3. The friend's channels, patterns, notes, clips and inserts are added in their colour. Nothing of yours is changed.
+3. The friend's channels, patterns, notes, clips and inserts are added in their color. Nothing of yours is changed.
 
 Merging is one undo step. A newer part from the same friend replaces the earlier one.
 
@@ -71,7 +71,7 @@ The `File › Online session` menu has these commands while a session runs:
 | `End live session` | For the host. Everyone leaves, and the code stops working |
 | `Leave live session` | For a guest. Your part of the project stays with you |
 
-In `People and permissions...`, each person gets one of four roles: `Their own channels, patterns, inserts and rows`, `Their own parts + tempo and project settings`, `Everything` or `Listen only (no edits)`. Turning a permission off never deletes anything.
+In `People and permissions...`, each person gets one of four roles: `Their own channels, patterns, inserts and rows`, `Their own parts + tempo and project settings`, `Everything` or `Listen only (no edits)`. Turning a permission off never deletes anything. The fifth choice, `Remove from the session`, takes the person out of the session. By default the session then gets a new invite code for new joins, and the people still in it keep going; `Keep the same code` keeps the old one.
 
 ## Plugins the others do not have
 
@@ -95,11 +95,11 @@ A guest does this:
 2. Choose one. Its window lists the plugin's parameters as sliders, with `Search parameters`.
 3. Add notes and move the sliders. The window shows `Updating...` while the host's computer renders, then `Up to date`.
 
-- The plugin stays on the host's computer and runs under the host's licence. LYNX SHARE never sends the plugin, its files, its presets or its licence.
+- The plugin stays on the host's computer and runs under the host's license. LYNX SHARE never sends the plugin, its files, its presets or its license.
 - The guest hears a render that follows the notes and values after a moment. It is not played live, and the guest does not get the plugin's own window.
 - While the host is away, the last render plays. Sharing stops when the session ends, and the last render stays.
 - A guest with the `Listen only (no edits)` role cannot use shared plugins.
-- Some plugin licences do not allow other people to operate the plugin, even remotely. Check each licence before you share.
+- Some plugin licenses do not allow other people to operate the plugin, even remotely. Check each license before you share.
 
 ## What goes over the network
 
@@ -110,7 +110,8 @@ A live session connects only while you are in one. Everything goes through the r
 ## Good to know
 
 - `Only their own part` is a courtesy between musicians, not copy protection. The package is a normal zip.
-- Both sides should use the same LYNX SHARE version. The package summary warns when they differ.
+- Everyone in a session should use LYNX SHARE 0.1.33. A guest on 0.1.32 can join and edit, but it plays an insert whose effects are switched off with its effects on, and it does not show pinned tracks or track and insert notes; the 0.1.33 side shows a notice asking to update. In a session hosted on 0.1.32, a 0.1.33 guest's effects switch, pinned tracks and notes do not stay. A guest on 0.1.31.x also keeps its own tempo and project settings, and the host is told so. The package summary warns when the versions differ.
+- Not shared in a live session yet: VCAs, the main volume, modulators, the clip grid, grooves, mix snapshots and the Master's look. A change to one of them stays on your computer, and a hint says so the first time.
 - A guest whose connection drops reconnects by itself and keeps their edits.
 - If the host's LYNX SHARE closes during a session, the next start offers to resume it, and the guests reconnect by themselves.
 - If a guest's LYNX SHARE closes during a session, the next start asks whether to go back in. `Go back in` returns you as the same person, with your part and everything you had changed. This works for 12 hours.

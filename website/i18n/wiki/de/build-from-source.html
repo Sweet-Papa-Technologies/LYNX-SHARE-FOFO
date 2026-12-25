@@ -1,6 +1,7 @@
 <p>LYNX SHARE ist in C++20 mit JUCE 8 geschrieben und wird mit CMake gebaut. Der Quellcode liegt unter <a href="https://github.com/Ka1-S/LYNX-SHARE">github.com/Ka1-S/LYNX-SHARE</a> und steht unter der GNU Affero General Public License v3.0. Die Release-Dateien baut GitHub Actions aus dem getaggten Quellcode. Diese Seite brauchst du also nur, wenn du den Code ändern oder selbst bauen willst.</p>
 <h2 id="build-on-linux">Unter Linux bauen</h2>
 <ol><li>Installiere die unten aufgeführten Abhängigkeiten.</li><li>Hole den Quellcode mit <code>git clone https://github.com/Ka1-S/LYNX-SHARE.git lynx</code> und wechsle in den Ordner <code>lynx</code>.</li><li>Konfiguriere mit <code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release</code>.</li><li>Baue mit <code>cmake --build build</code>.</li></ol>
+<p>Um nur die App zu bauen, füge beim Konfigurieren <code>-DLYNX_BUILD_TESTS=OFF -DLYNX_BUILD_TOOLS=OFF</code> hinzu und baue mit <code>cmake --build build --target LYNX</code>. Das Erste lässt die Testprogramme weg, das Zweite die Entwicklerwerkzeuge. <code>-DLYNX_LTO=OFF</code> verkürzt zusätzlich das Linken, das Programm wird dann aber etwas langsamer.</p>
 <p>Die Abhängigkeiten unter Ubuntu 24.04:</p>
 <pre><code>sudo apt install build-essential cmake ninja-build pkg-config libasound2-dev libjack-jackd2-dev libx11-dev \
   libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl-dev</code></pre>

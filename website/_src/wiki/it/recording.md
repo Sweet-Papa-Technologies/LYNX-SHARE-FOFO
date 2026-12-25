@@ -1,5 +1,5 @@
 ---
-source: 094cbefd18
+source: 07de9be03b
 ---
 ![La finestra Registrazione chiede cosa registrare: audio, note e automazione, tutto, oppure audio nell'editor audio](/assets/img/wiki/record-dialog.webp)
 
@@ -10,12 +10,14 @@ Il pulsante di registrazione nel trasporto, o il tasto `R`, attiva la registrazi
 1. Apri `Opzioni › Impostazioni audio...` e scegli un dispositivo di ingresso.
 2. Apri il [Mixer](/wiki/mixer/) (`F9`) e seleziona un insert vuoto.
 3. Clicca il riquadro di ingresso sopra gli slot effetto dell'insert e scegli un ingresso. Le coppie stereo vengono per prime, i canali singoli sono contrassegnati da `(mono)`.
-4. Clicca il pulsante di armo della registrazione accanto al riquadro di ingresso.
+4. Clicca il pulsante di armo della registrazione accanto al riquadro di ingresso, o il punto nella fila di icone sotto la striscia dell'insert.
 5. Premi `R` e scegli `Audio, nella Playlist come clip audio`.
 6. Premi play se la riproduzione non è partita da sola, e suona.
 7. Premi stop. La take è una clip audio nella Playlist.
 
 `Shift+R` esegue i passi da 4 a 6 con un solo tasto: arma l'insert selezionato, registra solo audio e avvia la riproduzione. Premilo di nuovo per fermare.
+
+Un insert armato non ha bisogno di un ingresso. Senza ingresso registra l'audio instradato verso di esso (sample, strumenti, altri insert) nella posizione scelta nel menu del riquadro di ingresso, `Dopo l'EQ` per impostazione predefinita, così puoi fare il bounce di un insert su una clip mentre lo ascolti. Se ha anche un ingresso, la take contiene insieme l'ingresso e l'audio instradato, come in FL Studio.
 
 Quando scegli un ingresso per un insert che registra più di quell'ingresso (vengono registrati anche gli altri canali che gli inviano), LYNX SHARE chiede, come fa FL Studio, se passare a `Solo ingresso esterno`. Rispondi `Sì` per registrare solo l'ingresso su quell'insert.
 
@@ -81,7 +83,7 @@ Le opzioni sono in `Opzioni › Registrazione` e nel menu del clic destro del pu
 
 `Bassa latenza in registrazione` si trova nel menu del tasto destro del pulsante di registrazione e nel menu dell'insert del Mixer sotto `Registrazione su disco`. È disattivato per impostazione predefinita. Finché un insert con un ingresso è armato, o il suo monitoraggio è su `On`, gli effetti che aggiungono latenza sul suo percorso verso il Master vengono bypassati. Cambia solo ciò che senti: un insert mantiene tutti i suoi effetti quando la take è prelevata dopo di essi, per esempio con `Dopo gli effetti`. Gli effetti tornano quando l'insert viene disarmato.
 
-`Compensazione della latenza` è nello stesso menu `Registrazione su disco` ed è attivo per impostazione predefinita, come in FL Studio. Sposta ogni take indietro del tempo di andata e ritorno del dispositivo audio, del valore `Regolazione fine (campioni)` delle impostazioni audio e del ritardo di compensazione dei plugin. Disattivalo per tenere le take dove sono state registrate.
+`Allinea le registrazioni alla latenza audio` (FL Studio: Latency compensation) è nello stesso menu `Registrazione su disco` ed è attivo per impostazione predefinita, come in FL Studio. Sposta ogni take indietro del tempo di andata e ritorno del dispositivo audio, del valore `Regolazione fine (campioni)` delle impostazioni audio e del ritardo di compensazione dei plugin. Disattivalo per tenere le take dove sono state registrate.
 
 `Strumenti › Annulla registrazione` butta via ciò che il passaggio di registrazione corrente ha scritto (le sue note, l'automazione e le take audio) e disattiva la registrazione. La riproduzione continua e gli insert armati restano armati.
 

@@ -1,4 +1,6 @@
 #include "ui/WaveformView.h"
+#include "core/EditorGestures.h" // (issue #290, round 190sv: gesture::pinchZoomFactor)
+#include "engine/SafeWrite.h"
 
 #include "core/SamplerPage.h"
 #include "core/Spectrogram.h"
@@ -108,7 +110,7 @@ private:
         {
             const auto bytes = wave::serialise (s);
             const auto temp = cacheFile.withFileExtension ("tmp");
-            if (temp.replaceWithData (bytes.data(), bytes.size()))
+            if (safewrite::replaceWithData (temp, bytes.data(), bytes.size()))
                 temp.moveFileTo (cacheFile);
             pruneDiskCache (folder);
         }
@@ -198,7 +200,9 @@ void WaveformCache::finished (const juce::String& path, std::shared_ptr<const wa
 {
     {
         std::lock_guard<std::mutex> guard (lock);
-        if (summary != nullptr)
+        if (stale.erase (path) != 0) // (round 190tm: made from the file as it was before a reload)
+            state.erase (path);
+        else if (summary != nullptr)
         {
             ready[path] = std::move (summary);
             state.erase (path);
@@ -208,6 +212,19 @@ void WaveformCache::finished (const juce::String& path, std::shared_ptr<const wa
     }
     if (! cancel.load())
         sendChangeMessage(); // any thread; delivered on the message thread
+}
+
+void WaveformCache::forget (const juce::String& path)
+{
+    {
+        std::lock_guard<std::mutex> guard (lock);
+        ready.erase (path);
+        if (const auto it = state.find (path); it != state.end() && it->second)
+            stale.insert (path);
+        else
+            state.erase (path);
+    }
+    sendChangeMessage();
 }
 
 bool WaveformCache::waitUntilIdle (int timeoutMs)
@@ -241,6 +258,94 @@ float normalisingGain (const wave::Summary& summary)
 
 namespace
 {
+// Issue #277 (round 190qr): the samples themselves (WaveStyle::samples), zoomed far in: per lane and physical pixel
+// column the highest and lowest value the signal takes over the column (its frames, and the line between frames at the
+// column's edges), filled at least one physical pixel thick, so single cycles and the exact frame a cut lands on show.
+// A stereo view draws each channel, a merged one the mean of the two.
+void appendSampleWaveform (juce::Path& wave, float scale, juce::Rectangle<float> body, juce::Rectangle<float> visible, const SampleData& data,
+                           double startFrame, double framesPerPixel, const WaveStyle& style)
+{
+    const auto columns = (int) std::ceil (visible.getWidth() * scale) + 1;
+    const auto framesPerColumn = framesPerPixel / scale;
+    const auto firstFrame = startFrame + (double) (visible.getX() - body.getX()) * framesPerPixel;
+    const auto stereo = style.stereo && data.isStereo();
+    const auto lanes = stereo ? 2 : 1;
+    const auto laneHeight = body.getHeight() / (float) lanes;
+    const auto frames = (std::int64_t) data.frames();
+    const float* const left = data.leftData();
+    const float* const right = data.rightData();
+    std::vector<float> hi ((std::size_t) columns), lo ((std::size_t) columns);
+    std::vector<char> valid ((std::size_t) columns);
+
+    for (int lane = 0; lane < lanes; ++lane)
+    {
+        const auto at = [&] (std::int64_t f) {
+            f = std::clamp<std::int64_t> (f, 0, frames - 1);
+            return stereo ? (lane == 0 ? left[f] : right[f]) : (left[f] + right[f]) * 0.5f;
+        };
+        const auto atFraction = [&] (double f) {
+            const auto i = (std::int64_t) std::floor (f);
+            const auto t = (float) (f - (double) i);
+            return at (i) + (at (i + 1) - at (i)) * t;
+        };
+        for (int x = 0; x < columns; ++x)
+        {
+            auto from = firstFrame + (double) x * framesPerColumn;
+            auto to = from + framesPerColumn;
+            if (to < from)
+                std::swap (from, to);
+            if (to < 0.0 || from > (double) (frames - 1) || frames < 2)
+            {
+                valid[(std::size_t) x] = 0;
+                continue;
+            }
+            from = std::max (0.0, from);
+            to = std::min ((double) (frames - 1), to);
+            auto top = std::max (atFraction (from), atFraction (to)), bottom = std::min (atFraction (from), atFraction (to));
+            for (auto f = (std::int64_t) std::ceil (from); (double) f <= to; ++f)
+            {
+                top = std::max (top, at (f));
+                bottom = std::min (bottom, at (f));
+            }
+            auto gain = style.gain;
+            if (style.envelope) // (#230: a fade's gain, column by column)
+                gain *= juce::jlimit (0.0f, 1.0f, style.envelope (visible.getX() + (float) x / scale));
+            valid[(std::size_t) x] = 1;
+            hi[(std::size_t) x] = juce::jlimit (-1.0f, 1.0f, top * gain);
+            lo[(std::size_t) x] = juce::jlimit (-1.0f, 1.0f, bottom * gain);
+        }
+
+        auto centre = body.getY() + laneHeight * ((float) lane + 0.5f);
+        if (! style.silenceLine.isTransparent())
+            centre = (std::floor (centre * scale) + 0.5f) / scale;
+        const auto half = laneHeight * 0.5f - 1.0f;
+        const auto thick = 1.0f / scale; // (at least one physical pixel: a flat stretch stays a visible line)
+        const auto px = [&] (int i) { return visible.getX() + (float) i / scale; };
+        const auto yTop = [&] (int i) { return centre - hi[(std::size_t) i] * half - thick * 0.5f; };
+        const auto yBottom = [&] (int i) { return std::max (centre - lo[(std::size_t) i] * half + thick * 0.5f, yTop (i) + thick); };
+        int x = 0;
+        while (x < columns)
+        {
+            while (x < columns && ! valid[(std::size_t) x])
+                ++x;
+            if (x >= columns)
+                break;
+            const auto runStart = x;
+            while (x < columns && valid[(std::size_t) x])
+                ++x;
+            const auto runEnd = x;
+            wave.startNewSubPath (px (runStart), yTop (runStart));
+            for (int i = runStart + 1; i < runEnd; ++i)
+                wave.lineTo (px (i), yTop (i));
+            wave.lineTo (px (runEnd), yTop (runEnd - 1));
+            wave.lineTo (px (runEnd), yBottom (runEnd - 1));
+            for (int i = runEnd - 1; i >= runStart; --i)
+                wave.lineTo (px (i), yBottom (i));
+            wave.closeSubPath();
+        }
+    }
+}
+
 // The clean style: per lane, the peak envelope mirrored around the centre and filled as one anti-aliased
 // path in a single colour; no RMS layer, no outline, so it reads calmly at any zoom. The envelope is computed
 // per physical pixel and lightly smoothed (a 1-2-1 blend that never goes below the true peak), which removes
@@ -248,6 +353,11 @@ namespace
 void appendCleanWaveform (juce::Path& wave, float scale, juce::Rectangle<float> body, juce::Rectangle<float> visible, const wave::Summary& summary,
                           double startFrame, double framesPerPixel, const WaveStyle& style)
 {
+    if (style.samples != nullptr && std::abs (framesPerPixel) < sampleDetailFrames && style.samples->frames() == summary.frames)
+    {
+        appendSampleWaveform (wave, scale, body, visible, *style.samples, startFrame, framesPerPixel, style);
+        return;
+    }
     const auto columns = (int) std::ceil (visible.getWidth() * scale) + 1;
     const auto framesPerColumn = framesPerPixel / scale;
     const auto firstFrame = startFrame + (double) (visible.getX() - body.getX()) * framesPerPixel;
@@ -280,6 +390,8 @@ void appendCleanWaveform (juce::Path& wave, float scale, juce::Rectangle<float> 
             const auto p = from < 0.0 ? wave::Point {} : summary.query (from, to, lanes == 2 ? lane : -1);
             valid[(std::size_t) x] = p.valid ? 1 : 0;
             peak[(std::size_t) x] = p.valid ? std::min (1.0f, std::max (std::abs (p.hi), std::abs (p.lo)) * style.gain) : 0.0f;
+            if (style.envelope && p.valid) // #230 (round 190nq): a fade's gain, column by column
+                peak[(std::size_t) x] *= juce::jlimit (0.0f, 1.0f, style.envelope (visible.getX() + (float) x / scale));
         }
 
         for (int x = 0; x < columns; ++x)
@@ -410,7 +522,14 @@ void paintWaveform (juce::Graphics& g, juce::Rectangle<float> body, const wave::
             {
                 const auto top = (int) std::round ((float) lane * laneHeight);
                 const auto bottom = (int) std::round ((float) (lane + 1) * laneHeight);
-                const auto p = summary.query (from, to, lanes == 2 ? lane : -1);
+                auto p = summary.query (from, to, lanes == 2 ? lane : -1);
+                if (style.envelope && p.valid) // #230 (round 190nq): a fade's gain, column by column
+                {
+                    const auto k = juce::jlimit (0.0f, 1.0f, style.envelope (visible.getX() + (float) x / scale));
+                    p.hi *= k;
+                    p.lo *= k;
+                    p.rms *= k;
+                }
 
                 if (! p.valid)
                 {
@@ -675,6 +794,21 @@ void WaveformDisplay::mouseWheelMove (const juce::MouseEvent& e, const juce::Mou
     const auto anchor = viewStart + at * (viewEnd - viewStart);
     const auto factor = std::pow (0.8, (double) w.deltaY * 4.0); // (wheel up = closer)
     const auto width = juce::jlimit (1.0 / 512.0, 1.0, (viewEnd - viewStart) * factor);
+    setView (anchor - at * width, anchor - at * width + width);
+}
+
+// issue #290 (round 190sv): a touchpad pinch zooms as the wheel does (fingers apart: closer)
+void WaveformDisplay::mouseMagnify (const juce::MouseEvent& e, float scale)
+{
+    if (! zoomEnabled)
+    {
+        juce::Component::mouseMagnify (e, scale);
+        return;
+    }
+    const auto inner = getLocalBounds().toFloat().reduced (1.0f);
+    const auto at = juce::jlimit (0.0, 1.0, (double) ((e.position.x - inner.getX()) / juce::jmax (1.0f, inner.getWidth())));
+    const auto anchor = viewStart + at * (viewEnd - viewStart);
+    const auto width = juce::jlimit (1.0 / 512.0, 1.0, (viewEnd - viewStart) / gesture::pinchZoomFactor (scale));
     setView (anchor - at * width, anchor - at * width + width);
 }
 

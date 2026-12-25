@@ -1,12 +1,30 @@
+#include "core/FlVoiceBlock.h"
+#include "core/GrossBeat.h"
+#include "core/StepSlide.h"
+#include "core/Sections.h"
+#include "core/BassDrum.h"
+#include "core/Kepler.h"
+#include "core/Morphine.h"
+#include "core/ChordLaneOps.h"
 #include "core/ClipEnvelope.h"
 #include "core/FlCurve.h"
+#include "core/NoteConditions.h"
 #include "core/NoteRepeat.h"
 #include "core/PlaylistOps.h"
 #include "core/FlpExport.h"
+#include "core/FlpImport.h" // (round 190rm: flRawRange, the song-start values' ranges)
+#include "core/TrackVersions.h"
+#include "core/RackAutomation.h" // round 190ow (PAT-7: FL's channel order)
+#include "core/ModulatorExport.h"
+#include "core/TrackClips.h"
+#include "core/TrackStates.h"
+#include "core/ProjectContents.h"
 #include "core/Fpc.h"
 #include "core/SamplerPage.h"
+#include "core/SlicexInstrument.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -19,12 +37,14 @@
 #include "core/FlStateWrite.h"
 #include "core/FlWrapper.h"
 #include "core/FruityDance.h"
+#include "core/GoalKnobs.h"
 #include "core/PatternBlocks.h"
 #include "core/ThreeOsc.h"
 #include "core/TimeStretch.h"
 #include "core/MixerOps.h"
 #include "core/Transmitter.h"
 #include "core/Vocodex.h"
+#include "core/KeyRegions.h"
 
 namespace lynx::flpexport
 {
@@ -110,6 +130,37 @@ const FlGenerator* generatorFor (InstrumentKind kind) noexcept
 }
 
 bool originMatches (const ChannelDef& c) { return ! c.flOrigin.empty() && c.flOrigin.fingerprint == fingerprint (c); }
+
+bool sameName (const std::string& a, const std::string& b) noexcept
+{
+    return a.size() == b.size() && std::equal (a.begin(), a.end(), b.begin(), [] (char x, char y) {
+               return std::tolower ((unsigned char) x) == std::tolower ((unsigned char) y);
+           });
+}
+
+// FL's trial mark (plugin record flag 0x80, issue #282, REA_rodada190qs): FL sets it on a plugin it saved while that
+// plugin was a trial, and an FL where it still is one does not load its settings (it locks the plugin until it is
+// bought). The mark stays with the plugin it was saved with, whatever LYNX did to its settings, as FL's own resave keeps
+// it; a channel that now holds another generator (or none: FL writes the mark on plugin records only) loses it.
+bool keepsTrialMark (const ChannelDef& def, const std::string& generator)
+{
+    if (generator.empty())
+        return false;
+    if (! def.flOrigin.empty())
+        return sameName (def.flOrigin.plugin, generator);
+    // (no origin: the FPC kit and hosted plugins, which travel as themselves)
+    return generator == "FPC" ? def.instrument == InstrumentKind::fpc : generator == "Fruity Wrapper";
+}
+
+// the export report's line for a project from an FL trial save (Song::flTrialSaved, round 190qt)
+const char* const trialProjectNote = "This project came from an FL Studio trial save, so FL Studio's trial will treat it as one.";
+
+std::string trialNote (const std::string& label, const std::string& plugin)
+{
+    return label + ": " + plugin + " was saved by a trial of FL Studio. Where " + plugin
+           + " is still a trial, FL Studio keeps it locked and does not load its settings (as with FL's own trial saves);"
+             " an FL Studio that owns it loads them";
+}
 bool originMatches (const EffectSlot& s) { return ! s.flOrigin.empty() && s.flOrigin.fingerprint == fingerprint (s); }
 
 bool samplerLike (InstrumentKind k) noexcept { return k == InstrumentKind::sampler || k == InstrumentKind::audioClip; }
@@ -219,9 +270,23 @@ std::optional<std::pair<std::string, std::vector<std::uint8_t>>> substituteFor (
 }
 
 // LYNX's 0..1 automation value → FL's raw parameter value for a pattern event / initial value
-std::int32_t rawValue (const AutomationTarget& t, float v)
+std::int32_t rawValue (const AutomationTarget& t, float v, const Song* song = nullptr)
 {
     v = std::clamp (v, 0.0f, 1.0f);
+    // the PITCH knob (round 190py): cents within the channel's ±range
+    if (t.kind == AutomationTargetKind::channelParam && t.param == channelPitchParam)
+        return song != nullptr && t.index >= 0 && t.index < (int) song->channels.size()
+                   ? iround (channelPitchSemitones (song->channels[(std::size_t) t.index], v) * 100.0)
+                   : 0;
+    // Slicex's masters (round 190ti): the stored integer FL's host makes of the value
+    if (t.kind == AutomationTargetKind::channelParam && song != nullptr && t.index >= 0 && t.index < (int) song->channels.size()
+        && song->channels[(std::size_t) t.index].instrument == InstrumentKind::slicex && slicex::automatable (t.param))
+        return slicex::rawFromValue (t.param, v);
+    // Gross Beat's own raw ranges (round 190re; v is FL's normalised value: the scratch dial's turned round)
+    if (t.kind == AutomationTargetKind::effectParam && song != nullptr && t.param >= 0 && t.param < grossbeat::paramCount
+        && t.index >= 0 && t.index < (int) song->mixer.size() && t.slot >= 0 && t.slot < (int) song->mixer[(std::size_t) t.index].effects.size()
+        && song->mixer[(std::size_t) t.index].effects[(std::size_t) t.slot].kind == EffectKind::grossBeat)
+        return grossbeat::rawFromParam (t.param, t.param == grossbeat::scratchParam ? 1.0f - v : v);
     switch (t.kind)
     {
         case AutomationTargetKind::channelVolume:
@@ -453,7 +518,7 @@ RenderPlan planRenders (const Song& song, const Options& options)
         const auto t = *it;
         const auto& track = song.mixer[(std::size_t) t];
         const auto lynxOnly = std::any_of (track.effects.begin(), track.effects.end(),
-                                           [&] (const EffectSlot& s) { return song.slotActive (s) && ! effectExportable (s, options); });
+                                           [&] (const EffectSlot& s) { return song.slotActive (track, s) && ! effectExportable (s, options); });
         if (! lynxOnly)
             continue;
         // an insert heard only through inserts already bounced is in their audio
@@ -588,7 +653,7 @@ int applyInsertRender (Song& song, int track, const std::string& wav, std::int64
     for (int s = 0; s < (int) effects.size(); ++s)
     {
         auto& fx = effects[(std::size_t) s];
-        if (! song.slotActive (fx) || effectExportable (fx, options))
+        if (! song.slotActive (song.mixer[(std::size_t) track], fx) || effectExportable (fx, options))
             continue;
         names.push_back (effectInfo (fx.kind).name);
         fx.enabled = false;
@@ -661,6 +726,8 @@ std::vector<std::uint8_t> writeWrapper (const ForeignPlugin& p, bool instrument,
             set (0x20000u, ref->modXAftertouch);
             set (0x02000000u, ! ref->resetOnFlush);
             set (0x01000000u, ref->hostKeysFirst);
+            set (0x04000000u, ref->dpiAware);              // Settings › GUI (round 190oh)
+            set (0x40000000u, ref->scaleEditorDimensions);
             fixed = (ref->maxSizeBuffers ? 1u : 0u) | (ref->hostMaxBuffer ? 2u : 0u);
             flags2 = (ref->allNotesOffOnStop ? 0u : 0x1000u) | (ref->allowHostKeys ? 0x800u : 0u);
             set (0x8u, ref->processInactive); // "Process inactive inputs and outputs" (round 188d)
@@ -743,6 +810,9 @@ struct Converter
     // the FL slot (0..9) of each exported effect: (track, LYNX slot) → FL slot
     std::map<std::pair<int, int>, int> slotMap;
     std::map<std::pair<int, int>, std::string> slotPlugin; // → FL plugin name ("Fruity Wrapper" for hosted plugins)
+    // round 190ot: slots written as FL's own plugin from LYNX's parameters (a Master look, the Simple layout's Duck):
+    // their side input index is set by fixSideInputs as an imported state's is
+    std::set<std::pair<int, int>> ownState;
 
     std::uint32_t ticks (std::int64_t t) const { return (std::uint32_t) std::max<std::int64_t> (0, (t * filePpq + ppq / 2) / ppq); } // (rounded)
     std::string path (const std::string& p) const { return options.samplePath && ! p.empty() ? options.samplePath (p) : p; }
@@ -788,11 +858,18 @@ struct Converter
         out.beatUnit = meterUnit (song.beatUnit);
         out.swing = std::clamp (iround (song.swing * 128.0), 0, 128);
         out.mainPitch = iround (song.masterPitch);
+        if (song.mainVolume != unityFader) // (round 190oa, DF-21: FlpWrite writes FL's 12800 unless the project has its own)
+            out.controls.push_back ({ { flp::ControlId::mainVolume }, iround (song.mainVolume * 16000.0f) });
         out.currentPattern = std::clamp (song.currentPattern, 0, std::max (0, (int) song.patterns.size() - 1)) + 1;
         out.songMode = song.mode == PlayMode::song ? 1 : 0;
         out.showInfo = song.info.showOnOpen;
         out.currentArrangement = std::max (0, song.currentArrangement);
         out.playTruncatedNotes = song.playTruncatedNotes;
+        // round 190qt (owner's option A): a project from an FL trial save goes back as one (0x1C = 0, FL's values
+        // scrambled after it), so FL's trial treats it as FL's own trial save; every other project stays registered
+        out.trialSaved = song.flTrialSaved;
+        if (song.flTrialSaved)
+            report.notes.push_back (trialProjectNote);
         out.autoPdc = song.autoPdc;
         out.compensateAutomations = song.compensateAutomations;
         out.timeSignatureMode = song.timeSignatureMode;
@@ -800,9 +877,10 @@ struct Converter
         out.performanceMode = song.performanceMode;
         out.panLaw = song.panTriangular ? 2 : 0;
         out.autoCrossfades = song.autoCrossfades;
-        out.dataFolder = song.dataFolder;
+        // (round 190rc: a data folder missing on this computer is left out, as FL's own projects without one are saved)
+        out.dataFolder = song.dataFolder.empty() || ! options.folderExists || options.folderExists (song.dataFolder) ? song.dataFolder : std::string();
         out.hasScaleHighlight = true;
-        out.scaleHighlight = song.scaleHighlight.scale;
+        out.scaleHighlight = notetools::flMenuScaleIndex (song.scaleHighlight.scale); // (LYNX's index -> FL's)
         out.scaleRoot = song.scaleHighlight.root;
         out.title = song.info.title;
         out.artist = song.info.author;
@@ -906,7 +984,7 @@ struct Converter
         c.wrapperFlags = def.flWrapperFlags;
         // a hosted plugin's window: FL's "Detached" is flag 0x4 of the same record (issue #116, REA_rodada190i.md)
         if (def.instrument == InstrumentKind::plugin || def.plugin.foreign.format != ForeignPlugin::Format::none)
-            c.wrapperFlags = withFlDetached (def.flWrapperFlags >= 0 ? def.flWrapperFlags : 0x150, def.plugin.detached);
+            c.wrapperFlags = withFlDetached (def.flWrapperFlags >= 0 ? def.flWrapperFlags : def.smartDisable ? 0x170 : 0x150, def.plugin.detached); // (round 190ok: 0x20 = smart disable)
         c.enabled = ! def.muted;
         c.soloLock = def.soloLock;
         c.ghostShown = ! def.ghostHidden;
@@ -1008,7 +1086,25 @@ struct Converter
         }
 
         // the channel filter and articulators
-        if (def.sampler.flChannel.size() >= 88)
+        if (flvoiceblock::has (def))
+        {
+            // round 190rt (issue #311): a generator that carries the plugin voice processor's block (3x Osc, DX10,
+            // Granulizer, BeepMap) — FL loads the channel's records into it, so they are the block's own (its Envelope /
+            // instrument tab), not the Sampler's ADSR
+            const auto block = flvoiceblock::bytes (def);
+            for (int k = 0; k < 5; ++k)
+            {
+                auto& e = c.envelopes[(std::size_t) k];
+                e.present = true;
+                e.rawSize = 68;
+                std::memcpy (e.raw.data(), block.data() + 0x44 * k, 68);
+            }
+            c.envelopeCount = 5;
+            std::memcpy (&c.modX, block.data() + 0x15c, 4);
+            std::memcpy (&c.modY, block.data() + 0x160, 4);
+            std::memcpy (&c.filterType, block.data() + 0x168, 4);
+        }
+        else if (def.sampler.flChannel.size() >= 88)
         {
             // FL's own records as the import stored them (REA_rodada76)
             for (int k = 0; k < 5; ++k)
@@ -1067,7 +1163,7 @@ struct Converter
         {
             c.type = flp::ChannelType::instrument;
             c.pluginName = name;
-            c.pluginState = originMatches (def) && ! def.flOrigin.state.empty() ? def.flOrigin.state : def.pluginState;
+            c.pluginState = originMatches (def) && ! def.flOrigin.state.empty() ? def.flOrigin.state : def.pluginState.vec();
             // a dancer edited in LYNX keeps LYNX's text state: FL gets its own bytes (the sprite sheet's file included)
             if (def.instrument == InstrumentKind::fruitydance)
                 if (const auto dancer = dance::fromState (c.pluginState))
@@ -1077,6 +1173,15 @@ struct Converter
             if (def.instrument == InstrumentKind::fpc) // the kit as FPC's state (core/Fpc.h: FL's own bytes when nothing was edited)
                 if (const auto kit = fpc::read (c.pluginState))
                     c.pluginState = fpc::write (*kit);
+            if (def.instrument == InstrumentKind::keplerExo && ! keplerExoInFlWrapper (c.pluginState))
+            {
+                c.pluginState.clear(); // (FL's own default: the plugin crashes on a state that is not in its wrapper)
+                report.notes.push_back (channelLabel (def, index) + ": its settings are not in FL's layout, so FL starts Kepler Exo on its default sound");
+            }
+            // LYNX's own noises (round 190rh): FL has none of that name and would ask for a missing file
+            if ((def.instrument == InstrumentKind::bassdrum && bassDrumTakeOutOwnNoise (c.pluginState))
+                || (def.instrument == InstrumentKind::morphine && morphineTakeOutOwnNoise (c.pluginState)))
+                report.notes.push_back (channelLabel (def, index) + ": its noise is LYNX SHARE's own and does not go to FL (the rest of the sound does)");
             const auto* g = generatorFor (def.instrument);
             if ((g != nullptr && g->channelSample) || samplerLike (def.instrument))
                 c.samplePath = path (def.samplePath);
@@ -1089,6 +1194,13 @@ struct Converter
             // left for the report (option A renders these before the conversion)
             c.type = flp::ChannelType::sampler;
             report.dropped.push_back (channelLabel (def, index) + ": " + instrumentName (def.instrument) + " (no FL equivalent)");
+        }
+        if (flTrialSaved (c.wrapperFlags))
+        {
+            if (keepsTrialMark (def, c.pluginName))
+                report.notes.push_back (trialNote (channelLabel (def, index), c.pluginName == "Fruity Wrapper" ? def.plugin.name : c.pluginName));
+            else
+                c.wrapperFlags &= ~flTrialSavedFlag;
         }
         return c;
     }
@@ -1188,6 +1300,18 @@ struct Converter
                 id.raw = ((std::uint32_t) t.index << 16) | (std::uint32_t) (0x10 + t.param);
                 return id;
             case AutomationTargetKind::channelParam:
+                if (t.param == channelPitchParam && t.index >= 0 && t.index < (int) song.channels.size()) // (round 190py: PITCH)
+                {
+                    id.raw = ((std::uint32_t) t.index << 16) | 4u;
+                    return id;
+                }
+                // round 190ti: Slicex's masters, FL's own parameter numbers (slicex::automatable)
+                if (t.index >= 0 && t.index < (int) song.channels.size() && song.channels[(std::size_t) t.index].instrument == InstrumentKind::slicex
+                    && slicex::automatable (t.param) && out.channels[(std::size_t) t.index].pluginName == "Slicex")
+                {
+                    id.raw = ((std::uint32_t) t.index << 16) | (std::uint32_t) (flp::ControlId::pluginParamBase + t.param);
+                    return id;
+                }
                 if (t.index < 0 || t.index >= (int) song.channels.size() || song.channels[(std::size_t) t.index].instrument != InstrumentKind::plugin
                     || out.channels[(std::size_t) t.index].pluginName != "Fruity Wrapper")
                     return std::nullopt;
@@ -1215,6 +1339,16 @@ struct Converter
                 }
                 const auto& plugin = slotPlugin.at ({ t.index, t.slot });
                 auto param = t.param;
+                // round 190re (0.1.32 regression sweep): Gross Beat's 9 parameters, which the import has given their own
+                // target since round 190py (FL's normalised value, the scratch dial turned round), go back as FL's own;
+                // they were left out ("its target has no FL equivalent": Asher Postman's two clips)
+                if (plugin == "Gross Beat" && song.mixer[(std::size_t) t.index].effects[(std::size_t) t.slot].kind == EffectKind::grossBeat && t.param >= 0 && t.param < grossbeat::paramCount)
+                {
+                    if (valueMap != nullptr && t.param == grossbeat::scratchParam)
+                        *valueMap = [] (float v) { return 1.0f - v; };
+                    id.raw = mixerId (t.index, found->second, flp::ControlId::pluginParamBase + t.param);
+                    return id;
+                }
                 if (plugin != "Fruity Wrapper")
                 {
                     // FL's parameter whose map lands on this LYNX parameter (FlEffects' effectParamFromFl), and the
@@ -1290,6 +1424,28 @@ struct Converter
         return false;
     }
 
+    // round 190rt (issue #309): the channel's FL volume envelope is on — FL then sends no note-off for a step note
+    // (length 0): it sounds on past its step and past the channel's next notes (FL 2026 renders rel50 / rel50-2steps in
+    // issues309_190rt/art), so a one-step LYNX note, which LYNX releases after its step, goes out with its length
+    bool volumeEnvelopeOn (int channel) const
+    {
+        for (const auto& c : out.channels)
+            if (c.index == channel)
+            {
+                const auto& e = c.envelopes[1];
+                if (! e.present)
+                    return false;
+                if (e.rawSize >= 8)
+                {
+                    std::int32_t on = 0;
+                    std::memcpy (&on, e.raw.data() + 4, 4);
+                    return on != 0;
+                }
+                return e.enabled;
+            }
+        return false;
+    }
+
     void patterns()
     {
         for (int i = 0; i < (int) song.patterns.size(); ++i)
@@ -1300,14 +1456,31 @@ struct Converter
             p.name = src.name;
             if (src.colour != 0)
                 p.colour = rgb (src.colour);
-            p.fixedLength = src.lengthTicks > 0 ? ticks (src.lengthTicks) : 0;
+            p.fixedLength = src.setLength() > 0 ? ticks (src.setLength()) : 0; // (round 190uf: a draft length with notes is automatic)
             p.loopOn = src.loopOn;
             p.loopMode = (int) src.loopMode;
             for (const auto& l : src.channelLoops)
                 p.channelLoops.push_back ({ l.channel, l.setting });
             for (const auto& m : src.markers)
                 p.markers.push_back (marker (m));
+            // round 190pm (P19): ratchets FL's repeat rates hold exactly go as that rate (FL's own note repeat); the others as
+            // their strikes, notes of their own. A Condition has no FL equivalent: the note plays on every pass
+            std::vector<Note> written;
+            written.reserve (src.notes.size());
             for (const auto& n : src.notes)
+            {
+                ratchetsAsRate += n.hasRatchets() && noteconditions::flRateFor (n) > 0 ? 1 : 0;
+                conditions += n.hasCondition() ? 1 : 0;
+                if (n.hasRatchets() && noterepeat::ratchetCount (n) > 1 && noteconditions::flRateFor (n) == 0 && n.length >= noterepeat::ratchetCount (n))
+                {
+                    ++ratchetsAsNotes;
+                    for (const auto& s : noteconditions::ratchetNotes (n))
+                        written.push_back (s);
+                }
+                else
+                    written.push_back (n);
+            }
+            for (const auto& n : written)
             {
                 if (n.channel < 0 || n.channel >= (int) song.channels.size())
                     continue;
@@ -1316,7 +1489,12 @@ struct Converter
                 // a step (one step long, on the step grid): FL's step note, which the Channel Rack shows as a step.
                 // Only on a channel that plays a sample: FL holds a step note on a generator (3x Osc, a plugin)
                 // until something cuts it, so the voices pile up (FL render, round 171e)
-                const auto step = n.length == ticksPerStep && n.start % ticksPerStep == 0 && playsSample (n.channel);
+                // A slide note keeps its length (length 0 would move the notes at once) unless it has none (issue #272)
+                // (round 190rt: not on a LYNX Sampler whose ADSR turns FL's volume envelope on — FL would hold the step;
+                // an FL project's own Sampler keeps its steps as steps, so its round trip stays FL's: QUEUE-0.1.33 #24)
+                const auto lynxEnvelope = volumeEnvelopeOn (n.channel) && song.channels[(std::size_t) n.channel].sampler.flChannel.empty();
+                const auto step = (! n.slide && n.length == ticksPerStep && n.start % ticksPerStep == 0 && playsSample (n.channel) && ! lynxEnvelope)
+                                  || n.heldStep() || stepslide::is (n);
                 f.length = step ? 0 : std::max<std::uint32_t> (1, ticks (n.length));
                 f.channel = (std::uint16_t) n.channel;
                 f.key = (std::uint16_t) std::clamp (n.key, 0, 131);
@@ -1330,6 +1508,8 @@ struct Converter
                 f.extra = (std::uint8_t) ((n.colour & 0x0F) | (n.porta ? 0x10 : 0) | (n.muted ? 0x20 : 0));
                 f.group = (std::uint16_t) std::max (0, n.group);
                 f.repeats = (std::uint8_t) std::clamp (n.repeat, 0, noterepeat::rateCount); // (issue #208)
+                if (n.repeat == 0 && n.hasRatchets())
+                    f.repeats = (std::uint8_t) noteconditions::flRateFor (n); // (round 190pm: the ratchets at FL's rate)
                 p.notes.push_back (f);
             }
             std::stable_sort (p.notes.begin(), p.notes.end(), [] (const flp::Note& a, const flp::Note& b) { return a.position < b.position; });
@@ -1344,12 +1524,20 @@ struct Converter
                     continue;
                 }
                 for (const auto& e : lane.events)
-                    p.controlEvents.push_back ({ ticks (e.tick), *id, rawValue (lane.target, map ? map (e.value) : e.value) });
+                    p.controlEvents.push_back ({ ticks (e.tick), *id, rawValue (lane.target, map ? map (e.value) : e.value, &song) });
             }
             out.patterns.push_back (std::move (p));
         }
         report.exact.push_back (std::to_string (song.patterns.size()) + " patterns (notes with every property, names, colours)");
+        if (ratchetsAsRate > 0)
+            report.exact.push_back (std::to_string (ratchetsAsRate) + " note(s) with ratchets: as FL's note repeat at the same rate");
+        if (ratchetsAsNotes > 0)
+            report.notes.push_back (std::to_string (ratchetsAsNotes)
+                                    + " note(s) with ratchets: written as their strikes, notes of their own (FL's repeat rates can't hold them)");
+        if (conditions > 0)
+            report.notes.push_back (std::to_string (conditions) + " note(s) with a Condition (first pass, fill, cycle): FL has none, they play on every pass");
     }
+    int ratchetsAsRate = 0, ratchetsAsNotes = 0, conditions = 0; // (round 190pm)
 
     flp::TimeMarker marker (const Marker& m) const
     {
@@ -1364,6 +1552,13 @@ struct Converter
         }
         else
             t.type = m.action;
+        if (m.action == Marker::keyScale) // round 190nu: the key, as FL 2026 writes it
+        {
+            t.keyRoot = m.keyRoot;
+            t.keyScale = notetools::flMenuScaleIndex (m.keyFlScale); // (LYNX's index -> FL's; −1 / −2 unchanged)
+            if (const auto key = keyregions::keyOf (m))
+                t.keyMask = keyregions::flOutOfScaleMask (*key);
+        }
         return t;
     }
 
@@ -1379,7 +1574,26 @@ struct Converter
                 continue;
             }
             std::function<float (float)> map;
-            const auto id = controlFor (src.target, &map);
+            auto id = controlFor (src.target, &map);
+            // round 190ov: a clip with target links (FL's clip linked to several controls, or LYNX's "Crossfade with"):
+            // one 0xE3 record per link FL has, its formula in an 0xE6 after it; the points are the clip's own value, which
+            // FL sends each link
+            std::vector<flp::AutomationLink> linkIds; // (channel set below; each with its formula, FL's 0xE6)
+            if (! src.links.empty())
+            {
+                map = {};
+                for (const auto& link : src.links)
+                {
+                    if (const auto linkId = controlFor (link.target))
+                    {
+                        if (std::find_if (linkIds.begin(), linkIds.end(), [&] (const flp::AutomationLink& x) { return x.target.raw == linkId->raw; }) == linkIds.end())
+                            linkIds.push_back ({ 0, *linkId, link.formula });
+                    }
+                    else if (link.target.kind != AutomationTargetKind::none)
+                        report.dropped.push_back ("Automation '" + src.name + "': a target link with no FL equivalent");
+                }
+                id = linkIds.empty() ? std::nullopt : std::optional<flp::ControlId> (linkIds.front().target);
+            }
             if (! id && src.target.kind != AutomationTargetKind::none)
             {
                 report.dropped.push_back ("Automation '" + src.name + "': its target has no FL equivalent");
@@ -1394,22 +1608,34 @@ struct Converter
             // an automation clip's channel levels are its range: pan = minimum, volume = maximum (of 12800, in the
             // target's whole range) [DATA: FL's tempo clips keep 1250…4250 = 60…180 BPM; FL 2026 played a clip written
             // with a channel's default levels over 6400…10000: round 171e, FL render]. Always the whole range here.
+            // Round 190ow (PAT-7): the clip's own MIN / MAX (the rack row's knobs), the points written in FL's 0..1 of the
+            // range they were made in (pointsMin / pointsMax: an FL clip's own levels; a LYNX clip's whole range, which
+            // writes what the earlier export did). FL re-ranges them into MIN..MAX as LYNX does.
             c.hasLevels = true;
-            c.pan = 0;
-            c.volume = 12800;
+            c.pan = iround (std::clamp (src.rangeMin, 0.0f, 1.0f) * 12800.0);
+            c.volume = iround (std::clamp (src.rangeMax, 0.0f, 1.0f) * 12800.0);
+            c.enabled = ! src.muted; // (round 190ow: the mute light)
+            const auto pointsSpan = (double) src.pointsMax - (double) src.pointsMin;
+            const auto unranged = src.pointsMin == 0.0f && src.pointsMax == 1.0f;
+            const auto flValue = [&] (float v) {
+                const auto raw = (double) (map ? map (v) : v);
+                if (unranged)
+                    return std::clamp (raw, 0.0, 1.0);
+                return std::abs (pointsSpan) > 1.0e-9 ? std::clamp ((raw - src.pointsMin) / pointsSpan, 0.0, 1.0) : 0.0;
+            };
             for (std::size_t i = 0; i < src.points.size(); ++i)
             {
                 const auto& pt = src.points[i];
                 flp::AutomationPoint fp;
                 fp.position = (double) pt.tick / ppq;
-                fp.value = std::clamp ((double) (map ? map (pt.value) : pt.value), 0.0, 1.0);
+                fp.value = flValue (pt.value);
                 // FL's curve sits on the segment ending at the point (FlpImport: previous.tension = −p.tension)
                 fp.tension = i > 0 ? 0.0f - src.points[i - 1].tension : 0.0f; // (0 − t: a straight segment writes +0)
                 fp.curve = i > 0 ? flCurveOf (src.points[i - 1]) : (std::uint8_t) 0;
                 c.automation.push_back (fp);
             }
             if (c.automation.empty())
-                c.automation.push_back ({ 0.0, (double) (map ? map (song.targetValue (src.target)) : song.targetValue (src.target)), 0.0f });
+                c.automation.push_back ({ 0.0, flValue (song.targetValue (src.target)), 0.0f });
             // FL's clip LFO (round 177b): the fields back as they were read; the level carries the clip's range (FL scales
             // the LFO by its channel range, written whole here)
             if (const auto& lfo = src.lfo; ! lfo.isDefault())
@@ -1417,7 +1643,10 @@ struct Converter
                 auto& f = c.automationLfo;
                 f.present = true;
                 f.enabled = lfo.on ? -1 : 0;
-                f.level = std::abs (lfo.range - 1.0f) < 1.0e-6f ? lfo.level : (int) std::lround (lfo.level * lfo.range);
+                // (round 190ow: FL scales the level by the channel range written above, MIN..MAX; LYNX's LFO by its
+                // `range` in the points' range, re-ranged with them)
+                const auto lfoScale = unranged || std::abs (pointsSpan) < 1.0e-9 ? (double) lfo.range : (double) lfo.range / pointsSpan;
+                f.level = std::abs (lfoScale - 1.0) < 1.0e-6 ? lfo.level : (int) std::lround (lfo.level * lfoScale);
                 f.mode = lfo.add ? 1 : 0;
                 f.flags = lfo.flags;
                 f.speed = lfo.speed;
@@ -1441,32 +1670,200 @@ struct Converter
                     f.rawPoints = lfo.fl.rawPoints; // unchanged since the import: its records byte for byte
             }
             automationChannel[a] = c.index;
-            if (id)
+            if (! linkIds.empty())
+                for (auto linkId : linkIds)
+                {
+                    linkId.channel = c.index;
+                    out.automationLinks.push_back (std::move (linkId));
+                }
+            else if (id)
                 out.automationLinks.push_back ({ c.index, *id });
             out.channels.push_back (std::move (c));
         }
         if (! automationChannel.empty())
             report.exact.push_back (std::to_string (automationChannel.size()) + " automation clips (points, curves, links)");
         for (const auto& v : song.initialValues)
-            if (const auto id = controlFor (v.target))
-                out.initControls.push_back ({ 0, *id, rawValue (v.target, v.value) });
+        {
+            std::function<float (float)> map;
+            if (const auto id = controlFor (v.target, &map))
+            {
+                auto raw = rawValue (v.target, v.value, &song);
+                // (round 190rm) a plugin parameter's song-start value is the plugin's own integer (the import's
+                // flRawRange), not 0..65536: Thief's Fruity Balance volume went back as 52429 instead of 256 (205 times
+                // the level: FL rendered the exported song as full-scale noise / DC from its first sample)
+                if ((v.target.kind == AutomationTargetKind::effectParam || v.target.kind == AutomationTargetKind::channelParam)
+                    && id->param() >= flp::ControlId::pluginParamBase)
+                {
+                    std::string plugin;
+                    if (v.target.kind == AutomationTargetKind::effectParam)
+                    {
+                        if (const auto it = slotPlugin.find ({ v.target.index, v.target.slot }); it != slotPlugin.end())
+                            plugin = it->second;
+                    }
+                    else if (v.target.index >= 0 && v.target.index < (int) out.channels.size())
+                        plugin = out.channels[(std::size_t) v.target.index].pluginName;
+                    const auto grossBeat = plugin == "Gross Beat"; // (its own raw law, in rawValue)
+                    if (const auto range = flRawRange (*id, plugin); range && ! grossBeat && range->second > range->first)
+                    {
+                        const auto fl = std::clamp ((double) (map ? map (v.value) : v.value), 0.0, 1.0);
+                        raw = (std::int32_t) std::lround ((double) range->first + fl * (double) (range->second - range->first));
+                    }
+                }
+                out.initControls.push_back ({ 0, *id, raw });
+            }
+        }
         if (! song.midiLinks.empty())
             report.notes.push_back ("MIDI controller links stay in LYNX (FL keeps them per machine)");
+        // round 190om: a note's own pitch / timbre / pressure curves (MPE, an imported module's slides, vibrato and
+        // arpeggios) have no FL equivalent (FL's notes hold one value each): the notes play their key
+        {
+            int curved = 0;
+            for (const auto& p : song.patterns)
+                for (const auto& n : p.notes)
+                    curved += n.curves.has() ? 1 : 0;
+            if (curved > 0)
+                report.dropped.push_back (std::to_string (curved) + " notes' own pitch / timbre / pressure curves (FL's notes have none)");
+        }
+    }
+
+    // ---- round 190ow (DE-123): the automation clip channels' steps / notes ----
+    void automationNotes()
+    {
+        int written = 0;
+        for (int i = 0; i < (int) song.patterns.size() && i < (int) out.patterns.size(); ++i)
+        {
+            const auto& src = song.patterns[(std::size_t) i];
+            if (src.autoNotes.empty())
+                continue;
+            auto& p = out.patterns[(std::size_t) i];
+            for (const auto& n : src.autoNotes)
+            {
+                const auto it = automationChannel.find (n.channel);
+                if (it == automationChannel.end())
+                    continue;
+                flp::Note f;
+                f.position = ticks (n.start);
+                f.length = n.length > 0 ? std::max<std::uint32_t> (1, ticks (n.length)) : 0; // (0: FL's step)
+                f.channel = (std::uint16_t) it->second;
+                f.key = (std::uint16_t) std::clamp (n.key, 0, 131);
+                f.velocity = (std::uint8_t) std::clamp (iround (n.velocity * 128.0), 0, 128);
+                f.flags = 0x4000;
+                f.extra = (std::uint8_t) (n.muted ? 0x20 : 0);
+                p.notes.push_back (f);
+                ++written;
+            }
+            std::stable_sort (p.notes.begin(), p.notes.end(), [] (const flp::Note& a, const flp::Note& b) { return a.position < b.position; });
+        }
+        if (written > 0)
+            report.exact.push_back (std::to_string (written) + " steps / notes that start automation clips");
+    }
+
+    // ---- round 190ow (PAT-7): FL's channel order = the Channel rack's, the automation clip channels between the others
+    // where their rows are (core/RackAutomation.h). Until here the channels are numbered as LYNX's (automation clips after
+    // them); this renumbers every channel reference of the project. A song whose rows all sit after its channels keeps
+    // the numbers (the file as before).
+    void rackOrder()
+    {
+        const auto count = (int) out.channels.size();
+        std::vector<int> order; // new FL index → old
+        std::vector<char> placed ((std::size_t) count, 0);
+        const auto take = [&] (int old) {
+            if (old >= 0 && old < count && placed[(std::size_t) old] == 0)
+            {
+                placed[(std::size_t) old] = 1;
+                order.push_back (old);
+            }
+        };
+        for (const auto& e : rackauto::order (song))
+        {
+            if (! e.automation)
+                take (e.index);
+            else if (const auto it = automationChannel.find (e.index); it != automationChannel.end())
+                take (it->second);
+        }
+        for (int old = 0; old < count; ++old)
+            take (old);
+        std::vector<int> to ((std::size_t) count, 0); // old → new
+        bool same = true;
+        for (int i = 0; i < count; ++i)
+        {
+            to[(std::size_t) order[(std::size_t) i]] = i;
+            same = same && order[(std::size_t) i] == i;
+        }
+        if (same)
+            return;
+
+        const auto map = [&] (int old) { return old >= 0 && old < count ? to[(std::size_t) old] : old; };
+        const auto mapId = [&] (flp::ControlId& id) {
+            if (id.isChannel() && id.channel() < count)
+                id.raw = ((std::uint32_t) map (id.channel()) << 16) | (id.raw & 0xFFFFu);
+        };
+        for (auto& c : out.channels)
+        {
+            c.index = map (c.index);
+            for (auto& child : c.layerChildren)
+                child = map (child);
+        }
+        std::stable_sort (out.channels.begin(), out.channels.end(), [] (const flp::Channel& a, const flp::Channel& b) { return a.index < b.index; });
+        for (auto& p : out.patterns)
+        {
+            for (auto& n : p.notes)
+                n.channel = (std::uint16_t) map (n.channel);
+            for (auto& l : p.channelLoops)
+                l.first = map (l.first);
+            for (auto& e : p.controlEvents)
+                mapId (e.id);
+        }
+        for (auto& a : out.arrangements)
+        {
+            for (auto& item : a.items)
+                if (item.kind == flp::PlaylistItem::Kind::channelClip)
+                    item.index = map (item.index);
+            for (auto& t : a.tracks)
+                if (t.channel >= 0)
+                    t.channel = map (t.channel);
+        }
+        for (auto& v : out.controls)
+            mapId (v.id);
+        for (auto& v : out.initControls)
+            mapId (v.id);
+        for (auto& l : out.automationLinks)
+        {
+            l.channel = map (l.channel);
+            mapId (l.target);
+        }
+        for (auto& l : out.controllerLinks)
+        {
+            mapId (l.source);
+            mapId (l.target);
+        }
+        for (auto& [a, c] : automationChannel)
+            c = map (c);
     }
 
     // ---- the Playlist ----
+    int sectionMarkers = 0; // (round 190ol)
+    int chordMarkers = 0;   // (round 190pf)
+
     void arrangements()
     {
         for (int i = 0; i < (int) song.arrangements.size(); ++i)
         {
             const auto current = i == song.currentArrangement;
             const auto& arrangement = song.arrangements[(std::size_t) i];
-            const auto& clips = current ? song.playlist : arrangement.clips;
+            const auto& clips = current ? song.playlist.vec() : arrangement.clips.vec();
             flp::Arrangement a;
             a.index = i;
             a.name = arrangement.name;
-            for (const auto& m : current ? song.markers() : arrangement.markers)
+            a.rowZoom = polish::flZoomForRowHeight (song.playlistRowHeight); // FL's vertical zoom, event 0xF2 (round 190oo, PAT-6)
+            // round 190ol: FL has no Sections lane: each section becomes a plain time marker at its start, named after it
+            int fromSections = 0, fromChords = 0;
+            // round 190pf: nor a Chord lane: each chord becomes a plain time marker at its start, named after it ("Am7")
+            const auto withSections = sections::markersWithSections (current ? song.markers() : arrangement.markers, arrangement.sections, &fromSections);
+            for (const auto& m : arrangement.chords.empty() ? withSections : chordlane::markersWithChords (withSections, arrangement.chords, &fromChords))
                 a.markers.push_back (marker (m));
+            sectionMarkers += fromSections;
+            chordMarkers += fromChords;
             for (const auto& clip : clips)
                 if (auto item = playlistItem (clip))
                     a.items.push_back (*item);
@@ -1476,6 +1873,14 @@ struct Converter
             out.arrangements.push_back (std::move (a));
         }
         report.exact.push_back ("Playlist: " + std::to_string (song.arrangements.size()) + " arrangement(s), tracks, markers");
+        if (std::any_of (song.arrangements.begin(), song.arrangements.end(), [] (const Arrangement& x) { return ! x.sections.empty(); }))
+            report.notes.push_back ("Song sections: FL has no Sections lane; " + std::to_string (sectionMarkers)
+                                    + " time marker(s) at the sections' starts, named after them (moving a section in FL moves only its marker)");
+        if (std::any_of (song.arrangements.begin(), song.arrangements.end(), [] (const Arrangement& x) { return ! x.chords.empty(); }))
+            report.notes.push_back ("Chord lane: FL has no chord track; " + std::to_string (chordMarkers)
+                                    + " time marker(s) at the chords' starts, named after them");
+        if (std::any_of (song.channels.begin(), song.channels.end(), [] (const ChannelDef& c) { return c.followChords != 0; }))
+            report.notes.push_back ("Chord lane: the channels that follow it play their patterns' own notes in FL");
     }
 
     std::optional<flp::PlaylistItem> playlistItem (const Clip& clip) const
@@ -1494,7 +1899,13 @@ struct Converter
                 item.kind = flp::PlaylistItem::Kind::pattern;
                 item.index = clip.pattern + 1;
                 item.gain = 0.0f;
-                if (clip.offset > 0)
+                item.ghostsHidden = clip.ghostsHidden; // (round 190tc: FL's "Show ghost notes" off)
+                // FL reads a pattern clip without a section (start / end −1) as its pattern's own length, whatever the
+                // item's length says (FL 2026 /R, round 190uf: a 4-bar clip of a 1-bar pattern written so rendered 1 bar,
+                // a 1-bar clip of a 2-bar pattern 2 bars); FL saves a resized clip with its section. So only a clip at its
+                // pattern's automatic length, from its start, goes without one.
+                if (const auto& p = song.patterns[(std::size_t) clip.pattern];
+                    clip.offset > 0 || p.setLength() > 0 || clip.length != p.effectiveLength (song.meter()))
                 {
                     item.patternStartTick = (std::int32_t) ticks (clip.offset);
                     item.patternEndTick = (std::int32_t) ticks (clip.offset + clip.length);
@@ -1598,7 +2009,7 @@ struct Converter
             m.colour = track.colour != 0 ? rgb (track.colour) : 0;
             m.colourSet = track.colour != 0 ? 1 : 0;
             m.icon = track.icon;
-            m.flags = 0x04u | (track.muted ? 0u : 0x08u) | (track.invertPhase ? 0x01u : 0u) | (track.swapChannels ? 0x02u : 0u)
+            m.flags = (track.effectsOn ? 0x04u : 0u) | (track.muted ? 0u : 0x08u) | (track.invertPhase ? 0x01u : 0u) | (track.swapChannels ? 0x02u : 0u)
                       | (t > 0 && track.solo ? 0x1000u : 0u) | (t > 0 && track.separator ? 0x400u : 0u)
                       | (track.compensateMasterLatency ? 0u : 0x4000u)
                       | ((std::uint32_t) (t == 0 ? 0 : track.dock == MixerDock::left ? 0 : track.dock == MixerDock::right ? 2 : 1) << 6);
@@ -1660,8 +2071,13 @@ struct Converter
             {
                 const auto& fx = track.effects[(std::size_t) s];
                 const auto row = std::max (next, fx.row >= 0 ? fx.row : next);
-                if (row >= maxEffectSlots)
+                if (row >= flEffectSlots) // (FL has 10 slots per insert: the effects in the rows added past them are left out)
+                {
+                    for (int k = s; k < (int) track.effects.size(); ++k)
+                        report.dropped.push_back (insertLabel (song, t) + ": " + projectcontents::effectSlotName (track.effects[(std::size_t) k])
+                                                  + " (in a slot past FL's 10)");
                     break;
+                }
                 flp::MixerInsert::Slot slot;
                 slot.index = row;
                 slot.wrapperFlags = fx.smartDisable ? 0x160 : 0x140;
@@ -1698,6 +2114,16 @@ struct Converter
                     slot.plugin = native->first;
                     slot.state = native->second;
                     what = native->first;
+                    ownState.insert ({ t, s });
+                }
+                else if (fx.kind == EffectKind::fruityLimiter && fx.goal == goals::duck && ! originMatches (fx))
+                {
+                    // the Simple layout's "Duck under..." (round 190ot): FL's Fruity Limiter with the slot's settings, its
+                    // side input the trigger's place in the insert's inputs (fixSideInputs)
+                    slot.plugin = "Fruity Limiter";
+                    slot.state = flstate::limiter (fx.params, fruityLimiterDefaultState());
+                    what = "Fruity Limiter (Duck, sidechain)";
+                    ownState.insert ({ t, s });
                 }
                 else if (originMatches (fx))
                 {
@@ -1713,14 +2139,26 @@ struct Converter
                 }
                 if (slot.plugin.empty())
                 {
+                    // round 190re: a slot left out takes no FL row, so it is named by its own place in LYNX (before, by the next
+                    // free FL row: five slots left out in a row all read "slot 2"), and a hosted plugin missing on this computer
+                    // by its name, as a channel's is (before: "Plugin (LYNX only)")
+                    const auto where = insertLabel (song, t) + " slot " + std::to_string (s + 1) + ": ";
                     if (song.slotActive (fx))
-                        report.dropped.push_back (label + effectInfo (fx.kind).name + " (LYNX only)");
+                        report.dropped.push_back (fx.kind == EffectKind::plugin ? where + "plugin '" + fx.plugin.name + "' (not found)"
+                                                                                : where + effectInfo (fx.kind).name + " (LYNX only)");
                     continue;
                 }
                 if (! what.empty())
                 {
                     report.exact.push_back (label + what);
                 }
+                // FL's trial mark stays with the effect it was saved with (issue #282; keepsTrialMark)
+                if (fx.flOrigin.trialSaved && sameName (fx.flOrigin.plugin, slot.plugin))
+                {
+                    slot.wrapperFlags |= flTrialSavedFlag;
+                    report.notes.push_back (trialNote (label.substr (0, label.size() - 2), slot.plugin));
+                }
+                slot.name = fx.title; // (round 190tc: the slot's own name, FL's 0xCB)
                 slotMap[{ t, s }] = row;
                 slotPlugin[{ t, s }] = slot.plugin;
                 control (row, 0x1F00, fx.enabled ? 1 : 0);
@@ -1796,10 +2234,11 @@ struct Converter
                 if (found == slotMap.end())
                     continue;
                 const auto& fx = effects[(std::size_t) s];
-                if (! originMatches (fx))
+                const auto own = ownState.count ({ t, s }) > 0;
+                if (! own && ! originMatches (fx))
                     continue;
                 auto slot = std::find_if (m.slots.begin(), m.slots.end(), [row = found->second] (const flp::MixerInsert::Slot& x) { return x.index == row; });
-                if (slot == m.slots.end() || slot->plugin != fx.flOrigin.plugin)
+                if (slot == m.slots.end() || (! own && slot->plugin != fx.flOrigin.plugin))
                     continue;
                 auto& d = slot->state;
                 if (slot->plugin == "Fruity Limiter" && rd (d, 0) >= 6)
@@ -1832,7 +2271,9 @@ struct Converter
         mixer();    // (before the automations: their effect targets need the slots)
         patterns();
         automations();
+        automationNotes();
         arrangements();
+        rackOrder();
         out.mixerTrackCount = 0;
         out.header.channelCount = (std::uint16_t) out.channels.size();
     }
@@ -1843,6 +2284,9 @@ flp::Project toProject (const Song& input, const Options& options, Report& repor
 {
     // FL 2026 has no Pattern Blocks: they become pattern clips (each pattern on a track of its own, locked to content)
     Song song = input;
+    // track versions (round 190pe, a LYNX extra): FL has none; each track goes over as the version it plays
+    if (const auto n = trackversions::keepActiveOnly (song); n > 0)
+        report.notes.push_back ("Track versions: " + std::to_string (n) + " version(s) that are not active left out (each track is written as the version it plays)");
     if (patternblocks::active (song))
     {
         const auto n = patternblocks::toClipsInEveryArrangement (song);
@@ -1856,11 +2300,41 @@ flp::Project toProject (const Song& input, const Options& options, Report& repor
     // automation lanes (round 177b): FL has none; each becomes an automation clip on a free track
     if (const auto n = autolanes::lanesToClips (song); n > 0)
         report.notes.push_back ("Automation lanes: " + std::to_string (n) + " lane(s) written as automation clips (FL has no lanes)");
-    // modulators (round 177b): FL has none; the modulated controls keep their own values
-    for (const auto& m : song.modulators)
-        if (! m.routes.empty())
-            report.dropped.push_back ("Modulator '" + m.name + "' (" + std::to_string (m.routes.size())
-                                      + " target(s)): FL has no modulators; the targets keep their own values");
+    // modulators (round 177b): FL has none. Round 190ox: what follows the song position alone becomes automation clips
+    // (FL's clip LFO for an LFO, points for steps and random, a flat clip for a macro); the rest is listed
+    {
+        auto baked = modexport::bakeForFl (song);
+        if (baked.clips > 0)
+            report.notes.push_back ("Modulators: " + std::to_string (baked.clips) + " route(s) written as automation clips (FL has no modulators)");
+        for (auto& n : baked.notes)
+            report.notes.push_back (std::move (n));
+        for (auto& l : baked.lost)
+            report.dropped.push_back (std::move (l));
+    }
+    // track clips (round 190ne, core/TrackClips.h): FL has no such flag, so each is an ordinary pattern on FL's
+    // instrument track; identical ones are merged first (the owner's choice: silently), and more patterns than FL's
+    // 999 are reported
+    // round 190op (P4, LYNX extras): FL can neither hide a Playlist track nor deactivate a channel or insert. Hidden tracks
+    // are written visible; deactivated units are written active, with the settings and plugin states the project holds
+    if (const auto n = trackstates::hiddenCount (song); n > 0)
+        report.notes.push_back ("Hidden tracks: " + std::to_string (n) + " track(s) written visible (FL cannot hide Playlist tracks)");
+    {
+        std::string units;
+        int count = 0;
+        for (std::size_t i = 0; i < song.channels.size(); ++i)
+            if (song.channels[i].deactivated)
+                units += (count++ > 0 ? ", " : "") + song.channels[i].name;
+        for (std::size_t t = 1; t < song.mixer.size(); ++t)
+            if (song.mixer[t].deactivated)
+                units += (count++ > 0 ? ", " : "") + (song.mixer[t].name.empty() ? "Insert " + std::to_string (t) : song.mixer[t].name);
+        if (count > 0)
+            report.notes.push_back ("Deactivated: " + units + " written active with their settings and plugin states (FL has no deactivated tracks)");
+    }
+    trackclips::mergeIdentical (song);
+    if ((int) song.patterns.size() > trackclips::flPatternLimit)
+        report.notes.push_back ("Warning: " + std::to_string (song.patterns.size()) + " patterns are more than the "
+                                + std::to_string (trackclips::flPatternLimit) + " FL Studio can hold: the patterns past "
+                                + std::to_string (trackclips::flPatternLimit) + " may be missing in FL");
     Converter c (song, options, report);
     c.run();
     return std::move (c.out);

@@ -80,6 +80,110 @@ inline double wheelValue (double value, double notches, double minimum, double m
     return wheelValueScaled (value, notches, minimum, maximum, fine ? fineFactor : 1.0, interval);
 }
 
+// Round 190td (QUEUE 0.1.33 item 77; FL 2026 captures 190tb D3 / C4 and 190td F3): FL's wheel on a knob or a fader, the
+// Pattern layout's rule. One notch moves a step of the control's own (FL: 5 % of a plugin knob's range, 1 % of a mixer
+// fader's 0-125 %, 3 % of a channel's volume and pan knobs); Shift doubles it, Ctrl takes a fine share of it (a plugin
+// knob's half, a channel knob's two thirds, a fader's third), Ctrl+Shift stays LYNX's ultra-fine. Alt jumps to the next
+// stop in the wheel's direction: the minimum, the maximum and, where the range goes past it, a fader's 100 % (0 dB);
+// the default value is no stop (a channel's 78 % volume is skipped). Each notch is one undo step (the caller's edit).
+enum class WheelMods { plain, fine, coarse, ultraFine, jump };
+inline WheelMods flWheelMods (bool ctrlFine, bool shift, bool alt) noexcept
+{
+    if (alt) return WheelMods::jump;
+    if (ctrlFine) return shift ? WheelMods::ultraFine : WheelMods::fine;
+    return shift ? WheelMods::coarse : WheelMods::plain;
+}
+inline double flWheelValue (double value, double notches, double minimum, double maximum, std::optional<double> midStop, double step, double fineShare,
+                            WheelMods mods) noexcept
+{
+    if (notches == 0.0 || ! (maximum > minimum))
+        return value;
+    if (mods == WheelMods::jump)
+    {
+        const auto eps = (maximum - minimum) * 1.0e-6;
+        const double stops[] = { minimum, std::clamp (midStop.value_or (minimum), minimum, maximum), maximum };
+        if (notches > 0.0)
+        {
+            for (const auto s : stops)
+                if (s > value + eps)
+                    return s;
+            return maximum;
+        }
+        for (auto i = 2; i >= 0; --i)
+            if (stops[i] < value - eps)
+                return stops[i];
+        return minimum;
+    }
+    const auto scale = mods == WheelMods::fine ? fineShare : mods == WheelMods::coarse ? 2.0 : mods == WheelMods::ultraFine ? ultraFineFactor : 1.0;
+    return std::clamp (value + notches * step * scale, minimum, maximum);
+}
+
+// FL's tempo display (round 190tv, issue #364; FL 2026 live check 12-02, /mnt/e/lynx-work/tempo364_190tv/MEASUREMENTS.md):
+// the digit under the pointer picks the unit a drag or a wheel notch moves: 1 BPM on the whole number (its '.' too),
+// 0.1 on the tenths, 0.01 on the hundredths, 0.001 on the thousandths and right of them. `x` from the end of the '.'
+// cell; `digitWidth` one decimal's cell. (190tb C4 / 190td's "decimals 0.001" was the thousandths digit.)
+inline double flTempoUnitAt (double xFromDecimals, double digitWidth) noexcept
+{
+    if (xFromDecimals < 0.0)
+        return 1.0;
+    const auto digit = digitWidth > 0.0 ? (int) std::floor (xFromDecimals / digitWidth) : 2;
+    return digit <= 0 ? 0.1 : digit == 1 ? 0.01 : 0.001;
+}
+
+// FL's tempo under the wheel (capture 190tb C4, round 190tv): one unit of the digit under the pointer a notch (Ctrl and
+// Alt the same), Shift two.
+inline double flTempoWheelStep (double unit, bool shift) noexcept
+{
+    return unit * (shift ? 2.0 : 1.0);
+}
+
+// FL's tempo drag (round 190tv): one unit of the pressed digit every 4 pixels (Ctrl: every 16), counted from the press
+// and cut toward zero, linear however far; Shift changes nothing. The other digits keep their value (no snap): 130.530
+// dragged 4 px down on the whole number is 129.530. Kept to FL's thousandths.
+inline double flTempoDrag (double startBpm, double pixelsUp, double unit, bool ctrl) noexcept
+{
+    const auto units = std::trunc (pixelsUp / (ctrl ? 16.0 : 4.0));
+    return std::clamp (std::round ((startBpm + units * unit) * 1000.0) / 1000.0, minTempo, maxTempo);
+}
+
+// FL's number wheel (TVectorDigiWheel: the Channel rack's target mixer track box, the channel's TRACK; round 190tv, FL
+// 2026 live check): a drag moves the value one step every 8 pixels (Ctrl: 32), counted from the press, and the value is
+// rounded half to even (Delphi's Round: from 16, 4 px down stays 16 [15.5], from 15 it is 14 [14.5]), clamped to the
+// range. Round 168s' "30 px = 4 steps" is 3.75 -> 4.
+constexpr double digitWheelPixels = 8.0, digitWheelPixelsFine = 32.0;
+inline double roundHalfEven (double v) noexcept
+{
+    const auto down = std::floor (v);
+    const auto rest = v - down;
+    if (rest > 0.5)
+        return down + 1.0;
+    if (rest < 0.5)
+        return down;
+    return std::fmod (down, 2.0) == 0.0 ? down : down + 1.0;
+}
+inline double digitWheelDrag (double start, double pixelsUp, bool ctrl, double minimum, double maximum) noexcept
+{
+    return std::clamp (roundHalfEven (start + pixelsUp / (ctrl ? digitWheelPixelsFine : digitWheelPixels)), minimum, maximum);
+}
+
+// FL's number wheel under the wheel in the Pattern layout (round 190tv): one step a notch, Shift two, Ctrl one; Alt jumps
+// to the next stop in the wheel's direction — the minimum and `lastStop` (the box's last existing insert: FL's range
+// ends there; without one, the maximum). Past the last stop Alt does nothing (FL: 16 stays 16).
+inline double flDigitWheelValue (double value, double notches, double minimum, double maximum, std::optional<double> lastStop, bool shift,
+                                 bool alt) noexcept
+{
+    if (notches == 0.0 || ! (maximum > minimum))
+        return value;
+    if (alt)
+    {
+        const auto top = std::clamp (lastStop.value_or (maximum), minimum, maximum);
+        if (notches > 0.0)
+            return value < top - 0.5 ? top : value;
+        return value > top + 0.5 ? top : value > minimum + 0.5 ? minimum : value;
+    }
+    return std::clamp (value + notches * (shift ? 2.0 : 1.0), minimum, maximum);
+}
+
 // A wheel that scrolls a view keeps scrolling it (round 169c, issue #32: "the mixer faders react to the mouse wheel
 // accidentally while scrolling"). LYNX's mixer scrolls its strips with the wheel over the parts that are no control
 // (FL's mixer does not scroll there at all [SHOT] r169c f03–f05), so a spin that started on a strip's blank part and
@@ -91,6 +195,21 @@ struct WheelScrollLatch
     double lastScrollMs = -1.0e12;
     void scrolled (double nowMs) noexcept { lastScrollMs = nowMs; }
     bool scrolling (double nowMs) const noexcept { return nowMs >= lastScrollMs && nowMs - lastScrollMs < holdMs; }
+};
+
+// Round 190vy (issue #437, "scrolling the Theme page changes the Adjustments knobs under the pointer"): a wheel gesture
+// belongs to what it started on, as in macOS and browsers. A gesture begins with the first wheel event after `gapMs`
+// without any (a trackpad's inertia events arrive well inside that); `begins` says whether this event starts one.
+struct WheelGestureLatch
+{
+    static constexpr double gapMs = 300.0;
+    double lastEventMs = -1.0e12;
+    bool begins (double nowMs) noexcept
+    {
+        const bool starts = ! (nowMs >= lastEventMs && nowMs - lastEventMs < gapMs);
+        lastEventMs = nowMs;
+        return starts;
+    }
 };
 
 inline double snapToInterval (double value, double minimum, double interval) noexcept

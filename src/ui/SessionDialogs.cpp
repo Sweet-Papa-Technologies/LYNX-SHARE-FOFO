@@ -1,4 +1,5 @@
 #include "ui/SessionDialogs.h"
+#include "engine/SafeWrite.h"
 
 #include <memory>
 
@@ -10,6 +11,7 @@
 #include "engine/SessionPack.h"
 #include "platform/Paths.h"
 #include "ui/FileChoosers.h"
+#include "ui/CouldNotOpen.h"
 #include "ui/I18n.h"
 
 namespace lynx::sessionui
@@ -36,7 +38,7 @@ juce::String myName()
 void rememberName (const juce::String& name)
 {
     nameFile().getParentDirectory().createDirectory();
-    nameFile().replaceWithText (name.trim());
+    safewrite::replaceWithText (nameFile(), name.trim());
 }
 
 // each guest's area colour (the host's own things keep theirs)
@@ -438,7 +440,7 @@ void openPackage (Context c, const juce::File& file)
     const auto manifest = sessionpack::readManifest (file, error);
     if (! manifest)
     {
-        warn (tr ("Could not open"), error);
+        warn (tr ("Could not open"), ui::couldNotOpenText (file, error)); // (issue #346: the box names the file)
         return;
     }
     if (manifest->part)

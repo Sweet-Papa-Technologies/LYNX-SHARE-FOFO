@@ -7,7 +7,7 @@ status: full
 
 LYNX SHARE ships its own instruments and effects, so a project plays without any third-party plugin. There are three kinds: LYNX SHARE originals (a synth, a sampler, a SoundFont player, drums, EQs, compressors, limiters, reverbs, delays), engines written to play the settings of FL Studio's native plugins, and effects that stand in for well-known third-party plugins.
 
-Every one of them has its own page in the [catalogue](/instruments-and-effects/). `Help › Built-in plugins (online list)...` opens the list with the status of each engine.
+Every one of them has its own page in the [catalog](/instruments-and-effects/). `Help › Built-in plugins (online list)...` opens the list with the status of each engine.
 
 ## Add an instrument and an effect
 
@@ -58,14 +58,14 @@ How close each engine is to the original is stated per engine, from Exact to Pla
 
 ## Engines that need your FL Studio installation
 
-LYNX SHARE contains no Image-Line code, audio or wave data. Some engines need the waves, samples, impulses or tables that belong to the original plugin, and read them from your own FL Studio installation while they run.
+LYNX SHARE contains no Image-Line code, audio or wave data. Some engines need the waves, samples, impulses or tables that belong to the original plugin, and read them from your own FL Studio installation while they run. Without FL Studio, they play data sets of LYNX SHARE's own, so they work on any computer but do not sound exactly like the original. FL Keys then plays its own "Rhodes", "Grand Piano" and "Roto Organ"; its "mda Piano" needs FL Studio.
 
 | Type | Engines |
 |---|---|
 | Instruments | FL Keys, DirectWave, BassDrum, Toxic Biohazard, FL Slayer, MiniSynth, Kepler, Transistor Bass, Sawer, Autogun, Fruity DrumSynth Live, BooBass, Harmor, Harmless, GMS, Morphine |
 | Effects | Hardcore, Maximus, Soundgoodizer, Fruity Convolver, Distructor, Vocodex |
 
-If the files are not found, adding such an engine can fail with a message that the data files of an FL Studio installation were not found or could not be read.
+The channel window's menu switches a channel between the two with `Use FL Studio's data` and `Use LYNX SHARE's own data`. FL Studio's factory presets, the rack compressor types of Harmless and Harmor and Soundgoodizer's presets A to D need the installation.
 
 ## Stand-ins for third-party plugins
 
@@ -83,11 +83,11 @@ The switch is `Substitute missing plugins with LYNX SHARE equivalents` in `Optio
 - Missing instruments are not substituted yet. A missing instrument plugin becomes a built-in synth chosen by the channel name.
 - Automation of the original plugin's parameters is kept but does not drive the stand-in.
 - FLEX packs are encrypted and are never opened. A FLEX channel gets a synth patch chosen by its preset name.
-- An insert has 10 effect slots.
+- An insert has up to 25 effect slots (ten are shown, and the list scrolls).
 
 ## Related
 
-- [Instruments and effects catalogue](/instruments-and-effects/)
+- [Instruments and effects catalog](/instruments-and-effects/)
 - [Third-party plugins](/wiki/plugins/)
 - [Channel rack](/wiki/channel-rack/)
 - [Mixer](/wiki/mixer/)

@@ -1,6 +1,7 @@
 <p>LYNX SHARE está escrito en C++20 con JUCE 8 y se compila con CMake. El código fuente está en <a href="https://github.com/Ka1-S/LYNX-SHARE">github.com/Ka1-S/LYNX-SHARE</a> bajo la GNU Affero General Public License v3.0. Los archivos de las versiones los compila GitHub Actions a partir del código etiquetado, así que solo necesitas esta página para cambiar el código o para compilar por tu cuenta.</p>
 <h2 id="build-on-linux">Compilar en Linux</h2>
 <ol><li>Instala las dependencias que se listan abajo.</li><li>Obtén el código con <code>git clone https://github.com/Ka1-S/LYNX-SHARE.git lynx</code> y entra en la carpeta <code>lynx</code>.</li><li>Configura con <code>cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release</code>.</li><li>Compila con <code>cmake --build build</code>.</li></ol>
+<p>Para compilar solo la app, añade <code>-DLYNX_BUILD_TESTS=OFF -DLYNX_BUILD_TOOLS=OFF</code> al configurar y compila con <code>cmake --build build --target LYNX</code>. La primera omite los programas de prueba, la segunda las herramientas de desarrollo. <code>-DLYNX_LTO=OFF</code> también acorta el enlazado, pero el programa queda un poco más lento.</p>
 <p>Las dependencias en Ubuntu 24.04:</p>
 <pre><code>sudo apt install build-essential cmake ninja-build pkg-config libasound2-dev libjack-jackd2-dev libx11-dev \
   libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libfreetype-dev libfontconfig1-dev libgl-dev</code></pre>

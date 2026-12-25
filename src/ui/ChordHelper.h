@@ -13,17 +13,21 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "core/ModalHelper.h"
+#include "ui/DemoMode.h"
 #include "engine/AudioEngine.h"
 
 namespace lynx
 {
-class ChordHelperPanel final : public juce::Component, public juce::TooltipClient, private juce::ChangeListener, private juce::Timer
+class ChordHelperPanel final : public juce::Component, public juce::TooltipClient, public demo::CellSource, private juce::ChangeListener, private juce::Timer
 {
 public:
+    // round 190pg (--demo, docs/DEMO_MODE.md): row 0 = the related keys, row 1 = the chords; column = the row of that list
+    juce::Rectangle<int> demoCellBounds (int row, int column) const override;
     enum class Look
     {
         fl,     // Pattern layout
@@ -37,6 +41,9 @@ public:
         int pattern = -1;
         int channel = -1;
         std::vector<int> selected;
+        // round 190ty (issue #369): the Piano roll's own scale (its toolbar's), when one is chosen (not Automatic): a key
+        // hint after the pattern's key markers, before a Playlist key marker and the project key (see compute())
+        std::optional<modalhelp::KeyHint> editorScale;
     };
 
     ChordHelperPanel (AudioEngine& engine, std::function<Target()> target, std::function<void (const std::vector<int>&)> select, Look look);
@@ -68,7 +75,24 @@ public:
     void setInversion (modalhelp::Inversion i);
     void setAudition (bool on) { audition = on; repaint(); }
     void overrideKey (std::optional<int> tonic, std::optional<modalhelp::Mode> mode);
+    void setTonicFromChord (bool on); // round 190ty: the tonic follows the selected chord's root (the helper's first rule)
+    // where the key hint came from (round 190ty): none, a key marker of the pattern, the Piano roll's scale, a Playlist key
+    // marker over the clip, the project key
+    enum class HintSource { none, patternMarker, pianoRollScale, playlistMarker, projectKey };
+    HintSource hintSource() const noexcept { return hintFrom; }
+    const std::optional<modalhelp::KeyHint>& keyHint() const noexcept { return hint; }
     int computations() const noexcept { return computeCount; } // how often the analysis ran
+
+    // --- favourites (round 190nu, discussion #105): pinned relationships (modalhelp::favouriteId: no fixed key, so they
+    // show in every key); with "Pinned first" (on by default) they float to the top of their list, keeping the ranking
+    // among them; off, they are only highlighted. App-wide, saved with the UI options.
+    static inline std::vector<std::string> favourites;
+    static inline bool pinnedFirst = true;
+    bool isPinnedKey (int row) const;
+    bool isPinnedChord (int row) const;
+    void togglePinKey (int row);
+    void togglePinChord (int row);
+    void setPinnedFirst (bool on);
     bool previewRunning() const noexcept { return isTimerRunning(); }
 
 private:
@@ -91,9 +115,13 @@ private:
     int headHeight() const;
     int keyRowAt (juce::Point<int> p) const;
     int chordRowAt (juce::Point<int> p) const;
-    int sideItemAt (juce::Point<int> p) const; // 0…4 inversions, 10…15 extensions, −1 none
+    int sideItemAt (juce::Point<int> p) const; // 0…4 inversions, 10…15 extensions, 20 Pinned first, −1 none
+    juce::Rectangle<int> starOf (juce::Rectangle<int> area, int row, int scroll) const; // a row's pin (round 190nu)
+    void order();                                 // the pinned rows first (round 190nu)
+    static void favouritesChanged();
     juce::Rectangle<int> sideItem (int id) const;
 
+    juce::String hintText() const;
     juce::String signatureText (const modalhelp::Scale& s) const;
     juce::String keyText (const modalhelp::Scale& s) const;
     juce::String chordText (const modalhelp::Borrowed& b) const;
@@ -114,6 +142,9 @@ private:
     int keyRow = 0, hoveredKey = -1, hoveredChord = -1, hoveredSide = -1, keyScroll = 0, chordScroll = 0;
     std::optional<int> forcedTonic;
     std::optional<modalhelp::Mode> forcedMode;
+    bool tonicFromChord = false;
+    std::optional<modalhelp::KeyHint> hint;
+    HintSource hintFrom = HintSource::none;
     modalhelp::Extension extension = modalhelp::Extension::triad;
     modalhelp::Inversion inversion = modalhelp::Inversion::voiceLed;
     bool audition = true;

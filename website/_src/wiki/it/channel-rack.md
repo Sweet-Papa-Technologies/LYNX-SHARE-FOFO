@@ -1,5 +1,5 @@
 ---
-source: 200df26182
+source: bf8ae14c75
 ---
 ![Il Channel Rack con le righe di step](/assets/img/rack.webp)
 
@@ -8,7 +8,7 @@ Il Channel Rack elenca ogni strumento (canale) del progetto, uno per riga, e mos
 ## Fare un pattern di batteria
 
 1. Premi `F6` per mostrare il Channel Rack.
-2. Fai clic sulla casella `+ aggiungi canale` sotto l'ultima riga e scegli uno strumento dal menu. Puoi anche fare doppio clic su un sample nel [Browser](/wiki/browser/) per ottenere un nuovo canale sampler.
+2. Fai clic sulla casella `+ aggiungi canale` sotto l'ultima riga e scegli uno strumento dal menu. Puoi anche trascinare un sample dal [Browser](/wiki/browser/) nel rack per ottenere un nuovo canale sampler.
 3. Fai clic sugli step nella riga del canale per attivarli. Trascina per disegnare una serie di step.
 4. Fai clic destro su uno step per cancellarlo.
 5. Premi `Space` per riprodurre. In modalità Pattern il pattern va in loop.
@@ -35,7 +35,7 @@ Il menu del canale (clic destro sul nome del canale) contiene `Riempi ogni 2 ste
 | Parte | Cosa fa |
 |---|---|
 | Spia del mute | Il clic silenzia. `Ctrl`+clic o clic destro mette in solo. |
-| Manopole di pan e volume | Trascina o usa la rotella. |
+| Manopole di pan e volume | Trascina o usa la rotella. Con più canali selezionati, `Shift`+trascina su una delle loro manopole muove quella manopola su ogni canale selezionato (un extra di LYNX, attivo). |
 | Casella di instradamento | Trascinando o con la rotella scegli l'insert del Mixer. Il doppio clic mostra quell'insert nel Mixer. Il clic destro prende il prossimo insert libero. |
 | Pulsante del nome | Il clic apre o chiude l'editor del canale. `Alt`+clic lascia aperti gli altri editor. `Ctrl`+clic ascolta. Trascinando su o giù si riordina. Il clic destro apre il menu del canale. |
 | Selettore | Il clic seleziona un solo canale. `Ctrl`+clic o clic destro aggiunge o toglie. `Shift`+clic seleziona un intervallo. Il doppio clic seleziona tutto. |
@@ -74,7 +74,7 @@ Funzionano mentre il Channel Rack ha il focus.
 | Clona | `Alt+C` | Clona i canali selezionati |
 | Elimina | `Alt+Del` | Elimina i canali selezionati |
 | Raggruppa | `Alt+G` | Mette i canali selezionati in un nuovo gruppo di filtro |
-| Instrada al Mixer | `Ctrl+L` | Manda i canali selezionati a insert del Mixer liberi |
+| Instrada a una traccia mixer libera | `Ctrl+L` | Manda i canali selezionati a insert del Mixer liberi |
 | Mute | `1` a `0` | Silenzia o riattiva i canali da 1 a 10 |
 | Solo | `Ctrl+1` a `Ctrl+0` | Mette in solo i canali da 1 a 10 |
 | Corsia del grafico | `Ctrl+K` | Mostra o nasconde la corsia del grafico |
