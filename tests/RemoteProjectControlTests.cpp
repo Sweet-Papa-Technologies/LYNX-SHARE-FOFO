@@ -15,6 +15,10 @@
 #include <cstdio>
 #include <stdexcept>
 #include <limits>
+#if ! JUCE_WINDOWS
+ #include <csignal>
+ #include <sys/resource.h>
+#endif
 
 using namespace lynx;
 namespace
@@ -872,6 +876,54 @@ void discoveryCleanup()
     remote_files::removeDiscoveryIfOwned (file, "owned");
     check (! file.exists(), "Cleanup rejected a discovery record at the byte limit");
 }
+// A disk that fills up while a project is saved: the file that was there stays as it was, byte for byte, the message says
+// why, and no temporary file is left beside it. JUCE's replaceWithData ignored the short write and moved the cut file over
+// the project. The full disk is a real one to the writer: the system's file size limit stops write() half way (Linux and
+// macOS; Windows has no such limit).
+void fullDiskKeepsTheProject()
+{
+   #if ! JUCE_WINDOWS
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("lynx-fulldisk-" + juce::Uuid().toString());
+    check (folder.createDirectory().wasOk(), "test folder");
+    const auto file = folder.getChildFile ("song.lynx");
+    auto song = Song::makeDefault();
+    juce::String error;
+    check (ProjectFile::save (song, file, error), "the first save works");
+    juce::MemoryBlock before, after;
+    check (file.loadFileAsData (before) && before.getSize() > 0, "the first save is there");
+
+    for (int i = 0; i < 20000; ++i)
+    {
+        Note note;
+        note.start = i * 24;
+        note.length = 24;
+        note.key = 36 + i % 48;
+        song.patterns[0].notes.push_back (note);
+    }
+
+    rlimit was {};
+    check (getrlimit (RLIMIT_FSIZE, &was) == 0, "file size limit");
+    const auto handler = std::signal (SIGXFSZ, SIG_IGN); // (write() fails instead of the signal ending the process)
+    auto full = was;
+    full.rlim_cur = 256 * 1024;
+    setrlimit (RLIMIT_FSIZE, &full);
+    const auto saved = ProjectFile::save (song, file, error);
+    setrlimit (RLIMIT_FSIZE, &was);
+    std::signal (SIGXFSZ, handler);
+
+    const auto read = file.loadFileAsData (after);
+    const auto files = folder.findChildFiles (juce::File::findFiles, false).size();
+    const auto reloads = ProjectFile::save (song, folder.getChildFile ("whole.lynx"), error);
+    const auto whole = folder.getChildFile ("whole.lynx").getSize();
+    folder.deleteRecursively();
+    std::printf ("full disk: %d bytes before, %d after, %d whole; %d file(s)\n", (int) before.getSize(), (int) after.getSize(), (int) whole, files);
+    check (reloads && whole > 512 * 1024, "the project is larger than the limit");
+    check (! saved, "a save that could not be written says so");
+    check (read && before == after, "a full disk leaves the project that was there");
+    check (files == 1, "no temporary file is left");
+   #endif
+}
+
 }
 int main()
 {
@@ -894,6 +946,7 @@ int main()
         run ("knownNativeStatePolicy", knownNativeStatePolicy);
         run ("discoveryCleanup", discoveryCleanup);
         run ("audioClipNoteLaw190lq", audioClipNoteLaw190lq);
+        run ("fullDiskKeepsTheProject", fullDiskKeepsTheProject);
         std::puts ("Remote JSON Patch, exact project documents, atomic staging and discovery cleanup tests passed");
         return 0;
     }

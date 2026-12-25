@@ -1,4 +1,6 @@
 #include "engine/SessionPack.h"
+#include "engine/SafeWrite.h"
+#include "ui/I18n.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_events/juce_events.h>
@@ -880,18 +882,10 @@ bool write (const Song& song, Manifest manifest, PluginHost& host, const juce::F
     builder.addEntry (new juce::MemoryInputStream (manifestJson.toRawUTF8(), manifestJson.getNumBytesAsUTF8(), true), 9, "manifest.json",
                       juce::Time::getCurrentTime());
 
-    juce::TemporaryFile temp (file);
+    // (engine/SafeWrite.h: checked before the swap; a full disk left a cut file that "saved")
+    if (juce::String why; ! safewrite::writeWith (file, [&builder] (juce::OutputStream& out) { return builder.writeToStream (out, nullptr); }, why))
     {
-        juce::FileOutputStream out (temp.getFile());
-        if (! out.openedOk() || ! builder.writeToStream (out, nullptr))
-        {
-            error = "could not write " + file.getFullPathName();
-            return false;
-        }
-    }
-    if (! temp.overwriteTargetFileWithTemporary())
-    {
-        error = "could not write " + file.getFullPathName();
+        error = tr ("Not written: {0}. {1} was not changed.", { tr (why), file.getFileName() });
         return false;
     }
     return true;

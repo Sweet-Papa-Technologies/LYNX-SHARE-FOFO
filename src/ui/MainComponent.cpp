@@ -55,6 +55,7 @@
 #include "ui/CrashReporter.h"
 #include "ui/DanceView.h"
 #include "engine/AudioLogger.h"
+#include "engine/SafeWrite.h"
 #include "ui/PluginSkin.h"
 #include "platform/Paths.h"
 #include "ui/SetupWizard.h"
@@ -8924,12 +8925,13 @@ void MainComponent::saveCopyForOlder()
                                           return;
                                       file = ProjectFile::withProjectExtension (file);
                                       const auto copy = olderlynx::forRelease (json, release);
-                                      juce::TemporaryFile temp (file);
-                                      if (! copy.ok || ! temp.getFile().replaceWithText (copy.json, false, false, nullptr) || ! temp.overwriteTargetFileWithTemporary()
-                                          || file.loadFileAsString() != copy.json)
+                                      juce::String why; // (the checked writer: an existing file is left as it was on a failure)
+                                      if (! copy.ok || ! safewrite::writeText (file, copy.json, why, false, false, nullptr) || file.loadFileAsString() != copy.json)
                                       {
                                           juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, tr ("Could not save"),
-                                                                                  copy.ok ? file.getFullPathName() : copy.error);
+                                                                                  ! copy.ok ? copy.error
+                                                                                  : why.isNotEmpty() ? tr ("Not written: {0}. {1} was not changed.", { tr (why), file.getFileName() })
+                                                                                                     : file.getFullPathName());
                                           return;
                                       }
                                       ui::postHint ({ tr ("Saved a copy for LYNX SHARE {0}", { release }), file.getFileName() }, 6000);
@@ -9831,7 +9833,11 @@ void MainComponent::saveProjectTo (const juce::File& file, bool keepOverwritten,
                            safe = juce::Component::SafePointer<MainComponent> (this), edits = engine.getEditCount(),
                            song = engine.getSongCount()] () mutable {
         if (overwrittenCopy != juce::File())
-            file.copyFileTo (overwrittenCopy);
+        {
+            // (a checked copy: a cut one is not kept, and saveEnded deletes older backups only when there is a new one)
+            juce::String why;
+            safewrite::copyFile (file, overwrittenCopy, why);
+        }
         juce::String error;
         const auto ok = ProjectFile::save (*copy, file, error, layout);
         copy.reset(); // (here, not on the message thread: freeing a big song takes a moment too)

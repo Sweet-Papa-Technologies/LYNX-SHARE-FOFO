@@ -1,4 +1,6 @@
 #include "engine/ProjectFile.h"
+#include "engine/SafeWrite.h"
+#include "ui/I18n.h"
 #include "core/EditorScale.h"
 #include "core/ClipEnvelope.h"
 #include "core/WarpModes.h"
@@ -4984,13 +4986,14 @@ bool save (const Song& song, const juce::File& file, juce::String& error)
 
 bool save (const Song& song, const juce::File& file, juce::String& error, const WindowLayout& layout)
 {
-    // Write to a temp file and swap, so a mid-write error doesn't destroy the previous project.
-    juce::TemporaryFile temp (file);
+    // Write to a temp file and swap, so a mid-write error doesn't destroy the previous project. Through engine/SafeWrite.h,
+    // which checks the write before the swap: JUCE's replaceWithData ignores a short write, so on a full disk a cut file
+    // replaced the project (and the read-back below only said so afterwards)
     const auto json = withWindowLayoutUtf8 (toJsonUtf8 (song), layout);
 
-    if (! temp.getFile().replaceWithData (json.data(), json.size()) || ! temp.overwriteTargetFileWithTemporary())
+    if (juce::String why; ! safewrite::writeData (file, json.data(), json.size(), why))
     {
-        error = utf8 ("could not write ") + file.getFullPathName();
+        error = tr ("Not saved: {0}. Your project file was not changed.", { tr (why) });
         return false;
     }
 
