@@ -947,6 +947,13 @@ if(LYNX_BUILD_APP)
         target_link_libraries(LYNX PRIVATE ws2_32 iphlpapi) # Ableton Link's sockets and network interfaces (round 190gl)
         # the system's video decoder (round 174d) and AAC encoder (M4A export, engine/AacEncoderWindows.cpp)
         target_link_libraries(LYNX PRIVATE mfplat mfreadwrite mfuuid propsys)
+        # the main thread's stack: 32 MB as on macOS below, for --selftest (MSVC's default is 1 MB, MinGW's 2; the release's
+        # zig link: scripts/build-windows-zig.sh). Reserved address space only
+        if(MSVC)
+            target_link_options(LYNX PRIVATE /STACK:33554432)
+        else()
+            target_link_options(LYNX PRIVATE LINKER:--stack,33554432)
+        endif()
     elseif(APPLE)
         target_compile_definitions(LYNX PRIVATE JUCE_PLUGINHOST_AU=1)
         # the system's video decoder (round 174d, ui/VideoMediaMac.mm; manual retain / release)
