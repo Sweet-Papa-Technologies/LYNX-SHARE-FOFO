@@ -503,8 +503,12 @@ APP_LIBS=(-lole32 -loleaut32 -luuid -lwinmm -lws2_32 -lshlwapi -lversion -lwinin
           -liphlpapi) # (iphlpapi: Ableton Link's network interfaces, round 190gl)
 link_start=$(date +%s)
 LINK_INPUTS=("$OUT"/juce/*.o "${APP_OBJECTS[@]}" "$OUT"/wavpack/*.o "$OUT"/vorbis/*.o "$OUT"/lame/*.o "$OUT"/pocketpy/*.o "$OUT"/monocypher/*.o "$OUT"/libxmp/*.o "$OUT"/ysfx/*.o "$OUT/LYNX.res")
+# The main thread's stack: 32 MB as on macOS (CMakeLists.txt), zig's default is 16. --selftest keeps its items' engines and
+# songs on it, and the fork's AudioEngine is larger than upstream's (AudioCapture's streams): at 0.1.34 the self-test ended
+# in a stack overflow (recoveryRoundTripSelfTest). Reserved address space only
+WIN_STACK=(-Wl,--stack,33554432)
 plain_link() {
-    "$ZIG" c++ -target "$TARGET" "${WIN_OPT[@]}" "${WIN_LTO[@]}" -o "$OUT/LYNX.exe" "${LINK_INPUTS[@]}" -Wl,--subsystem,windows "${APP_LIBS[@]}"
+    "$ZIG" c++ -target "$TARGET" "${WIN_OPT[@]}" "${WIN_LTO[@]}" -o "$OUT/LYNX.exe" "${LINK_INPUTS[@]}" -Wl,--subsystem,windows "${WIN_STACK[@]}" "${APP_LIBS[@]}"
 }
 # LYNX_WIN_GC=1 (round toolchain190gt): zig links with -DEBUG (LYNX.pdb, for the crash reports) and passes no -OPT flag,
 # so lld keeps every function of every object (-opt:noref -opt:noicf), and zig refuses -Wl,--gc-sections / --icf for
@@ -518,7 +522,7 @@ gc_link() {
     "$ZIG" c++ -target "$TARGET" -c "$OUT/linkstub.cpp" -o "$OUT/linkstub.o" || return 1
     local line args=() a
     line="$(ZIG_VERBOSE_LINK=1 "$ZIG" c++ -target "$TARGET" "${WIN_OPT[@]}" "${WIN_LTO[@]}" -o "$OUT/linkstub.exe" "$OUT/linkstub.o" \
-        -Wl,--subsystem,windows "${APP_LIBS[@]}" 2>&1 > /dev/null | grep -m 1 '^lld-link ')" || return 1
+        -Wl,--subsystem,windows "${WIN_STACK[@]}" "${APP_LIBS[@]}" 2>&1 > /dev/null | grep -m 1 '^lld-link ')" || return 1
     read -ra LINK_CMD <<< "$line"
     for a in "${LINK_CMD[@]:1}"; do
         case "$a" in
