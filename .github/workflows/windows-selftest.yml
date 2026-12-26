@@ -85,9 +85,9 @@ jobs:
             build-win/onnxruntime.dll
 
   selftest:
-    name: Self-test (windows-latest)
+    name: Self-test (FOFO-WIN-INFINITY)
     needs: build
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, infinity]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
