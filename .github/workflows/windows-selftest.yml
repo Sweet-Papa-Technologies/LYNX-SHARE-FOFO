@@ -1,4 +1,4 @@
-# Windows self-test on a GitHub-hosted runner, the release's way, with no signing, packaging or publishing (round 190vc).
+# Windows self-test, the release's way, with no signing, packaging or publishing (round 190vc).
 #
 # Until 0.1.33, release.yml was the only workflow that ran `LYNX.exe --selftest` on a hosted Windows runner. A check that
 # failed only there (round190us on the release runner: a 1024 x 720 screen and 90 font families) was first seen when the
@@ -8,6 +8,9 @@
 #                        check alone with its shots (`--<name>test <report> <shots>`); the reports and shots are artifacts
 # Runs on a push to selftest/** (a commit message with "[check:round190us]" names the focused check) and by hand
 # (workflow_dispatch, once this file is on the default branch). Read-only: contents: read, no secrets, no release.
+# (SPT fork) The self-test runs on the fork's own runner, FOFO-WIN-INFINITY (Windows 11, a 1024 x 768 screen). release.yml
+# still tests on GitHub's windows-latest: to try that machine first, tick "hosted" on a manual run or put "[hosted]" in the
+# commit message.
 name: Windows self-test
 
 on:
@@ -18,6 +21,10 @@ on:
       check:
         description: 'Optional: one check to run alone after the self-test, with its shots (e.g. round190us runs --round190ustest)'
         default: ''
+      hosted:
+        description: "Run the self-test on GitHub's windows-latest (the release's machine) instead of FOFO-WIN-INFINITY"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -85,9 +92,9 @@ jobs:
             build-win/onnxruntime.dll
 
   selftest:
-    name: Self-test (FOFO-WIN-INFINITY)
+    name: Self-test (Windows)
     needs: build
-    runs-on: [self-hosted, Windows, infinity]
+    runs-on: ${{ (inputs.hosted || contains(github.event.head_commit.message, '[hosted]')) && 'windows-latest' || fromJSON('["self-hosted", "Windows", "infinity"]') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -103,6 +110,16 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms
           [System.Windows.Forms.Screen]::AllScreens | Format-Table DeviceName, Bounds, WorkingArea -AutoSize
           "font families: $((New-Object System.Drawing.Text.InstalledFontCollection).Families.Count)"
+
+      # (SPT fork) our runner keeps its disk between runs: LYNX's settings and cache of the run before go first, so the
+      # self-test starts on a fresh profile there too (the runner's account is used for nothing else)
+      - name: Fresh profile
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          foreach ($folder in "$env:APPDATA\LYNX", (Join-Path ([IO.Path]::GetTempPath()) 'LYNX-cache')) {
+            if (Test-Path $folder) { Remove-Item -Recurse -Force $folder; "removed $folder" } else { "none: $folder" }
+          }
 
       # release.yml's "Self-test" step
       - name: Self-test
