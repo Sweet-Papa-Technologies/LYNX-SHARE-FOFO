@@ -60,6 +60,19 @@ jobs:
           echo "$JUCE_SHA256  juce.tar.gz" | sha256sum -c -
           tar xzf juce.tar.gz && mv "JUCE-$JUCE_VERSION" "juce-$JUCE_VERSION" && rm juce.tar.gz
 
+      # (SPT fork) unchanged sources are copied, not compiled (a build from nothing takes about 65 minutes). The key is the
+      # sources, not the run: a cache is about 800 MB, and a new one for every run would crowd main's out of the repository's
+      # 10 GB. A branch can restore only its own and main's, so a manual run on main serves every selftest/** branch.
+      # Saved under its own name: a release never builds from these.
+      - name: Cache compiled object files
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/lynx-objcache
+          key: selftest-objcache-${{ hashFiles('src/**', 'third_party/**', 'scripts/build-windows-zig.sh', 'CMakeLists.txt') }}
+          restore-keys: |
+            selftest-objcache-
+            release-objcache-
+
       # release.yml's build step as it is (real -O3 + ThinLTO, two compiles at a time)
       - name: Build (Zig cross compile)
         shell: bash
