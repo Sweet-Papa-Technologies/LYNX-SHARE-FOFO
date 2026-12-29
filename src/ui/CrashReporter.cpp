@@ -42,7 +42,8 @@ juce::String fromUtf8 (const std::string& s) { return juce::String::fromUTF8 (s.
 
 cr::Consent consent()
 {
-    return cr::parseConsent (utf8 (consentFile().loadFileAsString()));
+    const auto c = cr::parseConsent (utf8 (consentFile().loadFileAsString()));
+    return c == cr::Consent::always && ! uploads() ? cr::Consent::ask : c; // (there is no server to send to unasked)
 }
 
 void setConsent (cr::Consent c)
@@ -336,6 +337,7 @@ juce::String githubUrl (const cr::ReportInput& in)
             logs += a (head) + "```\n";
         }
     f.logs = logs;
+    f.expected = a (in.userText); // ("What happened?" of Help › Report a problem)
     return fromUtf8 (cr::githubIssueUrl (f));
 }
 
@@ -347,6 +349,8 @@ juce::String endpoint()
     // Crash report upload to upstream (lynx-share.com) is disabled in this fork unless explicitly overridden.
     return juce::SystemStats::getEnvironmentVariable ("LYNX_CRASH_ENDPOINT", {}).trim();
 }
+
+bool uploads() { return endpoint().isNotEmpty(); }
 
 namespace
 {
@@ -605,7 +609,14 @@ public:
         ui::dialog::styleTitle (titleLabel);
         addAndMakeVisible (titleLabel);
 
-        settingsui::styleLabel (message, manual ? tr ("Describe what happened. LYNX SHARE adds its version, your system (operating system, CPU, graphics "
+        settingsui::styleLabel (message, ! upload ? (manual ? tr ("Describe what happened. LYNX SHARE opens a filled-in bug report on GitHub in your browser, with its "
+                                                                  "version, your system (operating system, CPU, graphics card, audio device) and, if you want, the "
+                                                                  "newest crash / freeze file's first lines and this session's last steps. Nothing is sent before you "
+                                                                  "submit it there.")
+                                                            : tr ("LYNX SHARE closed unexpectedly last time. Report it on GitHub to help fix it? A filled-in bug report "
+                                                                  "opens in your browser; nothing is sent before you submit it there.")
+                                                                  + "\n\n" + notice)
+                                         : manual ? tr ("Describe what happened. LYNX SHARE adds its version, your system (operating system, CPU, graphics "
                                                      "card, audio device) and, if you want, the newest crash / freeze files and this session's last "
                                                      "steps. Nothing is sent before you click Send.")
                                                 : tr ("LYNX SHARE closed unexpectedly last time. Send the report to help fix it?") + "\n\n" + notice,
@@ -623,7 +634,8 @@ public:
         };
         if (separatePlugin.isNotEmpty())
             toggle (separate, tr ("Run {0} in a separate process from now on (if it crashes again, only the plugin stops)", { separatePlugin }), true);
-        toggle (fileNames, tr ("Include file names (projects, samples); otherwise only their extension is sent"), false);
+        if (upload) // (the GitHub form never has file names)
+            toggle (fileNames, tr ("Include file names (projects, samples); otherwise only their extension is sent"), false);
         fileNames.onClick = [this] { refreshPreview(); };
         if (manual)
         {
@@ -634,29 +646,37 @@ public:
             for (auto* e : { &description, &email })
             {
                 settingsui::styleEditor (*e);
-                addAndMakeVisible (*e);
+                if (upload || e == &description) // (GitHub answers in the issue: no e-mail)
+                    addAndMakeVisible (*e);
             }
             description.setMultiLine (true, true);
             description.setReturnKeyStartsNewLine (true);
             description.onTextChange = [this] { refreshInput(); };
             email.onTextChange = [this] { refreshInput(); };
             addAndMakeVisible (descriptionLabel);
-            addAndMakeVisible (emailLabel);
+            if (upload)
+                addAndMakeVisible (emailLabel);
             refreshInput();
         }
-        else
+        else if (upload)
             toggle (always, tr ("Always send without asking"), false);
 
-        sendButton.setButtonText (tr ("Send"));
+        sendButton.setButtonText (upload ? tr ("Send") : tr ("Report on GitHub"));
         ui::dialog::styleButton (sendButton, true);
         showButton.setButtonText (tr ("Show what will be sent"));
         cancelButton.setButtonText (manual ? tr ("Cancel") : tr ("Don't send"));
         githubButton.setButtonText (tr ("Report on GitHub instead"));
         folderButton.setButtonText (tr ("Open the folder with the report"));
         for (auto* b : { &sendButton, &showButton, &cancelButton, &githubButton, &folderButton })
-            addAndMakeVisible (*b);
+            if (upload || (b != &showButton && b != &githubButton)) // (the browser shows the whole report before it is submitted)
+                addAndMakeVisible (*b);
 
-        sendButton.onClick = [this] { finish (true); };
+        sendButton.onClick = [this] {
+            if (upload)
+                finish (true);
+            else
+                reportOnGithub();
+        };
         cancelButton.onClick = [this] { finish (false); };
         showButton.onClick = [this] {
             previewShown = ! previewShown;
@@ -694,28 +714,35 @@ public:
             descriptionLabel.setBounds (r.removeFromTop (20));
             description.setBounds (r.removeFromTop (90));
             r.removeFromTop (6);
-            emailLabel.setBounds (r.removeFromTop (20));
-            email.setBounds (r.removeFromTop (26));
-            r.removeFromTop (8);
+            if (upload)
+            {
+                emailLabel.setBounds (r.removeFromTop (20));
+                email.setBounds (r.removeFromTop (26));
+                r.removeFromTop (8);
+            }
             attach.setBounds (r.removeFromTop (24));
         }
         if (separatePlugin.isNotEmpty())
             separate.setBounds (r.removeFromTop (24));
-        fileNames.setBounds (r.removeFromTop (24));
-        if (! manual)
+        if (upload)
+            fileNames.setBounds (r.removeFromTop (24));
+        if (upload && ! manual)
             always.setBounds (r.removeFromTop (24));
         r.removeFromTop (10);
         // (WG-6: LYNX's one order, right-aligned: Show what will be sent | Don't send | Send, the accent at the far right)
         auto buttons = r.removeFromTop (30);
-        sendButton.setBounds (buttons.removeFromRight (110));
+        sendButton.setBounds (buttons.removeFromRight (upload ? 110 : 190));
         buttons.removeFromRight (8);
         cancelButton.setBounds (buttons.removeFromRight (110));
         buttons.removeFromRight (8);
         showButton.setBounds (buttons.removeFromRight (200));
         r.removeFromTop (8);
         auto links = r.removeFromTop (26);
-        githubButton.setBounds (links.removeFromLeft (220));
-        links.removeFromLeft (8);
+        if (upload)
+        {
+            githubButton.setBounds (links.removeFromLeft (220));
+            links.removeFromLeft (8);
+        }
         folderButton.setBounds (links.removeFromLeft (240));
         if (previewShown)
         {
@@ -741,7 +768,8 @@ private:
 
     void resizeToFit()
     {
-        const int rows = (manual ? 20 + 90 + 6 + 20 + 26 + 8 + 24 : 0) + (separatePlugin.isNotEmpty() ? 24 : 0) + 24 + (manual ? 0 : 24);
+        const int rows = (manual ? 20 + 90 + 6 + (upload ? 20 + 26 + 8 : 0) + 24 : 0) + (separatePlugin.isNotEmpty() ? 24 : 0)
+                         + (upload ? 24 + (manual ? 0 : 24) : 0);
         const int height = ui::dialog::titleRowHeight + 1 + 16 + messageHeight() + 8 + rows + 10 + 30 + 8 + 26 + (previewShown ? 10 + 320 : 0) + 16;
         setSize (getWidth(), height);
         preview.setVisible (previewShown);
@@ -792,6 +820,15 @@ private:
             platform::settingsFile ("autosave").startAsProcess();
     }
 
+    // (SPT fork) this window's main button: the fork's bug form on GitHub, filled in, and the folder of the file to attach
+    void reportOnGithub()
+    {
+        juce::Process::openDocument (githubUrl (input), {});
+        if (session.crashFile.existsAsFile() || session.hangFile.existsAsFile())
+            reveal();
+        finish (false);
+    }
+
     // what the dialog decides besides sending (the separate-process offer, "always send")
     void applyLocalChoices()
     {
@@ -831,6 +868,7 @@ private:
     std::function<void()> onSeparate;
     juce::AudioDeviceManager* devices;
     bool manual, previewShown = false;
+    const bool upload = uploads();
     cr::ReportInput input;
     juce::String json;
     juce::Label titleLabel, message, descriptionLabel, emailLabel;

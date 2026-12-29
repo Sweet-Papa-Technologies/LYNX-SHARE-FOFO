@@ -261,6 +261,9 @@ jobs:
           perl -e 'alarm shift; exec @ARGV' 600 "${run[@]}" "$bin" --steppertest "$PWD/editor-pictures/steppertest.txt" || true
           tail -3 editor-pictures/steppertest.txt || true
           perl -e 'alarm shift; exec @ARGV' 1200 "${run[@]}" "$bin" --plugui "$PWD/editor-pictures" || true
+          # (SPT fork) the Support, About, Report a problem and after-a-crash windows
+          perl -e 'alarm shift; exec @ARGV' 300 "${run[@]}" "$bin" --donateshot "$PWD/editor-pictures/windows" > /dev/null || true
+          cat editor-pictures/windows-report.txt || true
           ls editor-pictures | wc -l
 
       - name: Upload the editor pictures
