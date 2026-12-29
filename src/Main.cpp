@@ -11867,6 +11867,10 @@ private:
             }
         }
 
+        // (SPT fork) bug reports reach this fork (reportWindowsProblem)
+        const auto reportWindowsWrong = reportWindowsProblem();
+        const juce::String reportWindowsResult = reportWindowsWrong.isEmpty() ? juce::String ("OK") : "ERROR " + reportWindowsWrong;
+
         // rollup 0.1.31 step 8: Save a copy for 0.1.30 / 0.1.28 of engine revision 3 (round 190pr, ChannelDef::engineRev: FL
         // imports and new channels) and of the export's marker switch (Song::exportMarkers). One project with a channel of
         // every kind a revision gates (SimSynth, Ogun, Autogun: 2; Harmor, Sytrus: 3) and a plain Synth, all new (3), a
@@ -14086,7 +14090,7 @@ private:
                         && keys190nuResult == "OK" && rollup031s3Result == "OK"
                         && helix4khs190ocResult == "OK" && rollup031s4Result == "OK" && sections190olResult == "OK" && rollup031s5Result == "OK" && simpleDuck190otResult == "OK" && tracks190peResult == "OK" && issue258Result == "OK" && issues190qrResult == "OK" && backlog190rcResult == "OK" && community190riResult == "OK" && flParity190tcResult == "OK" && q1a190rwResult == "OK" && iox190rmResult == "OK" && issues190rtResult == "OK" && perf190rnResult == "OK" && perf190sbResult == "OK" && cachecheck190tgResult == "OK" && undo190spResult == "OK" && menuwindows190skResult == "OK" && issues330skResult == "OK" && audioedit190stResult == "OK" && drumsynth190syResult == "OK" && smallbugs190srResult == "OK" && quickwins190srResult == "OK" && batch292_190swResult == "OK" && round190teResult == "OK" && round190tsResult == "OK" && round190tyResult == "OK" && round190ucResult == "OK" && round190ufResult == "OK" && round190ulResult == "OK" && round190uoResult == "OK" && round190uyResult == "OK" && round190vzResult == "OK" && round190uzResult == "OK" && round190upResult == "OK" && round190uqResult == "OK" && round190usResult == "OK" && round190veResult == "OK" && round190utResult == "OK" && round190uvResult == "OK" && round190urResult == "OK" && yannik190sqResult == "OK" && rea190taResult == "OK" && round190tiResult == "OK" && round190tnResult == "OK" && round190trResult == "OK" && round190tpResult == "OK" && round190tkResult == "OK" && round190tmResult == "OK" && round190toResult == "OK" && round190ubResult == "OK" && round190uaResult == "OK" && round190ukResult == "OK" && round190udResult == "OK" && round190unResult == "OK" && round190ueResult == "OK" && round190tvResult == "OK" && round190txResult == "OK" && batch334svResult == "OK" && details190tdResult == "OK" && qa190rbResult == "OK" && bugs190rvResult == "OK" && q6190saResult == "OK" && issue325Result == "OK" && keysheet190sjResult == "OK" && details190tbResult == "OK" && notes190tjResult == "OK" && children190thResult == "OK" && stab190rpResult == "OK" && repeats190pmResult == "OK" && mixerqol190qhResult == "OK" && autolive190qpResult == "OK" && issue282Result == "OK" && feel190qeResult == "OK" && toolbar190qgResult == "OK" && extras190qkResult == "OK" && extras190roResult == "OK" && playlistview190soResult == "OK" && custom190ssResult == "OK" && discord190quResult == "OK" && trialmark190qtResult == "OK" && optionsux190qxResult == "OK" && chordlane190pfResult == "OK" && nofl190rhResult == "OK" && downgrade0132Result == "OK" && autolinks190ovResult == "OK" && round190ugResult == "OK" && round190vdResult == "OK" && round190vgResult == "OK" && round190vhResult == "OK" && round190viResult == "OK" && round190vjResult == "OK" && round190vkResult == "OK" && round190voResult == "OK" && round190vlResult == "OK" && round190vqResult == "OK" && round190vtResult == "OK" && round190vmResult == "OK" && round190vuResult == "OK" && round190vyResult == "OK"
                         && trackstates190opResult == "OK" && rollup031s6Result == "OK" // (round 190op's item, reported but not counted in its branch: rollup 0.1.31 step 6)
-                        && rollup031s7Result == "OK" && rollup031s8Result == "OK" && rollup032Result == "OK" && headerGearResult == "OK" && perTab259Result == "OK" && slots260Result == "OK" && hotfixPlacesResult == "OK" && startPageScrollResult.startsWith ("OK") // (round 190qf: slots260) (rollup 0.1.31 step 7, round 190pw; and the three rounds' items its branches reported but did not count:)
+                        && rollup031s7Result == "OK" && rollup031s8Result == "OK" && reportWindowsResult == "OK" && rollup032Result == "OK" && headerGearResult == "OK" && perTab259Result == "OK" && slots260Result == "OK" && hotfixPlacesResult == "OK" && startPageScrollResult.startsWith ("OK") // (round 190qf: slots260) (rollup 0.1.31 step 7, round 190pw; and the three rounds' items its branches reported but did not count:)
                         && slides190piResult == "OK" && automodes190paResult == "OK" && heldSteps190ozResult == "OK"
                         && issues190qoResult == "OK" // (round 190qo)
                         && flparity190prResult == "OK"
@@ -14199,6 +14203,7 @@ private:
                << "rollup031s6_copy_for_0130=" << rollup031s6Result << "\n"
                << "rollup031s7_copy_for_0130=" << rollup031s7Result << "\n"
                << "rollup031s8_copy_for_0130=" << rollup031s8Result << "\n"
+               << "report_windows=" << reportWindowsResult << "\n"
                << "rollup032_copy_for_0131=" << rollup032Result << "\n"
                << "headergear248=" << headerGearResult << "\n"
                << "pertab259=" << perTab259Result << "\n"
@@ -35019,6 +35024,38 @@ private:
         juce::File (prefix + "-report.txt").replaceWithText (report);
     }
 
+    // (SPT fork) Help › Report a problem and the window after a crash: with no server to upload to (uploads() is false), their
+    // button opens this fork's bug form with the description in it. Up to 26.48 "Send" said it would try again and sent nothing.
+    // "" when all is right (or a server is set), else what is wrong. In --selftest and --donateshot (which saves pictures).
+    static juce::String reportWindowsProblem (const std::function<void (const juce::Image&, const juce::String&)>& save = {})
+    {
+        if (lynx::crashreporter::uploads())
+            return {};
+        for (const bool manual : { true, false })
+        {
+            auto w = lynx::crashreporter::makeDialogForSnapshot (manual);
+            juce::StringArray texts;
+            std::function<void (juce::Component&)> walk = [&] (juce::Component& c) {
+                if (auto* b = dynamic_cast<juce::Button*> (&c); b != nullptr && b->isVisible())
+                    texts.add (b->getButtonText());
+                for (auto* child : c.getChildren())
+                    walk (*child);
+            };
+            walk (*w);
+            if (save)
+                save (w->createComponentSnapshot (w->getLocalBounds(), true, 2.0f), manual ? "report-problem" : "crash-report");
+            if (! texts.contains (lynx::tr ("Report on GitHub")) || texts.contains (lynx::tr ("Send")) || texts.contains (lynx::tr ("Always send without asking")))
+                return juce::String (manual ? "Report a problem" : "Closed unexpectedly") + " has the buttons " + texts.joinIntoString (", ");
+        }
+        lynx::crashreport::ReportInput in;
+        in.kind = "manual";
+        in.userText = "the second take is silent";
+        const auto url = lynx::crashreporter::githubUrl (in);
+        if (! url.startsWith ("https://github.com/Sweet-Papa-Technologies/LYNX-SHARE-FOFO/issues/new") || ! url.contains ("the%20second%20take%20is%20silent"))
+            return "the bug form's address is " + url;
+        return {};
+    }
+
     // --simpleclosetest (round 190fc, 0.1.27 RC blocker B1): every close in the Simple layout crashed (the Simple workflow
     // was destroyed after the Workspace and its destructor called into it). Off-screen, no window: the main window in the
     // Simple layout with everything of it open — Welcome, the first-song tour's card, Start from, a demo song, each dock
@@ -35124,6 +35161,11 @@ private:
                 const auto texts = buttonTexts (*w);
                 check ("About window: Support LYNX SHARE (result 2) and OK", texts == juce::StringArray { lynx::tr ("Support LYNX SHARE"), lynx::tr ("OK") });
                 saveAlert (*w, "about");
+            }
+            // --- (SPT fork) the report windows: without a server, one button that opens this fork's bug form ----------------
+            {
+                const auto wrong = reportWindowsProblem ([&writeImage] (const juce::Image& image, const juce::String& name) { writeImage (image, name); });
+                check ("the report windows open this fork's bug form" + (wrong.isEmpty() ? juce::String() : ": " + wrong), wrong.isEmpty());
             }
             // --- Settings › General › Show the support note -------------------------------------------------------------
             {

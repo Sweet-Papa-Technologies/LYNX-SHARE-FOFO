@@ -86,4 +86,5 @@ SHA-256 is in `LYNX-Plugins-<version>-SHA256SUMS.txt`.
 
 ## Licence
 
-The plugins are LYNX SHARE's code, under the AGPL-3.0. The source is at https://github.com/Ka1-S/LYNX-SHARE.
+The plugins are LYNX SHARE's code, under the AGPL-3.0. The source of this build is at
+https://github.com/Sweet-Papa-Technologies/LYNX-SHARE-FOFO, a fork of Ka1-S's https://github.com/Ka1-S/LYNX-SHARE.

@@ -1,7 +1,8 @@
 # Changelog
 
 The short version of each release. The full notes, with measurements, known issues and downloads, are on the
-[GitHub releases page](https://github.com/Ka1-S/LYNX-SHARE/releases).
+[GitHub releases page](https://github.com/Sweet-Papa-Technologies/LYNX-SHARE-FOFO/releases); those of the versions below, which
+come from the original project, are on [its releases page](https://github.com/Ka1-S/LYNX-SHARE/releases).
 
 ## 0.1.34 beta
 

@@ -176,9 +176,9 @@ root = {
     "name": "LYNX SHARE", "SPDXID": "SPDXRef-LYNX-SHARE", "versionInfo": label,
     "downloadLocation": f"git+https://github.com/Sweet-Papa-Technologies/LYNX-SHARE-FOFO@{commit}" if commit != "unknown"
                         else "https://github.com/Sweet-Papa-Technologies/LYNX-SHARE-FOFO",
-    "homepage": "https://lynx-share.com", "filesAnalyzed": False,
+    "homepage": "https://github.com/Sweet-Papa-Technologies/LYNX-SHARE-FOFO", "filesAnalyzed": False,
     "licenseConcluded": "AGPL-3.0-only", "licenseDeclared": "AGPL-3.0-only",
-    "copyrightText": NOA, "supplier": "Person: Ka1-S",
+    "copyrightText": NOA, "supplier": "Organization: Sweet Papa Technologies", "originator": "Person: Ka1-S",
     "primaryPackagePurpose": "APPLICATION",
 }
 used_refs = sorted({r for p in packages for r in re.findall(r"LicenseRef-[A-Za-z0-9.-]+", p["licenseDeclared"])})

@@ -28,6 +28,7 @@
 #include "engine/PluginHost.h"
 #include "platform/LinuxRealtime.h"
 #include "ui/AutomationUi.h"
+#include "ui/CrashReporter.h" // (SPT fork) uploads()
 #include "ui/DetailView.h"
 #include "ui/Dialogs.h"
 #include "ui/MapMode.h"
@@ -634,11 +635,16 @@ public:
 
         styleLabel (crashLabel, tr ("Crash reports"));
         crashBox.addItem (tr ("Ask after a crash or freeze"), 1);
-        crashBox.addItem (tr ("Always send"), 2);
+        if (crashreporter::uploads()) // (SPT fork: reports are filed on GitHub by hand, there is nothing to send unasked)
+            crashBox.addItem (tr ("Always send"), 2);
         crashBox.addItem (tr ("Never send"), 3);
         crashBox.setSelectedId (juce::jlimit (0, 2, options.crashReports) + 1, juce::dontSendNotification);
         crashBox.onChange = [this] { change ([&] { options.crashReports = crashBox.getSelectedId() - 1; }); };
-        styleNote (crashNote, tr ("A report holds LYNX SHARE's version, your system and audio device, the crash or freeze file and the last steps, without "
+        styleNote (crashNote, ! crashreporter::uploads()
+                                  ? tr ("LYNX SHARE uploads nothing. A report is a filled-in bug form on GitHub that opens in your browser (version, system, audio "
+                                        "device, the crash file's first lines, the last steps; no file names), and you submit it there. Help > Report a problem... "
+                                        "opens one by hand.")
+                                  : tr ("A report holds LYNX SHARE's version, your system and audio device, the crash or freeze file and the last steps, without "
                                   "your name, file names or projects. It goes to lynx-share.com only with your consent (Help > Report a problem... "
                                   "sends one by hand)."));
 
