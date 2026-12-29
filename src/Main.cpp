@@ -15,7 +15,7 @@
  #include <unistd.h>
 #endif
 #if JUCE_MAC
- #include <CoreFoundation/CoreFoundation.h> // (rollup 0.1.32 step 6: the message pump of Stab190rpCheck.inc on macOS)
+ #include "platform/MacMessagePump.h" // (rollup 0.1.32 step 6; round 192b: the checks' message pump on macOS)
  #include <signal.h>   // (round 190ur: src/Round190urCheck.inc, the helper processes it starts)
  #include <sys/wait.h>
  #include <unistd.h>
@@ -14076,6 +14076,15 @@ private:
         const auto sweep190reResult = sweep190reSelfTest(); // round 190re: the 0.1.32 regression sweep's fast part (src/Sweep190re.inc)
         const auto renderAgainResult = lynx::renderagain::check(); // round 190ou: offline renders made again
         const auto determinismResult = lynx::determinism190po::check(); // round 190po: one render on any threads (Windows' x87)
+        // (round 192b) macOS: every message the checks' own pump waited for arrived (platform/MacMessagePump.h)
+        juce::String macPumpResult = "OK";
+       #if JUCE_MAC
+        {
+            const auto& pumped = lynx::macpump::seen();
+            macPumpResult = (pumped.missed == 0 ? "OK (" : "ERROR (") + juce::String (pumped.calls) + " times, slowest " + juce::String (pumped.slowestMs)
+                            + " ms, not delivered " + juce::String (pumped.missed) + ")";
+        }
+       #endif
         juce::LookAndFeel::setDefaultLookAndFeel (&lookBefore);
         const auto ok = editorsResult.startsWith ("OK") && ! faultResult.startsWith ("ERROR") && stemsResult == "OK" && exportFormatsResult.startsWith ("OK")
                         && mixerBasics == "OK" && fontsResult == "OK" && paintCachesResult.startsWith ("OK") && picturesResult == "OK" && audioOk && projectOk && trackModes122Ok && richOk && hwOutOk && hostKeysOk && pluginLevelsOk && flp168jOk && clipFades180dOk && blocksOk && takeoverOk && compOk && polyOk && latencyOk && preSendOk && lowLatencyOk && previewInTimeOk && substituteOk && patcherOk && rackResult == "OK" && nativesOk && undoOk && projectSaveOk && folderNamesOk && recordOk && recordUndoOk && cancelRecordOk && midiOk && packageOk
@@ -14097,7 +14106,7 @@ private:
                         && hostedStateContentionResult.startsWith ("OK") && modulators190oxResult == "OK"
                         && generatorSmartResult.startsWith ("OK") && jsfxResult.startsWith ("OK") && jsfxFpResult == "OK"
                         && danceWindowResult == "OK" && clickActivationResult == "OK" && motionOverlayResult.startsWith ("OK")
-                        && editorHolesResult.startsWith ("OK") && loopTakeResult == "OK" && picker190qiResult == "OK";
+                        && editorHolesResult.startsWith ("OK") && loopTakeResult == "OK" && picker190qiResult == "OK" && macPumpResult.startsWith ("OK");
 
         juce::String report;
         report << "connections=" << offline.getNumGraphConnections() << "\n"
@@ -14239,6 +14248,7 @@ private:
                << "round190uk=" << round190ukResult << (round190ukResult == "OK" ? juce::String() : " | " + round190ukLog.replace ("\n", "; ")) << "\n"
                << "round190ud=" << round190udResult << (round190udResult == "OK" ? juce::String() : " | " + round190udLog.replace ("\n", "; ")) << "\n"
                << "round190un=" << round190unResult << (round190unResult == "OK" ? juce::String() : " | " + round190unLog.replace ("\n", "; ")) << "\n"
+               << "mac_message_pump=" << macPumpResult << "\n"
                << "round190uz=" << round190uzResult << (round190uzResult == "OK" ? juce::String() : " | " + round190uzLog.replace ("\n", "; ")) << "\n"
                << "round190vd=" << round190vdResult << (round190vdResult == "OK" ? juce::String() : " | " + round190vdLog.replace ("\n", "; ")) << "\n"
                << "round190vh=" << round190vhResult << (round190vhResult == "OK" ? juce::String() : " | " + round190vhLog.replace ("\n", "; ")) << "\n"

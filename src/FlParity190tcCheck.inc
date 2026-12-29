@@ -66,11 +66,15 @@
                 // (rollup 0.1.33 step 26) macOS: JUCE's messages come from a CFRunLoop source (as stab190rpCheck's pump). Without
                 // this the Plugin name box's answer stayed queued past the check and ran in a later check's pump, after this
                 // check's Mixer and engine were deleted (macOS CI "Killed: 9" from step 19 on)
-                for (int i = 0; i < 64 && CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0, true) == kCFRunLoopRunHandledSource; ++i) {}
+                lynx::macpump::deliverQueued(); // (round 192b: every waiting source, platform/MacMessagePump.h)
 #endif
                 juce::Thread::sleep (5);
             } while (juce::Time::getMillisecondCounter() < end);
         };
+
+#if JUCE_MAC
+        check ("the checks' pump delivers messages while another source always waits (round 192b)", macpump::deliversBesideBusySource());
+#endif
 
         // ---- 1. notes of no length --------------------------------------------------------------------------------------
         {
@@ -342,9 +346,14 @@
                                              &panel, &panel, now, at, now, 1, false);
             panel.mouseDown (e);
             panel.mouseUp (e);
+            const auto openedAtOnce = ui::InlineTypeInHolder::get().box != nullptr;
             pump (offline, 30);
             auto* box = ui::InlineTypeInHolder::get().box.get();
-            check ("middle-click: FL's Plugin name box", box != nullptr && box->getParentComponent() != nullptr);
+            // (SPT fork) says what closed it: this was red on a Mac now and then, always with fresh settings
+            auto* focusNow = juce::Component::getCurrentlyFocusedComponent();
+            check ("middle-click: FL's Plugin name box", box != nullptr && box->getParentComponent() != nullptr,
+                   juce::String (box == nullptr ? "gone" : "without a window") + (openedAtOnce ? " after it had opened" : ", it never opened") + ", the keyboard focus on "
+                       + (focusNow != nullptr ? focusNow->getName() + " (" + focusNow->getComponentID() + ")" : juce::String ("nothing")));
             juce::TextEditor* editor = nullptr;
             if (box != nullptr)
                 for (auto* c : box->getChildren())
