@@ -69,7 +69,19 @@ LYNX_PROFILE_DIR=/tmp/lynx-profile LYNX_TEST_MODE=1 "$BIN" --snapshot /tmp/snap_
 LYNX_PROFILE_DIR=/tmp/lynx-profile LYNX_TEST_MODE=1 "$BIN" --savetest /tmp/savetest/savetest.txt
 ```
 
-## 4. Source Layout
+## 4. CI and the Fork's Own Runners
+
+| Runner | `runs-on` | Used by |
+|---|---|---|
+| `FOFO-MAC-M1` (M1, 16 GB, macOS 15) | `[self-hosted, macOS, m1]` | `tests.yml` (both macOS jobs), `macos-app.yml` (`build`), `plugins.yml` (`macos`) |
+| `FOFO-WIN-INFINITY` (Windows 11 VM) | `[self-hosted, Windows, infinity]` | `windows-selftest.yml` (every push to `main`, `selftest/**`, by hand) |
+
+- **A runner is off:** set the repository variable `MAC_RUNNER` to `hosted` to send the Mac jobs back to GitHub's machines, then re-run. For Windows, tick `hosted` on a manual *Windows self-test* run.
+- **Secrets stay on GitHub's machines.** Signing and notarising (`macos-app.yml` `universal`, `release.yml` `package`) must never move to our own runners: this repository is public.
+- Our runners keep their disk. A job must not rely on, or change, the account's own files: tests get a home or profile folder of their own.
+- Pull requests from other repositories need approval for every run and use GitHub's Mac. Read changes under `.github/` before approving one.
+
+## 5. Source Layout
 
 | Directory | Contents |
 |---|---|

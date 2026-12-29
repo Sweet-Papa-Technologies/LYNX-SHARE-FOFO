@@ -14,6 +14,11 @@ env:
   JUCE_VERSION: 8.0.4
   JUCE_SHA256: 0effe9823a6fd8a4f98e5c08be7d308350e417b2d15dcf34011e778fefbbf005
 
+# (SPT fork) The macos-15 jobs run on the fork's own Mac, FOFO-MAC-M1 (M1, 16 GB, macOS 15): GitHub often had no Mac for hours, and
+# cancelled main's jobs when none came (27 Dec). It takes one job at a time, so Core and App follow each other. The jobs keep
+# their names: "App (macos-15)" is a required check. A pull request from another repository stays on GitHub's Mac.
+# If FOFO-MAC-M1 is off: set the repository variable MAC_RUNNER to "hosted" (Settings > Secrets and variables > Actions >
+# Variables) and start the waiting run again; delete the variable to come back.
 jobs:
   server:
     name: Server limits
@@ -32,7 +37,7 @@ jobs:
   # every other branch starts from main's. Every test still runs in every job.
   core:
     name: Core (${{ matrix.os }}, ${{ matrix.compiler }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (matrix.os == 'macos-15' && vars.MAC_RUNNER != 'hosted' && github.repository_owner == 'Sweet-Papa-Technologies' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted", "macOS", "m1"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +59,18 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then sudo apt-get install -y -q ccache > /dev/null || for i in 1 2 3 4 5 6; do sudo apt-get update -q && sudo apt-get install -y -q ccache && break; [ $i = 6 ] && exit 1; sleep 30; done
           else brew list ccache > /dev/null 2>&1 || brew install ccache; fi
+      # (SPT fork) our Mac keeps its disk: ccache stays in the runner account's caches, nothing goes through GitHub's 10 GB
+      - name: Compiler cache on our own runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$HOME/Library/Caches/lynx-ccache"
+          echo "CCACHE_DIR=$HOME/Library/Caches/lynx-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=6G" >> "$GITHUB_ENV"
+          # 8 cores but 16 GB, and other projects' jobs may run beside this one
+          echo "LYNX_BUILD_JOBS=4" >> "$GITHUB_ENV"
+          echo "LYNX_TESTS_CHUNK_JOBS=4" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
+        if: runner.environment != 'self-hosted'
         with:
           path: .ccache
           key: ccache-core-${{ matrix.os }}-${{ matrix.compiler }}-${{ github.sha }}
@@ -73,7 +89,7 @@ jobs:
       # started from nothing (0 of 512 hits, 1 h 40 of compiling); a rollup's next run starts from the previous one. Only macOS:
       # the Linux jobs are fast enough, and their caches would crowd out main's in the repository's 10 GB.
       - uses: actions/cache/save@v4
-        if: always() && (github.ref == 'refs/heads/main' || (runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/wip/')))
+        if: always() && runner.environment != 'self-hosted' && (github.ref == 'refs/heads/main' || (runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/wip/')))
         with:
           path: .ccache
           key: ccache-core-${{ matrix.os }}-${{ matrix.compiler }}-${{ github.sha }}
@@ -89,7 +105,7 @@ jobs:
   # The whole app (JUCE) on Linux and macOS: it must build and pass its self-test. Windows is built by release.yml.
   app:
     name: App (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (matrix.os == 'macos-15' && vars.MAC_RUNNER != 'hosted' && github.repository_owner == 'Sweet-Papa-Technologies' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted", "macOS", "m1"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -117,7 +133,14 @@ jobs:
           brew list ccache > /dev/null 2>&1 || brew install ccache
 
       # (round speed185a) ccache between runs: main saves it, other branches start from main's
+      - name: Compiler cache on our own runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          mkdir -p "$HOME/Library/Caches/lynx-ccache"
+          echo "CCACHE_DIR=$HOME/Library/Caches/lynx-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=6G" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
+        if: runner.environment != 'self-hosted'
         with:
           path: .ccache
           key: ccache-app-${{ matrix.os }}-${{ github.sha }}
@@ -142,14 +165,23 @@ jobs:
           # -j 3 on Linux (rollup 0.1.34 batch 5): ninja's default there is 6 on the 4-core, 16 GB ubuntu-24.04 runner; with
           # src/Main.cpp (GCC peaks ~8 GB on it) and the big UI objects at once, the runner went away twice at the same build edge
           # (~584 / 783, "The runner has received a shutdown signal": out of memory). Three at a time leaves it room.
-          cmake --build build --target LYNX lynx_remote_project_tests perfbench -- -k 0 ${{ runner.os == 'macOS' && '-j 2' || '-j 3' }}
+          # -j 4 on FOFO-MAC-M1 (8 cores, 16 GB): 10.5 min from nothing.
+          cmake --build build --target LYNX lynx_remote_project_tests perfbench -- -k 0 ${{ runner.environment == 'self-hosted' && '-j 4' || runner.os == 'macOS' && '-j 2' || '-j 3' }}
           ccache --show-stats || true
+
+      # (SPT fork) LYNX's settings, cache and documents are in a new, empty home folder in every run, as on GitHub's machines, and
+      # never the Mac account's own. (Not LYNX_PROFILE_DIR: the self-test runs an extra check with it.) Only Cocoa reads this.
+      - name: A home folder for the tests
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/lynx-home"/{Library,Documents,Music,Desktop,Downloads}
+          echo "CFFIXED_USER_HOME=$RUNNER_TEMP/lynx-home" >> "$GITHUB_ENV"
 
       - name: Remote project document regressions
         run: ctest --test-dir build --output-on-failure -R '^lynx_remote_project_tests$'
 
       - uses: actions/cache/save@v4
-        if: always() && (github.ref == 'refs/heads/main' || (runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/wip/')))
+        if: always() && runner.environment != 'self-hosted' && (github.ref == 'refs/heads/main' || (runner.os == 'macOS' && startsWith(github.ref, 'refs/heads/wip/')))
         with:
           path: .ccache
           key: ccache-app-${{ matrix.os }}-${{ github.sha }}
