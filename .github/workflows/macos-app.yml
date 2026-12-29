@@ -4,8 +4,9 @@
 # architecture now builds on its own runner, in parallel, and a small job merges them with lipo.
 #
 #   version   the package label (input, or CMakeLists.txt's version + the commit)
-#   build     (macos-15, matrix arm64 / x86_64)  CMake + Ninja, one architecture each; the LYNX.app goes on as an artifact
-#   universal (macos-15)  lipo -create of every Mach-O file of the two apps into one universal LYNX.app, self-test and
+#   build     (FOFO-MAC-M1, matrix arm64 / x86_64)  CMake + Ninja, one architecture each; the LYNX.app goes on as an artifact
+#             (this fork: its own Mac, one after the other; the repository variable MAC_RUNNER = "hosted" goes back to GitHub's)
+#   universal (macos-15, always GitHub's: the Apple certificate never reaches our own runner)  lipo -create of every Mach-O file of the two apps into one universal LYNX.app, self-test and
 #             demo project on it (native arm64), scripts/package-macos.sh (this fork: signs the merged bundle with the Developer ID certificate and notarises it) ->
 #             LYNX-<label>-macos-universal.dmg
 #   attach    (workflow_dispatch with a tag only)  attaches the dmg to that tag's GitHub release and adds its line to the
@@ -80,7 +81,7 @@ jobs:
   build:
     name: macOS (${{ matrix.arch }})
     needs: version
-    runs-on: macos-15
+    runs-on: ${{ (vars.MAC_RUNNER != 'hosted' && github.repository_owner == 'Sweet-Papa-Technologies') && fromJSON('["self-hosted", "macOS", "m1"]') || 'macos-15' }}
     # (rollup 0.1.32: a cold arm64 build took 4.5-5 h and was cancelled at the old 300; GitHub's own limit is 360)
     timeout-minutes: 350
     strategy:
@@ -101,7 +102,12 @@ jobs:
           brew list ccache > /dev/null 2>&1 || brew install ccache
 
       # (rollup 0.1.32, as Tests' App job: ccache between runs, per architecture; main saves it, other branches start from main's)
+      # (SPT fork) on our own Mac a release compiles everything itself: that runner's cache is filled by the test runs of every branch
+      - name: No compiler cache on our own runner
+        if: runner.environment == 'self-hosted'
+        run: echo "CCACHE_DISABLE=1" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
+        if: runner.environment != 'self-hosted'
         with:
           path: .ccache
           key: ccache-macapp-${{ matrix.arch }}-${{ needs.version.outputs.ref }}
@@ -121,14 +127,15 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_OBJC_COMPILER_LAUNCHER=ccache -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache
           # -j 2 on macOS (rollup 0.1.32 step 12): the macos-15 runner has 3 cores and 7 GB; three UI objects at once (clang peaks
           # 1.1-1.9 GB each) made it swap: single files took 17-41 min (seconds on Linux). Runner RAM, as round 190ov's Windows JOBS=2.
-          cmake --build build --target LYNX -- -k 0 -j 2
+          # -j 4 on FOFO-MAC-M1 (8 cores, 16 GB)
+          cmake --build build --target LYNX -- -k 0 ${{ runner.environment == 'self-hosted' && '-j 4' || '-j 2' }}
           ccache --show-stats || true
           lipo -info build/LYNX_artefacts/Release/LYNX.app/Contents/MacOS/LYNX
           # (a tar keeps the bundle's symbolic links and modes through the artifact)
           tar -C build/LYNX_artefacts/Release -cf "LYNX-app-${{ matrix.arch }}.tar" LYNX.app
 
       - uses: actions/cache/save@v4
-        if: always() && github.ref == 'refs/heads/main'
+        if: always() && runner.environment != 'self-hosted' && github.ref == 'refs/heads/main'
         with:
           path: .ccache
           key: ccache-macapp-${{ matrix.arch }}-${{ needs.version.outputs.ref }}

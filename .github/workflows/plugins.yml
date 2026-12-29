@@ -12,7 +12,7 @@
 #   linux           (ubuntu 22.04 container, glibc 2.35)  CMake + GCC 13, glibc check, the same three checks under Xvfb
 #                              with editor pictures, plugexporttest and lv2lint on each LV2 bundle (round 190pk),
 #                              LYNX-Plugins-<label>-linux-x86_64.tar.xz
-#   macos           (macos-15)  CMake universal (arm64 + x86_64), ad hoc signature, the same three checks,
+#   macos           (FOFO-MAC-M1; macos-15 when the repository variable MAC_RUNNER is "hosted")  CMake universal (arm64 + x86_64), ad hoc signature, the same three checks,
 #                              LYNX-Plugins-<label>-macos-universal.tar.xz
 #   sums            LYNX-Plugins-<label>-SHA256SUMS.txt over the three archives (artifact LYNX-Plugins-<label>-all)
 name: Plugins
@@ -247,7 +247,7 @@ jobs:
   macos:
     name: macOS universal
     needs: version
-    runs-on: macos-15
+    runs-on: ${{ (vars.MAC_RUNNER != 'hosted' && github.repository_owner == 'Sweet-Papa-Technologies') && fromJSON('["self-hosted", "macOS", "m1"]') || 'macos-15' }}
     env:
       LABEL: ${{ needs.version.outputs.label }}
     steps:
@@ -268,7 +268,8 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DLYNX_BUILD_PLUGINS=ON -DLYNX_LTO=OFF
           # -j 2 on macOS (rollup 0.1.32 step 12): the macos-15 runner has 3 cores and 7 GB; three UI objects at once (clang peaks
           # 1.1-1.9 GB each) made it swap: single files took 17-41 min (seconds on Linux). Runner RAM, as round 190ov's Windows JOBS=2.
-          cmake --build build --target lynx_plugins -- -k 0 -j 2
+          # -j 4 on FOFO-MAC-M1 (8 cores, 16 GB)
+          cmake --build build --target lynx_plugins -- -k 0 ${{ runner.environment == 'self-hosted' && '-j 4' || '-j 2' }}
           lipo -info "build/plugins/LYNX Plugins.clap/Contents/MacOS/LYNX Plugins"
 
       - name: Package
@@ -278,6 +279,7 @@ jobs:
         shell: bash
         env:
           LYNX_TEST_MODE: '1'
+          CFFIXED_USER_HOME: ${{ runner.temp }}/lynx-home # (never the settings of the Mac's own account)
         run: |
           curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o pv.zip "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/pluginval_macOS.zip" && unzip -q pv.zip -d pv
           curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -o cv.zip "$CLAP_VALIDATOR-macos-universal.zip" && unzip -q cv.zip -d cv

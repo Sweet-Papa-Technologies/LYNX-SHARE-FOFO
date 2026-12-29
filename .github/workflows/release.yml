@@ -1,8 +1,9 @@
 # Release build of LYNX SHARE for Windows, macOS and Linux.
 #
-# Every published binary comes from this workflow, built from the tagged source on GitHub-hosted
-# runners, so anyone can trace a binary back to the commit and the run that produced it
-# (a requirement of the SignPath Foundation code signing program; see docs/CODE_SIGNING.md).
+# Every published binary comes from this workflow, built from the tagged source, so anyone can trace a binary back to the
+# commit and the run that produced it. (SPT fork) All of it is built, signed and packaged on GitHub's runners, except the
+# macOS compiles (macos-app.yml's `build`, plugins.yml's `macos`): those run on the fork's own Mac, FOFO-MAC-M1. No signing
+# secret reaches our own runners. (Upstream's SignPath program asks for GitHub-hosted runners: docs/CODE_SIGNING.md.)
 #
 #   version  (ubuntu)   reads the version (CMakeLists.txt) and the package label
 #   build    (ubuntu)   cross-compiles LYNX.exe with Zig 0.14.1 + JUCE 8.0.4 (scripts/build-windows-zig.sh)

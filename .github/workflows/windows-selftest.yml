@@ -6,6 +6,7 @@
 #   build     (ubuntu)   LYNX.exe cross-compiled exactly as release.yml's build job (Zig 0.14.1 + JUCE 8.0.4, real -O3 + ThinLTO)
 #   selftest  (windows)  release.yml's "Self-test" step (no LYNX_TEST_MODE, a fresh profile), then, when one is named, one
 #                        check alone with its shots (`--<name>test <report> <shots>`); the reports and shots are artifacts
+# (SPT fork) Runs on every push to main, so a merge that breaks LYNX on Windows shows the same day and not in the release.
 # Runs on a push to selftest/** (a commit message with "[check:round190us]" names the focused check) and by hand
 # (workflow_dispatch, once this file is on the default branch). Read-only: contents: read, no secrets, no release.
 # (SPT fork) The self-test runs on the fork's own runner, FOFO-WIN-INFINITY (Windows 11, a 1024 x 768 screen). release.yml
@@ -15,7 +16,7 @@ name: Windows self-test
 
 on:
   push:
-    branches: ['selftest/**']
+    branches: [main, 'selftest/**']
   workflow_dispatch:
     inputs:
       check:
